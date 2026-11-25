@@ -31,9 +31,11 @@ is never used to sign and is replaced at the owner's next password login.
 
 Statement domains
 -----------------
-User keys sign only :data:`USER_SIGNATURE_DOMAINS`: approvals (``b"PAYCHECK-APPROVAL-V1"``) and mandate
-activations (``b"PAYCHECK-MANDATE-ACTIVATION-V1"``). :mod:`paycheck.crypto.signing` frames every signature with its
-domain, so a signature for one statement type never verifies as another.
+User keys sign only :data:`USER_SIGNATURE_DOMAINS`: approvals (``b"PAYCHECK-APPROVAL-V1"``), mandate
+activations (``b"PAYCHECK-MANDATE-ACTIVATION-V1"``), call-back outcomes (``b"PAYCHECK-CALLBACK-V1"``) and the
+independent verification of a supplier's call-back number (``b"PAYCHECK-CONTACT-VERIFICATION-V1"``).
+:mod:`paycheck.crypto.signing` frames every signature with its domain, so a signature for one statement type never
+verifies as another.
 
 Key lifecycle (policy)
 ----------------------
@@ -81,7 +83,11 @@ from paycheck.interfaces import SignedStatement
 
 APPROVAL_DOMAIN = b"PAYCHECK-APPROVAL-V1"
 MANDATE_ACTIVATION_DOMAIN = b"PAYCHECK-MANDATE-ACTIVATION-V1"
-USER_SIGNATURE_DOMAINS = frozenset({APPROVAL_DOMAIN, MANDATE_ACTIVATION_DOMAIN})
+CALLBACK_DOMAIN = b"PAYCHECK-CALLBACK-V1"  # a recorded call-back outcome (security review round 2, N1)
+CONTACT_VERIFICATION_DOMAIN = b"PAYCHECK-CONTACT-VERIFICATION-V1"  # independent check of a call-back number (N3)
+USER_SIGNATURE_DOMAINS = frozenset(
+    {APPROVAL_DOMAIN, MANDATE_ACTIVATION_DOMAIN, CALLBACK_DOMAIN, CONTACT_VERIFICATION_DOMAIN}
+)
 CERTIFICATE_DOMAIN = b"PAYCHECK-SIGNING-KEY-CERT-V1"
 CERTIFICATION_PURPOSE = "signing-key-certification"
 CERTIFICATE_VERSION = 1

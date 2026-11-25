@@ -47,6 +47,10 @@ DOMAINS = frozenset(
         b"PAYCHECK-MODEL-MANIFEST-V1",
         b"PAYCHECK-MANDATE-ACTIVATION-V1",
         b"PAYCHECK-SIGNING-KEY-CERT-V1",
+        # Security review round 2: a call-back outcome (N1) and the independent verification of a supplier's
+        # call-back number (N3) are attestations by a named person, signed with that person's certified key.
+        b"PAYCHECK-CALLBACK-V1",
+        b"PAYCHECK-CONTACT-VERIFICATION-V1",
     }
 )
 

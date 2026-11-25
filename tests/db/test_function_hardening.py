@@ -46,3 +46,22 @@ def test_temp_table_shadowing_cannot_bypass_toxic_role_guard(database):
             conn.execute("INSERT INTO user_role (user_id, role_code) VALUES (%s, 'FINANCE_APPROVER')", (uid,))
     finally:
         conn.close()
+
+
+def test_harden_database_pins_functions_added_after_migration_0020(database):
+    """A migration applied to a database that already has 0020 (in-place upgrade) can add a function without a
+    pinned search_path; ``harden_database`` - run at the end of every ``migrate()`` - pins it."""
+    from paycheck.db.migrate import harden_database
+
+    conn = psycopg.connect(database.admin_dsn, autocommit=True)
+    try:
+        conn.execute("SET ROLE paycheck_owner")
+        conn.execute("CREATE FUNCTION paycheck.late_helper() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+        before = conn.execute("SELECT proconfig FROM pg_proc WHERE proname = 'late_helper'").fetchone()[0]
+        assert before is None
+        harden_database(conn)
+        after = conn.execute("SELECT proconfig FROM pg_proc WHERE proname = 'late_helper'").fetchone()[0]
+        assert [c.replace(" ", "") for c in after] == ["search_path=paycheck,pg_temp"]
+        harden_database(conn)  # idempotent: already pinned functions are left alone
+    finally:
+        conn.close()

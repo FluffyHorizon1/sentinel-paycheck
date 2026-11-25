@@ -89,11 +89,24 @@ def harden_database(conn: psycopg.Connection) -> None:
     Database ACLs are not copied by ``CREATE DATABASE ... TEMPLATE`` or by a logical restore, so they are re-applied
     on every migration run instead of living only in a migration file. Revoking TEMPORARY from PUBLIC stops the
     application role creating temp tables that could shadow schema relations (security review finding F7).
+
+    Every function in the schema also gets ``search_path = paycheck, pg_temp`` pinned again. Migration 0020 did
+    this once; a migration that sorts *before* 0020 but is applied to a database that already has 0020 (a
+    deployment upgraded in place) would otherwise leave its functions unpinned unless it declared the setting
+    itself. Re-pinning is idempotent and cheap (``tests/db/test_function_hardening.py`` checks the result).
     """
     from psycopg import sql
 
     name = conn.execute("SELECT current_database()").fetchone()[0]  # type: ignore[index]
     conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
+    functions = conn.execute(
+        "SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'paycheck' AND p.prokind IN ('f', 'p') "
+        "AND NOT coalesce('search_path=paycheck, pg_temp' = ANY(p.proconfig), false)"
+    ).fetchall()
+    for (signature,) in functions:
+        # regprocedure text is a quoted, schema-qualified signature produced by PostgreSQL itself.
+        conn.execute(sql.SQL("ALTER FUNCTION {} SET search_path = paycheck, pg_temp").format(sql.SQL(signature)))
 
 
 def sync_reference_data(conn: psycopg.Connection) -> None:
