@@ -1,0 +1,7 @@
+# Trivy findings accepted after review (CI container job: --ignore-unfixed --severity HIGH,CRITICAL).
+# Keep this empty by default. Each entry needs: the ID, why it is not exploitable in PayCheck's configuration
+# (or why no fix exists yet), who reviewed it, and a review-by date - then it is re-assessed, not forgotten.
+#
+# Format (one ID per line; comments above it):
+#   # <package>: <reason>. Reviewed by <name> on <YYYY-MM-DD>; review by <YYYY-MM-DD>.
+#   CVE-YYYY-NNNNN

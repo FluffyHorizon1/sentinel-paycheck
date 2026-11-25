@@ -1,0 +1,430 @@
+# PayCheck CyberDevOps pipeline (WBS 1.7). Every job must be green before merge (pull_request_template.md).
+#
+# Supply-chain notes for this file (threat model T37 / C50, TB6):
+# * Third-party actions are referenced by version tag for readability; Dependabot (.github/dependabot.yml,
+#   github-actions ecosystem) proposes updates weekly. Tags are mutable: whoever controls an action's repository can
+#   move a tag to malicious code, as happened with tj-actions/changed-files (CVE-2025-30066, March 2025). Before this
+#   repository holds deployment secrets, pin every `uses:` to a full 40-character commit SHA and keep the tag as a
+#   comment, e.g.  uses: actions/checkout@<40-hex-sha> # v5  - Dependabot keeps SHA pins current as well.
+# * Scanner images run in `docker run` steps are pinned in `env` below; Dependabot cannot see those, so bump them
+#   in the same PR as action updates (pin by digest for releases).
+# * Blast radius: the GITHUB_TOKEN is read-only, no job receives a repository secret, checkouts do not persist the
+#   token, and there is no pull_request_target trigger, so a malicious PR cannot reach privileged context.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly re-scan: unchanged locks and images are re-audited against newly published CVEs.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      corpus_seed:
+        description: "Seed for the synthetic corpus (corpus-eval job)"
+        required: false
+        default: "20261125"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12"            # = the runtime images (python:3.12-slim-bookworm)
+  NODE_VERSION: "22"                # = the console build stage (node:22-bookworm-slim)
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PIP_NO_INPUT: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  FORCE_COLOR: "1"
+  TRIVY_IMAGE: aquasec/trivy:0.76.2
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  PAYCHECK_TEST_ADMIN_DSN: postgresql://paycheck_dev:paycheck_dev_only@127.0.0.1:5432/postgres
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ===================================================================================================================
+  lint:
+    name: lint (ruff, bandit, semgrep, shellcheck, mypy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install the hash-pinned dev lock
+        run: make install
+      - name: Lock files consistent with pyproject.toml
+        run: .venv/bin/python -I scripts/check_locks.py
+      - name: ruff
+        run: .venv/bin/ruff check --output-format=github .
+      - name: bandit (medium+ severity and confidence)
+        run: .venv/bin/bandit -c pyproject.toml -r paycheck tools --severity-level medium --confidence-level medium
+      - name: semgrep rule self-test
+        run: |
+          python -m venv .venv-semgrep
+          bash scripts/pip-install-locked.sh --target .venv-semgrep/bin/python requirements/semgrep.txt
+          for fixture in .semgrep/tests/rule_cases.*; do
+            .venv-semgrep/bin/semgrep --metrics=off --quiet --test --config .semgrep/paycheck.yml "$fixture"
+          done
+      - name: semgrep scan (ERROR rules block)
+        run: |
+          mkdir -p reports
+          .venv-semgrep/bin/semgrep scan --metrics=off --disable-version-check --config .semgrep/ \
+            --sarif --sarif-output=reports/semgrep.sarif paycheck tools scripts frontend/src
+          .venv-semgrep/bin/semgrep scan --metrics=off --disable-version-check --quiet --error --severity ERROR \
+            --config .semgrep/ paycheck tools scripts frontend/src
+      - name: shellcheck
+        run: .venv/bin/shellcheck scripts/*.sh deploy/postgres/*.sh deploy/postgres/initdb/*.sh
+      - name: mypy (informational)
+        continue-on-error: true
+        run: .venv/bin/mypy paycheck
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: lint-reports
+          path: reports/
+          if-no-files-found: ignore
+
+  # ===================================================================================================================
+  test-python:
+    name: test-python (pytest + PostgreSQL 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          # Throwaway CI-only service; credentials match tests/conftest.py's default DSN and protect nothing.
+          POSTGRES_USER: paycheck_dev
+          POSTGRES_PASSWORD: paycheck_dev_only
+          POSTGRES_DB: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U paycheck_dev -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: OCR engine (tesseract + English data, as in the parser image)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Install the hash-pinned dev lock
+        run: make install
+      - name: Tests (all except security abuse cases)
+        run: |
+          mkdir -p reports
+          .venv/bin/python -m pytest -p no:cacheprovider -m "not security" \
+            --cov=paycheck --cov-report= --junitxml=reports/junit-main.xml
+      - name: Security abuse-case tests (pytest -m security)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python -m pytest -p no:cacheprovider -m security \
+            --cov=paycheck --cov-append --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
+            --junitxml=reports/junit-security.xml
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          { echo "### Coverage"; .venv/bin/python -m coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: python-test-reports
+          path: |
+            reports/junit-*.xml
+            reports/coverage.xml
+
+  # ===================================================================================================================
+  native:
+    name: native (hardened build, sanitizers, fuzz smoke, parity)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build
+          g++ --version | head -1 && cmake --version | head -1
+      - name: Release build + ctest + ELF hardening check
+        run: bash scripts/build-native.sh release --test
+      - name: ASan + UBSan build + ctest
+        run: bash scripts/build-native.sh sanitize --test
+      - name: libFuzzer smoke run (60 s, clang)
+        run: |
+          CXX=clang++ cmake -S native -B native/build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DPAYCHECK_BUILD_TESTS=OFF -DPAYCHECK_BUILD_FUZZ=ON
+          if grep -q '^PAYCHECK_HAVE_LIBFUZZER:INTERNAL=1' native/build-fuzz/CMakeCache.txt; then
+            cmake --build native/build-fuzz --target pctree_fuzz
+            mkdir -p native/build-fuzz/corpus
+            if [ -d native/tests/corpus/valid ]; then cp -r native/tests/corpus/valid/. native/build-fuzz/corpus/; fi
+            native/build-fuzz/pctree_fuzz -max_total_time=60 -rss_limit_mb=2048 -print_final_stats=1 native/build-fuzz/corpus
+          else
+            echo "::notice::libFuzzer runtime not available on this runner; the replay fuzz driver ran under ctest"
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install the hash-pinned dev lock
+        run: make install
+      - name: Python <-> C++ parity tests (pytest -m native)
+        env:
+          PAYCHECK_NATIVE_LIB: ${{ github.workspace }}/native/build/libpaycheck_scorer.so
+        run: |
+          mkdir -p reports
+          .venv/bin/python -m pytest -p no:cacheprovider -m native --junitxml=reports/junit-native.xml
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: native-reports
+          path: |
+            reports/junit-native.xml
+            native/build/Testing/
+          if-no-files-found: ignore
+
+  # ===================================================================================================================
+  frontend:
+    name: frontend (lint, typecheck, test, build, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci (lockfile integrity, no lifecycle scripts)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Registry signatures and provenance of installed packages
+        run: npm audit signatures
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Built-bundle checks (postbuild hook is skipped under ignore-scripts)
+        run: npm run test:dist
+      - name: npm audit (fail on high/critical)
+        run: npm audit --audit-level=high
+
+  # ===================================================================================================================
+  supply-chain:
+    name: supply-chain (pip-audit, gitleaks, SBOMs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0              # gitleaks scans every commit, not just the tip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: Install the hash-pinned dev lock
+        run: make install
+      - name: Known vulnerabilities in every lock (pip-audit, reviewed time-boxed exceptions)
+        run: PIP_AUDIT=.venv/bin/pip-audit bash scripts/audit-locks.sh
+      - name: Secret scan of the full history (gitleaks)
+        run: |
+          mkdir -p reports
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
+            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
+            --report-format sarif --report-path /repo/reports/gitleaks.sarif /repo
+      - name: CycloneDX SBOMs (Python locks + npm lockfile)
+        run: make sbom
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: supply-chain-reports
+          path: reports/
+
+  # ===================================================================================================================
+  container:
+    name: container (hadolint, build, Trivy, stack smoke test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: [lint]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: hadolint (hash-pinned hadolint-py stanza from the dev lock)
+        run: |
+          python -m venv .venv-hadolint
+          # hadolint-py has no dependencies: install just its lock entry (version + every file hash).
+          awk '/^hadolint-py==/ {take=1} take {print} take && !/\\$/ {exit}' requirements/dev.txt > "$RUNNER_TEMP/hadolint.txt"
+          .venv-hadolint/bin/python -m pip install --quiet --require-hashes --no-deps --only-binary=:all: -r "$RUNNER_TEMP/hadolint.txt"
+          .venv-hadolint/bin/hadolint --config deploy/hadolint.yaml deploy/Dockerfile.api deploy/Dockerfile.parser
+      - name: Build metadata
+        id: meta
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.api
+          tags: sentinel-paycheck-api:ci
+          load: true
+          push: false
+          provenance: false           # attestations are produced by a release job that pushes, not by this scan build
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - name: Build parser image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.parser
+          tags: sentinel-paycheck-parser:ci
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=parser
+          cache-to: type=gha,mode=max,scope=parser
+      - name: Image smoke tests (non-root, read-only root, no network, no capabilities)
+        run: |
+          hardened=(--rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp)
+          docker run "${hardened[@]}" --entrypoint python sentinel-paycheck-api:ci -I -c \
+            "import os, paycheck.api.app, paycheck.cli, paycheck.ml.native; assert os.getuid() == 10001; print('api ok')"
+          docker run "${hardened[@]}" --entrypoint paycheck sentinel-paycheck-api:ci --help > /dev/null
+          docker run "${hardened[@]}" --entrypoint python sentinel-paycheck-parser:ci -I -c \
+            "import os, paycheck.document.service, pytesseract; assert os.getuid() == 10002; print('parser ok, tesseract', pytesseract.get_tesseract_version())"
+      - name: Trivy - vulnerabilities and secrets in both images (fail on fixable HIGH/CRITICAL)
+        run: |
+          mkdir -p reports/sbom "$RUNNER_TEMP/trivy-cache"
+          status=0
+          for image in api parser; do
+            docker save "sentinel-paycheck-$image:ci" -o "$RUNNER_TEMP/$image.tar"
+            run_trivy() {
+              docker run --rm -v "$RUNNER_TEMP:/work" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+                -v "$GITHUB_WORKSPACE/deploy/.trivyignore:/work/.trivyignore:ro" "$TRIVY_IMAGE" image \
+                --input "/work/$image.tar" --ignorefile /work/.trivyignore "$@"
+            }
+            run_trivy --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || status=1
+            run_trivy --format cyclonedx --output "/work/image-$image.cdx.json"
+            cp "$RUNNER_TEMP/image-$image.cdx.json" reports/sbom/
+          done
+          exit "$status"
+      - name: Stack smoke test (compose up + scripts/compose-smoke.sh)
+        env:
+          PAYCHECK_VERSION: ci
+        run: |
+          bash scripts/gen-dev-secrets.sh
+          bash scripts/gen-dev-cert.sh
+          docker compose -f deploy/docker-compose.yml up -d --no-build --wait --wait-timeout 300
+          bash scripts/compose-smoke.sh
+      - name: Stack logs (on failure)
+        if: failure()
+        env:
+          PAYCHECK_VERSION: ci
+        run: docker compose -f deploy/docker-compose.yml logs --no-color --timestamps | tail -n 400
+      - name: Tear down
+        if: always()
+        env:
+          PAYCHECK_VERSION: ci
+        run: docker compose -f deploy/docker-compose.yml down -v --remove-orphans || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: container-reports
+          path: reports/
+          if-no-files-found: ignore
+
+  # ===================================================================================================================
+  corpus-eval:
+    name: corpus-eval (regenerate corpus, replay, train, evaluate)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_USER: paycheck_dev
+          POSTGRES_PASSWORD: paycheck_dev_only
+          POSTGRES_DB: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U paycheck_dev -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      CORPUS_SEED: ${{ inputs.corpus_seed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - name: OCR engine
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Install the hash-pinned dev lock
+        run: make install
+      - name: Native scorer (for parity during evaluation)
+        run: bash scripts/build-native.sh release
+      - name: Ephemeral model-signing key
+        # Models trained here are evaluation artefacts. The key lives only in this runner's temp directory and is
+        # never uploaded; a deployable model is signed outside CI with the offline key (threat model TB6).
+        run: bash scripts/gen-dev-secrets.sh --out "$RUNNER_TEMP/secrets"
+      - name: Generate corpus
+        run: make corpus CORPUS_ARGS="--seed $CORPUS_SEED"
+      - name: Replay corpus through the workflow
+        run: make replay
+      - name: Train and sign
+        run: make train MODEL_SIGNING_KEY="$RUNNER_TEMP/secrets/model_signing_private_key.pem"
+      - name: Evaluate
+        run: make evaluate
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: corpus-eval-${{ inputs.corpus_seed }}
+          path: |
+            reports/
+            models/*/manifest.json
+            models/*/manifest.sig
+          if-no-files-found: warn

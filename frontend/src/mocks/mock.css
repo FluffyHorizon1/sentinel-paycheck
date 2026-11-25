@@ -1,0 +1,14 @@
+/* Loaded only with the dev-only mock chunk, so it never reaches the production stylesheet. */
+.mock-banner {
+  background: #4d3000;
+  color: #ffffff;
+  padding: 0.5rem 1rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.mock-banner code {
+  background: rgb(255 255 255 / 15%);
+  padding: 0 0.25rem;
+  border-radius: 3px;
+}

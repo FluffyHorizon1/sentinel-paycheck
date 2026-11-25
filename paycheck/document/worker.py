@@ -1,0 +1,423 @@
+"""Sandboxed document worker - the only code that parses untrusted document bytes.
+
+Run as ``python -I -m paycheck.document.worker`` by :mod:`paycheck.document.sandbox` (never by hand): it reads one
+length-prefixed request from stdin (:func:`~paycheck.document.protocol.decode_worker_request`), writes one JSON
+document to stdout and reports failures only through its exit status (:class:`~paycheck.document.protocol.WorkerExit`).
+
+Before touching the document the worker *attests its own sandbox* (:func:`self_check`): the parent states what
+it applied (unprivileged uid, ``no_new_privs``, address-space limit) and the worker refuses to parse if any of
+it is missing - so a regression in the parent's ``preexec_fn`` fails closed instead of silently parsing
+untrusted input unconfined. Network-namespace isolation is best effort; its absence is reported as a warning.
+
+Stdout hygiene: fd 1 is duplicated to a private descriptor and then pointed at stderr, so stray output from
+any library (Python ``print`` or C ``printf`` in PDFium/tesseract) can never corrupt or inject into the JSON
+result. Library warnings and logging are silenced because their messages may quote document content.
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+import hashlib
+import io
+import json
+import logging
+import os
+import resource
+import statistics
+import sys
+import time
+import warnings
+from typing import Any
+
+from paycheck.document.limits import (
+    IMAGE_MAX_PIXELS,
+    MAX_RISK_FLAGS,
+    MAX_WARNINGS,
+    MAX_WORKER_OUTPUT_BYTES,
+    MIN_TEXT_CHARS_PER_PAGE,
+    OCR_MAX_RENDER_PIXELS,
+    PREVIEW_TOTAL_MAX_BYTES,
+    TRIAGE_MAX_STREAM_DECOMPRESSED,
+)
+from paycheck.document.protocol import (
+    OUTPUT_PROTOCOL,
+    PARSER_VERSION,
+    ProtocolError,
+    WorkerExit,
+    WorkerRequest,
+    decode_worker_request,
+)
+
+PR_GET_NO_NEW_PRIVS = 39
+
+
+class WorkerError(Exception):
+    def __init__(self, code: WorkerExit) -> None:
+        super().__init__(code.name)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Process hygiene and self-attestation
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def isolate_stdout() -> int:
+    """Return a private fd for the result; route fd 1 (and so every stray write) to stderr."""
+    result_fd = os.dup(1)
+    os.set_inheritable(result_fd, False)
+    os.dup2(2, 1)
+    return result_fd
+
+
+def quiet_libraries() -> None:
+    """Silence library diagnostics (they can quote document content) and harden parser limits.
+
+    ``pandas``/``numpy`` are blocked from import (``sys.modules[name] = None`` makes ``import`` raise
+    ``ModuleNotFoundError``, a documented import-system rule): pytesseract would otherwise import pandas eagerly
+    (~200 ms and a large native attack surface) although the worker never needs either.
+    """
+    warnings.simplefilter("ignore")
+    logging.disable(logging.CRITICAL)
+    for blocked in ("pandas", "numpy"):
+        if blocked not in sys.modules:
+            sys.modules[blocked] = None  # type: ignore[assignment]
+    import pypdf.filters
+
+    pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
+    pypdf.filters.LZW_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
+    pypdf.filters.RUN_LENGTH_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
+    pypdf.filters.MAX_DECLARED_STREAM_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
+    pypdf.filters.JBIG2DEC_BINARY = None  # never spawn the external jbig2dec decoder
+
+
+def _no_new_privs() -> int | None:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        prctl = libc.prctl
+    except (OSError, AttributeError):
+        return None
+    prctl.restype = ctypes.c_int
+    prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    return int(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0))
+
+
+def self_check(request: WorkerRequest) -> str | None:
+    """Return a reason string if the sandbox the parent promised is not in place (then refuse to parse)."""
+    if request.expect_unprivileged and 0 in (os.getuid(), os.geteuid(), os.getgid(), os.getegid()):
+        return "privileged"
+    if request.expect_no_new_privs and _no_new_privs() != 1:
+        return "no_new_privs"
+    if request.expect_rlimit_as is not None:
+        soft, _ = resource.getrlimit(resource.RLIMIT_AS)
+        if soft == resource.RLIM_INFINITY or soft > request.expect_rlimit_as:
+            return "rlimit_as"
+    if resource.getrlimit(resource.RLIMIT_CORE)[0] != 0:
+        return "rlimit_core"
+    return None
+
+
+def network_isolated(request: WorkerRequest) -> bool | None:
+    if request.parent_netns is None:
+        return None
+    try:
+        return os.stat("/proc/self/ns/net").st_ino != request.parent_netns
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Analysis
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _bounded(items: list[str], limit: int) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(items))[:limit]
+
+
+def analyse_bytes(data: bytes, request: WorkerRequest, *, warnings_in: list[str] | None = None) -> dict[str, Any]:
+    """Analyse one document; returns the JSON-ready worker output. Raises :class:`WorkerError`."""
+    from paycheck.contracts import MediaType
+    from paycheck.document.sniff import sniff_media_type
+    from paycheck.errors import PayloadTooLarge, UnsupportedMediaType
+
+    started = time.monotonic()
+    deadline = started + request.budget_s
+    notes = list(warnings_in or [])
+    try:
+        media = sniff_media_type(data, max_bytes=request.max_bytes)
+    except (UnsupportedMediaType, PayloadTooLarge) as exc:
+        raise WorkerError(WorkerExit.UNSUPPORTED_MEDIA) from exc
+    digest = hashlib.sha256(data).hexdigest()
+    if media is MediaType.PDF:
+        payload, previews = _analyse_pdf(data, request, deadline, notes)
+    else:
+        payload, previews = _analyse_image(data, media, request, deadline, notes)
+    if sum(len(p) for p in previews) > PREVIEW_TOTAL_MAX_BYTES:
+        raise WorkerError(WorkerExit.RESOURCE_LIMIT)
+    from paycheck.contracts import ExtractionResult
+
+    result = ExtractionResult(
+        file_sha256=digest,
+        media_type=media,
+        size_bytes=len(data),
+        parser_version=PARSER_VERSION,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        **payload,
+    )
+    return {
+        "protocol": OUTPUT_PROTOCOL,
+        "extraction": result.model_dump(mode="json"),
+        "page_images": [base64.b64encode(p).decode("ascii") for p in previews],
+    }
+
+
+def _ocr_mean(pages: list[Any]) -> float | None:
+    values = [p.ocr_confidence for p in pages if p.source == "ocr" and p.ocr_confidence is not None]
+    return round(statistics.fmean(values), 4) if values else None
+
+
+def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: list[str]) -> tuple[dict[str, Any], list[bytes]]:
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    from paycheck.contracts import PdfTriage
+    from paycheck.document import ocr, visual
+    from paycheck.document.extract import finalise, find_candidates, select_all
+    from paycheck.document.layout import PageText
+    from paycheck.document.render import RenderError, preview_from_page, render_page
+    from paycheck.document.textlayer import BudgetExceeded, TextLayerError, read_text_layer
+    from paycheck.document.triage import DecompressionBomb, triage
+
+    triage_deadline = min(deadline, time.monotonic() + max(1.0, 0.3 * request.budget_s))
+    try:
+        report = triage(data, deadline=triage_deadline)
+    except DecompressionBomb as exc:
+        raise WorkerError(WorkerExit.RESOURCE_LIMIT) from exc
+    if report.password_required:
+        raise WorkerError(WorkerExit.ENCRYPTED)
+    try:
+        doc = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as exc:
+        code = WorkerExit.ENCRYPTED if getattr(exc, "err_code", None) == pdfium_c.FPDF_ERR_PASSWORD else WorkerExit.MALFORMED
+        raise WorkerError(code) from exc
+    try:
+        page_count = len(doc)
+        if page_count > request.max_pages:
+            raise WorkerError(WorkerExit.TOO_MANY_PAGES)
+        if page_count < 1:
+            raise WorkerError(WorkerExit.MALFORMED)
+        flags = list(report.fields["risk_flags"])
+        try:
+            layer = read_text_layer(data, max_pages=page_count, deadline=deadline)
+        except TextLayerError as exc:
+            if exc.password_required:
+                raise WorkerError(WorkerExit.ENCRYPTED) from exc
+            layer = None
+            notes.append("text-layer-unreadable")
+        except BudgetExceeded as exc:
+            raise WorkerError(WorkerExit.BUDGET_EXHAUSTED) from exc
+        if layer is not None:
+            if layer.page_count != page_count:
+                flags.append("page-count-differential")
+            if layer.hidden_text_pages:
+                flags.append("hidden-text")
+                notes.append("hidden-text-layer-ignored")
+            if layer.format_char_words:
+                notes.append("format-characters-removed")
+            if layer.mixed_script_words:
+                notes.append("mixed-script-text")
+            if layer.truncated_pages:
+                notes.append("page-text-truncated")
+            if layer.rotated_pages:
+                notes.append("rotated-pages-ocr")
+        pages: list[PageText] = []
+        for index in range(page_count):
+            text_page = layer.pages[index] if layer is not None and index < len(layer.pages) else None
+            visible = sum(len(w.text) for w in text_page.words) if text_page is not None else 0
+            # Distrust the text layer of pages with hidden text, and of /Rotate'd pages (pdfminer reports
+            # unrotated coordinates, so label/value geometry is wrong): OCR what PDFium actually renders.
+            distrusted = layer is not None and (index in layer.hidden_text_pages or index in layer.rotated_pages)
+            if text_page is not None and visible >= MIN_TEXT_CHARS_PER_PAGE and not distrusted:
+                pages.append(text_page)
+                continue
+            bitmap = render_page(doc[index], dpi=request.ocr_dpi, max_pixels=OCR_MAX_RENDER_PIXELS, grayscale=True)
+            ocr_text, angle = ocr.ocr_page(bitmap, index=index, deadline=deadline)
+            if angle:
+                notes.append("deskewed")
+            pages.append(ocr_text)
+        found = find_candidates(pages)
+        if found.overprinted:
+            flags.append("overprinted-text")
+            notes.append("overprinted-text")
+        candidates, lines = found.candidates, found.lines
+        selections = select_all(candidates)
+        outcome = visual.verify(doc, selections, deadline=deadline, dpi=max(visual.CROP_DPI, request.ocr_dpi))
+        flags.extend(outcome.risk_flags)
+        extraction = finalise(outcome.selections, lines, extra_warnings=[*notes, *outcome.warnings])
+        previews = []
+        for index in range(page_count):
+            if time.monotonic() > deadline:
+                raise WorkerError(WorkerExit.BUDGET_EXHAUSTED)
+            previews.append(preview_from_page(doc[index]))
+    except (ocr.OcrBudgetExceeded, BudgetExceeded) as exc:
+        raise WorkerError(WorkerExit.BUDGET_EXHAUSTED) from exc
+    except (ocr.OcrFailed, ocr.OcrUnavailable) as exc:
+        raise WorkerError(WorkerExit.OCR_FAILED) from exc
+    except RenderError as exc:
+        raise WorkerError(WorkerExit.RESOURCE_LIMIT) from exc
+    finally:
+        doc.close()
+    triage_fields = dict(report.fields)
+    triage_fields["risk_flags"] = _bounded(flags, MAX_RISK_FLAGS)
+    payload = {
+        "page_count": page_count,
+        "triage": PdfTriage(page_count=page_count, **triage_fields),
+        "fields": extraction.fields,
+        "phone_numbers": extraction.phone_numbers,
+        "text_chars": sum(len(w.text) for p in pages for w in p.words),
+        "ocr_used": any(p.source == "ocr" for p in pages),
+        "ocr_mean_confidence": _ocr_mean(pages),
+        "iban_consistent": extraction.iban_consistent,
+        "vat_checksum_valid": extraction.vat_checksum_valid,
+        "warnings": _bounded(list(extraction.warnings), MAX_WARNINGS),
+    }
+    return payload, previews
+
+
+def flatten(image: Any) -> Any:
+    """RGB rendition of an upload: transparency composited onto white (transparent pixels are usually stored as
+    black), 16-bit/float greyscale rescaled to 8 bits (Pillow's direct conversion clips 16-bit values to white)."""
+    from PIL import Image as PILImage
+
+    if image.mode in ("I;16", "I;16B", "I;16L", "I"):
+        return image.convert("I").point(lambda v: v * (1 / 256)).convert("RGB")
+    if image.mode == "F":
+        return image.point(lambda v: v * 255).convert("RGB")
+    if "A" in image.getbands() or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        canvas = PILImage.new("RGBA", rgba.size, (255, 255, 255, 255))
+        return PILImage.alpha_composite(canvas, rgba).convert("RGB")
+    return image.convert("RGB")
+
+
+def _scale_for_ocr(image: Any, dpi: int) -> Any:
+    """Resample a photo/scan so its width matches an A4 page at ``dpi`` (clamped 0.5x..2.5x, pixel-capped)."""
+    from PIL import Image as PILImage
+
+    target = 8.27 * dpi
+    factor = max(0.5, min(2.5, target / max(image.width, 1)))
+    if image.width * image.height * factor * factor > OCR_MAX_RENDER_PIXELS:
+        factor = (OCR_MAX_RENDER_PIXELS / (image.width * image.height)) ** 0.5
+    if abs(factor - 1.0) < 0.05:
+        return image
+    size = (max(1, int(image.width * factor)), max(1, int(image.height * factor)))
+    return image.resize(size, PILImage.Resampling.LANCZOS)
+
+
+def _analyse_image(
+    data: bytes, media: Any, request: WorkerRequest, deadline: float, notes: list[str]
+) -> tuple[dict[str, Any], list[bytes]]:
+    from PIL import Image, ImageOps
+
+    from paycheck.contracts import MediaType
+    from paycheck.document import ocr
+    from paycheck.document.extract import extract
+    from paycheck.document.render import RenderError, encode_preview
+
+    Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
+    fmt = "PNG" if media is MediaType.PNG else "JPEG"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data), formats=[fmt]) as probe:
+                probe.verify()  # structural check (CRCs, truncation) before decoding pixels
+            image = Image.open(io.BytesIO(data), formats=[fmt])
+            if getattr(image, "n_frames", 1) != 1 or getattr(image, "is_animated", False):
+                raise WorkerError(WorkerExit.IMAGE_REJECTED)
+            image.load()
+            upright: Image.Image = ImageOps.exif_transpose(image)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise WorkerError(WorkerExit.IMAGE_REJECTED) from exc
+    except WorkerError:
+        raise
+    except (OSError, SyntaxError, ValueError, EOFError, TypeError, IndexError, KeyError) as exc:
+        raise WorkerError(WorkerExit.MALFORMED) from exc
+    try:
+        flat = flatten(upright)
+        page, angle = ocr.ocr_page(_scale_for_ocr(flat.convert("L"), request.ocr_dpi), index=0, deadline=deadline)
+        preview = encode_preview(flat)
+    except ocr.OcrBudgetExceeded as exc:
+        raise WorkerError(WorkerExit.BUDGET_EXHAUSTED) from exc
+    except (ocr.OcrFailed, ocr.OcrUnavailable) as exc:
+        raise WorkerError(WorkerExit.OCR_FAILED) from exc
+    except RenderError as exc:
+        raise WorkerError(WorkerExit.RESOURCE_LIMIT) from exc
+    if angle:
+        notes.append("deskewed")
+    extraction = extract([page], extra_warnings=notes)
+    payload = {
+        "page_count": 1,
+        "triage": None,
+        "fields": extraction.fields,
+        "phone_numbers": extraction.phone_numbers,
+        "text_chars": sum(len(w.text) for w in page.words),
+        "ocr_used": True,
+        "ocr_mean_confidence": _ocr_mean([page]),
+        "iban_consistent": extraction.iban_consistent,
+        "vat_checksum_valid": extraction.vat_checksum_valid,
+        "warnings": _bounded(list(extraction.warnings), MAX_WARNINGS),
+    }
+    return payload, [preview]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _read_stdin(n: int) -> bytes:
+    return os.read(0, n)
+
+
+def _write_all(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def main() -> int:
+    result_fd = isolate_stdout()
+    quiet_libraries()
+    try:
+        request, data = decode_worker_request(_read_stdin)
+    except ProtocolError:
+        return WorkerExit.BAD_REQUEST
+    if self_check(request) is not None:
+        return WorkerExit.SELF_CHECK_FAILED
+    notes: list[str] = []
+    if network_isolated(request) is False:
+        notes.append("network-isolation-unavailable")
+    try:
+        output = analyse_bytes(data, request, warnings_in=notes)
+        blob = json.dumps(output, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+    except WorkerError as exc:
+        return exc.code
+    except MemoryError:
+        return WorkerExit.RESOURCE_LIMIT
+    except RecursionError:
+        return WorkerExit.MALFORMED
+    except Exception as exc:  # last line of defence: never leak a traceback, just fail closed
+        os.write(2, f"worker internal error: {type(exc).__name__}\n".encode("ascii", "replace"))
+        return WorkerExit.INTERNAL
+    if len(blob) > MAX_WORKER_OUTPUT_BYTES:
+        return WorkerExit.RESOURCE_LIMIT
+    _write_all(result_fd, blob)
+    os.close(result_fd)
+    return WorkerExit.OK
+
+
+if __name__ == "__main__":
+    os._exit(int(main()))

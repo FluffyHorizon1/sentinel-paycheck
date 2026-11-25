@@ -1,0 +1,26 @@
+# https://editorconfig.org - shared formatting basics (language linters remain authoritative: ruff, eslint).
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.py]
+max_line_length = 130
+
+[*.{ts,tsx,js,jsx,mjs,cjs,json,css,html,yml,yaml,toml,sql,sh,conf}]
+indent_size = 2
+
+[*.{c,cc,cpp,h,hpp}]
+indent_size = 2
+
+[Makefile]
+indent_style = tab
+
+[*.md]
+# Two trailing spaces are a hard line break in Markdown.
+trim_trailing_whitespace = false

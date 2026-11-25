@@ -1,0 +1,315 @@
+/**
+ * Invoice detail. Actions are offered only when the server lists them in `allowed_actions` (the server
+ * still enforces each one). Every state-changing request carries `state_version`; a 409 STATE_CONFLICT
+ * closes the dialog, reloads the invoice and explains what happened, so nobody signs a stale view.
+ */
+import { useCallback, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
+import { isUuid } from '../../api/client';
+import { api } from '../../api/endpoints';
+import type { AllowedAction, InvoiceDetail } from '../../api/types';
+import { useAnnounce } from '../../components/Announcer';
+import { BandBadge, FlagBadge, StateBadge } from '../../components/Badges';
+import { Dialog } from '../../components/Dialog';
+import { Alert, ErrorAlert, Loading } from '../../components/Feedback';
+import type { Tone } from '../../components/Feedback';
+import { Icon } from '../../components/Icon';
+import { PageHeader } from '../../components/Misc';
+import { Tabs } from '../../components/Tabs';
+import { CONFLICT_MESSAGE, errorCode, isConflict } from '../../lib/errors';
+import { formatDateTime, formatMoney } from '../../lib/format';
+import { useApi, usePageTitle } from '../../lib/hooks';
+import { ACTION_LABELS, STATE_DESCRIPTIONS } from '../../lib/labels';
+import { AuditEventsTable } from '../audit/AuditEventsTable';
+import { ApprovalDialog } from './ApprovalDialog';
+import { CallbackDialog } from './CallbackDialog';
+import type { MutationHandlers } from './CallbackDialog';
+import { EmailTab } from './EmailTab';
+import { ForensicsTab } from './ForensicsTab';
+import { MandateDiff } from './MandateDiff';
+import { OverviewTab } from './OverviewTab';
+import { RejectDialog } from './RejectDialog';
+import { RevealBanner, RevealDialog } from './RevealControls';
+import { mergeRevealedFields, useReveal } from './useReveal';
+
+const TAB_KEYS = ['overview', 'mandate', 'email', 'forensics', 'audit'] as const;
+type TabKey = (typeof TAB_KEYS)[number];
+type ModalKey = 'callback' | 'approve' | 'reject' | 'reveal' | 'reanalyse';
+
+function parseTab(value: string | null): TabKey {
+  return TAB_KEYS.find((key) => key === value) ?? 'overview';
+}
+
+interface Notice {
+  tone: Tone;
+  title: string;
+  body?: string;
+}
+
+function InvoiceAudit({ id }: { id: string }) {
+  const load = useCallback((signal: AbortSignal) => api.invoiceAudit(id, signal), [id]);
+  const events = useApi(load);
+  if (events.error) return <ErrorAlert error={events.error} title="The audit trail could not be loaded" onRetry={events.reload} />;
+  if (!events.data) return <Loading label="Loading the audit trail…" />;
+  if (events.data.length === 0) return <p className="text-muted">No audit events are recorded for this invoice yet.</p>;
+  return <AuditEventsTable events={events.data} caption="Tamper-evident, hash-linked events for this invoice" showObject={false} />;
+}
+
+function ReanalyseDialog({ invoice, onUpdated, onConflict, onClose }: { invoice: InvoiceDetail } & MutationHandlers) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<unknown>(null);
+  const run = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      onUpdated(await api.reanalyse(invoice.id, invoice.state_version), 'Analysis re-run.');
+    } catch (reason) {
+      if (isConflict(reason)) onConflict();
+      else setFailure(reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title="Re-run the document analysis?" onClose={onClose} dismissible={!busy} size="small">
+      <p>The stored file is analysed again in the sandbox. Use this after a temporary failure such as a timeout.</p>
+      {failure ? <ErrorAlert error={failure} title="Analysis did not run" /> : null}
+      <div className="button-row">
+        <button type="button" className="button button--primary" disabled={busy} onClick={() => void run()}>
+          <Icon name="refresh" />
+          <span>{busy ? 'Analysing…' : 'Re-run analysis'}</span>
+        </button>
+        <button type="button" className="button button--secondary" onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+function ActionBar({ invoice, onAction }: { invoice: InvoiceDetail; onAction: (modal: ModalKey) => void }) {
+  const allowed = new Set<AllowedAction>(invoice.allowed_actions);
+  if (allowed.size === 0) {
+    return <p className="text-muted action-bar__none">No actions are available to you at this stage.</p>;
+  }
+  const signLabel = allowed.has('approve_stage2') ? ACTION_LABELS.approve_stage2 : ACTION_LABELS.approve_stage1;
+  return (
+    <div className="action-bar" role="group" aria-label="Invoice actions">
+      {allowed.has('record_callback') ? (
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={() => {
+            onAction('callback');
+          }}
+        >
+          <Icon name="phone" />
+          <span>{ACTION_LABELS.record_callback}</span>
+        </button>
+      ) : null}
+      {allowed.has('approve_stage1') || allowed.has('approve_stage2') ? (
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={() => {
+            onAction('approve');
+          }}
+        >
+          <Icon name="signature" />
+          <span>{signLabel}</span>
+        </button>
+      ) : null}
+      {allowed.has('reveal') ? (
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={() => {
+            onAction('reveal');
+          }}
+        >
+          <Icon name="eye" />
+          <span>Reveal for verification</span>
+        </button>
+      ) : null}
+      {allowed.has('correct_fields') ? (
+        <Link className="button button--secondary" to={`/invoices/${invoice.id}/review`}>
+          <Icon name="file" />
+          <span>{ACTION_LABELS.correct_fields}</span>
+        </Link>
+      ) : null}
+      {allowed.has('reanalyse') ? (
+        <button
+          type="button"
+          className="button button--secondary"
+          onClick={() => {
+            onAction('reanalyse');
+          }}
+        >
+          <Icon name="refresh" />
+          <span>{ACTION_LABELS.reanalyse}</span>
+        </button>
+      ) : null}
+      {allowed.has('reject') ? (
+        <button
+          type="button"
+          className="button button--danger-outline"
+          onClick={() => {
+            onAction('reject');
+          }}
+        >
+          <Icon name="cross" />
+          <span>{ACTION_LABELS.reject}</span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export function InvoicePage() {
+  const { id = '' } = useParams();
+  const [params, setParams] = useSearchParams();
+  const tab = parseTab(params.get('tab'));
+  const announce = useAnnounce();
+  const load = useCallback((signal: AbortSignal) => api.getInvoice(id, signal), [id]);
+  const state = useApi(load);
+  const reveal = useReveal(id);
+  const [modal, setModal] = useState<ModalKey | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const invoice = state.data;
+  usePageTitle(invoice ? `Invoice ${invoice.invoice_number ?? '(no number)'}` : 'Invoice');
+
+  const handlers: MutationHandlers = {
+    onUpdated: (updated, message) => {
+      state.setData(updated);
+      setModal(null);
+      setNotice({ tone: 'success', title: message });
+      announce(message);
+    },
+    onConflict: () => {
+      setModal(null);
+      state.reload();
+      setNotice({ tone: 'warning', title: 'This invoice changed while you were working on it', body: CONFLICT_MESSAGE });
+      announce(CONFLICT_MESSAGE, 'assertive');
+    },
+    onClose: () => {
+      setModal(null);
+    },
+  };
+
+  if (!isUuid(id) || errorCode(state.error) === 'NOT_FOUND') {
+    return (
+      <>
+        <PageHeader title="Invoice not found" />
+        <p>This invoice does not exist, or you do not have access to it.</p>
+        <p>
+          <Link to="/queue">Back to the approval queue</Link>
+        </p>
+      </>
+    );
+  }
+
+  if (!invoice) {
+    return (
+      <>
+        <PageHeader title="Invoice" />
+        {state.error ? <ErrorAlert error={state.error} title="The invoice could not be loaded" onRetry={state.reload} /> : <Loading label="Loading the invoice…" />}
+      </>
+    );
+  }
+
+  const fields = mergeRevealedFields(invoice.fields, reveal.revealed);
+  const diff = reveal.revealed ? reveal.revealed.response.mandate_diff : invoice.mandate_diff;
+  const emailBadge = invoice.email.lookalike ? 'Lookalike' : invoice.email.present ? (invoice.email.findings.length > 0 ? String(invoice.email.findings.length) : undefined) : 'None';
+  const documentBadge = invoice.document && (invoice.document.active_content || invoice.document.incremental_updates > 0) ? 'Check' : undefined;
+
+  return (
+    <>
+      <PageHeader
+        eyebrow={invoice.supplier ? <Link to={`/suppliers/${invoice.supplier.id}`}>{invoice.supplier.legal_name}</Link> : 'Supplier not matched'}
+        title={`Invoice ${invoice.invoice_number ?? '(no number)'}`}
+        lede={
+          <div className="invoice-summary">
+            <span className="invoice-summary__amount">{formatMoney(invoice.amount_pence, invoice.currency)}</span>
+            <StateBadge state={invoice.state} />
+            <BandBadge band={invoice.risk_band} score={invoice.risk_score} />
+            {invoice.hold_required ? <FlagBadge icon="pause" label="Payment hold" tone="danger" /> : null}
+            {invoice.bank_details_changed ? <FlagBadge icon="flag" label="Bank details changed" tone="danger" /> : null}
+          </div>
+        }
+      />
+      <p className="state-explainer">
+        {STATE_DESCRIPTIONS[invoice.state]} Submitted {formatDateTime(invoice.submitted_at)}
+        {invoice.uploaded_by ? ` by ${invoice.uploaded_by.display_name}` : ''}.
+      </p>
+      {notice ? (
+        <Alert tone={notice.tone} live={notice.tone === 'warning' ? 'alert' : 'status'} title={notice.title}>
+          {notice.body ? <p>{notice.body}</p> : null}
+        </Alert>
+      ) : null}
+      {state.error && !isConflict(state.error) ? <ErrorAlert error={state.error} title="The latest version could not be loaded" onRetry={state.reload} /> : null}
+
+      <ActionBar
+        invoice={invoice}
+        onAction={(key) => {
+          setNotice(null);
+          if (key === 'reveal') setParams({ tab: 'mandate' }, { replace: true });
+          setModal(key);
+        }}
+      />
+
+      <Tabs<TabKey>
+        label="Invoice evidence"
+        selected={tab}
+        onSelect={(key) => {
+          setParams(key === 'overview' ? {} : { tab: key }, { replace: true });
+        }}
+        tabs={[
+          { key: 'overview', label: 'Overview' },
+          { key: 'mandate', label: 'Bank mandate', ...(invoice.mandate_diff.changed ? { badge: 'Changed' } : {}) },
+          { key: 'email', label: 'Email authentication', ...(emailBadge ? { badge: emailBadge } : {}) },
+          { key: 'forensics', label: 'Document forensics', ...(documentBadge ? { badge: documentBadge } : {}) },
+          { key: 'audit', label: 'Audit trail' },
+        ]}
+      >
+        {tab === 'overview' ? <OverviewTab invoice={invoice} fields={fields} /> : null}
+        {tab === 'mandate' ? (
+          <>
+            <RevealBanner controller={reveal} />
+            {!reveal.revealed && invoice.allowed_actions.includes('reveal') ? (
+              <div className="reveal-cta">
+                <p>Details are masked. Reveal them only when you need to compare or read them during a callback.</p>
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={() => {
+                    setModal('reveal');
+                  }}
+                >
+                  <Icon name="eye" />
+                  <span>Reveal for verification</span>
+                </button>
+              </div>
+            ) : null}
+            <MandateDiff diff={diff} revealed={reveal.revealed !== null} />
+          </>
+        ) : null}
+        {tab === 'email' ? <EmailTab email={invoice.email} /> : null}
+        {tab === 'forensics' ? <ForensicsTab document={invoice.document} /> : null}
+        {tab === 'audit' ? <InvoiceAudit id={invoice.id} /> : null}
+      </Tabs>
+
+      {modal === 'callback' ? <CallbackDialog invoice={invoice} {...handlers} /> : null}
+      {modal === 'approve' ? <ApprovalDialog invoice={invoice} {...handlers} /> : null}
+      {modal === 'reject' ? <RejectDialog invoice={invoice} {...handlers} /> : null}
+      {modal === 'reanalyse' ? <ReanalyseDialog invoice={invoice} {...handlers} /> : null}
+      {modal === 'reveal' ? (
+        <RevealDialog
+          controller={reveal}
+          onClose={() => {
+            setModal(null);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

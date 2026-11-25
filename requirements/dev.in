@@ -1,0 +1,30 @@
+# Development, test and CI tooling: everything in both runtime images plus training, evaluation and analysis tools.
+# Constrained to the runtime locks so tests exercise exactly the versions that ship in the images.
+-c api.txt
+-c parser.txt
+-r api.in
+-r parser.in
+
+# --- pyproject.toml [project.dependencies] that are training/evaluation-only (not in any runtime image) -------
+scikit-learn>=1.5
+joblib>=1.4
+
+# --- pyproject.toml [project.optional-dependencies].dev ---------------------------------------------------------
+pytest>=8
+hypothesis>=6.100
+httpx>=0.27
+ruff>=0.6
+mypy>=1.11
+bandit>=1.7
+pip-audit>=2.7
+reportlab>=4.2
+matplotlib>=3.8
+scipy>=1.13
+pandas>=2.2
+
+# --- CI / supply-chain tooling not (yet) declared in pyproject (requested in docs/handoff/devsecops.md) -----------
+pytest-cov>=5          # coverage for the test-python CI job
+cyclonedx-bom>=4       # cyclonedx-py: CycloneDX SBOMs from the lock files
+pre-commit>=3.7        # runs .pre-commit-config.yaml locally
+shellcheck-py>=0.10    # pinned shellcheck binary for `make lint` (scripts/*.sh)
+hadolint-py>=2.12      # pinned hadolint binary for `make lint` (deploy/Dockerfile.*)

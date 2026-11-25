@@ -1,0 +1,29 @@
+# Build context for deploy/Dockerfile.* (context = repository root). DENY BY DEFAULT: nothing enters a build
+# context unless listed here, so secrets (deploy/secrets/), the git history, local venvs, models, the corpus and
+# caches can never be copied into an image layer by an over-broad COPY - even by mistake in a future Dockerfile
+# (NIST SP 800-190 §4.1.4 "embedded clear text secrets"; CIS "Ensure secrets are not stored in Dockerfiles").
+*
+
+# Inputs the images need
+!pyproject.toml
+!requirements/
+!scripts/pip-install-locked.sh
+!scripts/install_app_shim.py
+!scripts/build-native.sh
+!scripts/check-elf-hardening.sh
+!paycheck/
+!db/
+!native/
+!frontend/
+
+# Re-excluded inside allowed directories (later lines win)
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+**/*.pem
+**/*.key
+native/build/
+native/build-*/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/

@@ -1,0 +1,81 @@
+"""Model explanations: polarity guard, aggregation, ranking, PII-free details."""
+
+from __future__ import annotations
+
+import math
+import re
+
+import paycheck_tests_support as support
+import pytest
+
+from paycheck.contracts import FEATURE_NAMES, FEATURE_SPECS, FeatureVector, ReasonCode
+from paycheck.crypto.signing import public_key_bytes
+from paycheck.ml.explain import BINARY_FEATURES, POLARITY, format_value, model_reasons
+from paycheck.ml.serving import load_model_bundle
+
+
+def test_polarity_table_covers_every_reason_bearing_feature() -> None:
+    with_reason = {spec.name for spec in FEATURE_SPECS if spec.reason is not None}
+    assert set(POLARITY) == with_reason
+    assert set(FEATURE_NAMES) >= BINARY_FEATURES
+    assert {"spf_fail", "dkim_present", "bank_details_changed", "weekend"} <= BINARY_FEATURES
+    assert "lookalike_score" not in BINARY_FEATURES and "extraction_min_conf" not in BINARY_FEATURES
+
+
+def test_positive_contributions_only_and_detail_format() -> None:
+    fv = support.vector(spf_fail=1, urgency_score=0.82)
+    reasons = model_reasons({"spf_fail": 0.21, "urgency_score": 0.05, "round_amount": -0.3}, fv)
+    assert [r.code for r in reasons] == [ReasonCode.SPF_FAIL, ReasonCode.URGENCY_LANGUAGE]
+    assert reasons[0].detail == "spf_fail=1 (+0.21)" and reasons[0].source == "model"
+    assert reasons[1].detail == "urgency_score=0.82 (+0.05)"
+
+
+def test_polarity_guard_suppresses_contradictory_reasons() -> None:
+    # DKIM present (value 1) with a positive contribution must not be reported as "DKIM missing";
+    # a phone mismatch flag of 0 must not be reported as "Unrecognised phone number".
+    fv = support.vector(dkim_present=1, phone_mismatch=0, sender_domain_known=0)
+    reasons = model_reasons({"dkim_present": 0.4, "phone_mismatch": 0.3, "sender_domain_known": 0.2}, fv)
+    assert [r.code for r in reasons] == [ReasonCode.SENDER_DOMAIN_UNKNOWN]
+    fv_missing = support.vector(dkim_present=0)
+    assert model_reasons({"dkim_present": 0.4}, fv_missing)[0].code == ReasonCode.DKIM_MISSING
+
+
+def test_ranking_top_k_exclusion_and_determinism() -> None:
+    fv = support.vector(spf_fail=1, dmarc_fail=1, bank_details_changed=1, weekend=1, off_hours=1)
+    contributions = {"spf_fail": 0.1, "dmarc_fail": 0.3, "bank_details_changed": 0.3, "weekend": 0.05, "off_hours": 0.02,
+                     "spf_pass": 0.9}  # spf_pass has no reason code
+    reasons = model_reasons(contributions, fv, top_k=3)
+    assert [r.code for r in reasons] == [ReasonCode.BANK_DETAILS_CHANGED, ReasonCode.DMARC_FAIL, ReasonCode.SPF_FAIL]
+    excluded = model_reasons(contributions, fv, top_k=3, exclude={ReasonCode.BANK_DETAILS_CHANGED})
+    assert [r.code for r in excluded] == [ReasonCode.DMARC_FAIL, ReasonCode.SPF_FAIL, ReasonCode.WEEKEND_SUBMISSION]
+    assert model_reasons(contributions, fv, top_k=0) == ()
+    assert model_reasons(contributions, fv) == model_reasons(dict(reversed(contributions.items())), fv)
+
+
+def test_invalid_inputs() -> None:
+    fv = support.vector()
+    with pytest.raises(ValueError, match="schema"):
+        model_reasons({"customer_name": 1.0}, fv)
+    with pytest.raises(ValueError, match="finite"):
+        model_reasons({"spf_fail": math.nan}, fv)
+    with pytest.raises(ValueError, match="top_k"):
+        model_reasons({}, fv, top_k=-1)
+
+
+def test_format_value() -> None:
+    assert [format_value(v) for v in (1.0, 0.0, -3.0, 0.8215, 1234567.0, 1e-7, 2.5e20)] == [
+        "1", "0", "-3", "0.822", "1234567", "1e-07", "2.5e+20"]
+
+
+def test_real_model_reasons_are_pii_free(bundle, signing_key, gb_models) -> None:
+    model = load_model_bundle(bundle, public_key=public_key_bytes(signing_key))
+    pattern = re.compile(r"^[a-z0-9_]+=-?[0-9.e+-]+ \([+-][0-9.e+-]+\)(; [a-z0-9_]+=-?[0-9.e+-]+ \([+-][0-9.e+-]+\))*$")
+    seen = 0
+    for row in gb_models.x[:60]:
+        fv = FeatureVector(values=tuple(float(v) for v in row))
+        out = model.predict(fv)
+        for reason in model_reasons(out.contributions, fv):
+            seen += 1
+            assert pattern.match(reason.detail), reason.detail
+            assert reason.contribution > 0
+    assert seen > 0

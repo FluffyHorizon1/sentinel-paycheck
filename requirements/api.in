@@ -1,0 +1,24 @@
+# Runtime dependencies of the API image (deploy/Dockerfile.api): FastAPI app, CLI, migrations, risk scoring.
+#
+# Least functionality (NIST SP 800-190 §4.1.2; CIS Docker Benchmark "Ensure that unnecessary packages are not
+# installed in the container"): this is a SUBSET of pyproject.toml [project.dependencies], split by trust zone.
+#   * The PDF/OCR stack (pdfplumber, pypdf, pypdfium2, pytesseract, Pillow) lives only in parser.in. The API runs
+#     with PAYCHECK_SANDBOX_MODE=unix-socket, so hostile-document decoders never load in the process that holds
+#     the key ring (threat model C44, TB3).
+#   * scikit-learn / scipy / joblib are training- and evaluation-only (dev.in). Keeping joblib out of the serving
+#     image makes the CWE-502 model-loading ban structural, not just a Semgrep rule (threat model C26).
+# Adding a package here needs DevSecOps review: re-run scripts/lock.sh and justify it in the PR.
+# Specifiers mirror pyproject.toml; scripts/check_locks.py fails CI if the two drift apart.
+fastapi>=0.115
+uvicorn>=0.30
+pydantic>=2.8
+python-multipart>=0.0.9
+psycopg[binary,pool]>=3.2
+cryptography>=43
+argon2-cffi>=23.1
+pyotp>=2.9
+segno>=1.6
+dkimpy>=1.1
+dnspython>=2.6
+tldextract>=5.1
+numpy>=1.26

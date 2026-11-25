@@ -1,0 +1,8 @@
+# PayCheck (Team Sentinel, CITY2165) - vulnerability disclosure contact (RFC 9116).
+# Full policy, scope and safe-harbour terms: SECURITY.md in the project repository.
+# PLACEHOLDERS: replace the Contact and Policy values before the stack is reachable by anyone outside the team,
+# and refresh Expires (RFC 9116 recommends less than a year ahead).
+Contact: mailto:security-contact@example.invalid
+Expires: 2027-09-30T23:00:00.000Z
+Preferred-Languages: en
+Policy: https://example.invalid/sentinel-paycheck/SECURITY.md

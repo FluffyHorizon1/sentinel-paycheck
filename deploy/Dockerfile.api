@@ -1,0 +1,200 @@
+# PayCheck API image: FastAPI back end + `paycheck` CLI + migrations + hardened native scorer + built web console.
+#
+#   docker build -f deploy/Dockerfile.api -t sentinel-paycheck-api:dev .          (from the repository root)
+#   docker build -f deploy/Dockerfile.api --target native-artifact --output type=local,dest=out .
+#                                                       (exports only the hardened libpaycheck_scorer.so)
+#
+# Every hardening choice is explained inline and mapped to CIS Docker Benchmark / NIST SP 800-190 in
+# deploy/README.md. Summary: multi-stage (no compilers, package managers or build tools ship), dependencies only
+# from the hash-pinned lock, non-root uid 10001, root-owned immutable code, read-only-rootfs compatible, no
+# setuid/setgid binaries, health check, OCI provenance labels.
+#
+# Base images are pinned by tag (Dependabot proposes updates). For staging/production pin by digest as well so a
+# re-pushed tag cannot change what is built (NIST SP 800-190 §4.1.5 "use of untrusted images"):
+#   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'
+#   FROM python:3.12-slim-bookworm@sha256:<digest>      <- keep the tag for readability; Dependabot updates both
+# No "# syntax=" directive on purpose: the BuildKit built-in Dockerfile front end is used, so the build does not
+# pull a front-end image from a registry at build time.
+
+ARG PAYCHECK_VERSION=0.9.0
+
+# ===================================================================================================================
+# Stage 1 - web console (React/Vite). Build-only: nothing from node_modules reaches the runtime image.
+# ===================================================================================================================
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /src/frontend
+# Lifecycle scripts of dependencies never run (malicious install scripts are the most common npm compromise path);
+# frontend/.npmrc sets the same, this makes it independent of that file.
+ENV CI=true \
+    npm_config_ignore_scripts=true \
+    npm_config_audit=false \
+    npm_config_fund=false \
+    npm_config_update_notifier=false
+COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./
+# `npm ci` installs exactly the lockfile (integrity hashes verified) and fails if package.json and the lock disagree.
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY frontend/ ./
+# With ignore-scripts, npm also skips the "postbuild" hook, so the dist verification suite is run explicitly:
+# the shipped bundle is the one that was tested (no mock API, CSP meta tag present, no source maps).
+RUN npm run build && npm run test:dist
+
+# ===================================================================================================================
+# Stage 2 - native scorer, built with the shared hardening profile (scripts/build-native.sh) and verified
+# (scripts/check-elf-hardening.sh). Toolchain = Debian bookworm, the same glibc as the runtime image.
+# ===================================================================================================================
+FROM debian:bookworm-slim AS native
+# Debian packages are not version-pinned: the archive drops superseded versions as security fixes land, so pins
+# would break rebuilds; reproducibility comes from the (digest-pinned) base image and the SBOM instead.
+# hadolint ignore=DL3008
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ cmake make binutils \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY scripts/build-native.sh scripts/check-elf-hardening.sh scripts/
+COPY native/ native/
+# NATIVE_CTEST=0 skips the C++ unit tests for a quick local build only; CI always runs them, and the ELF
+# hardening check below cannot be skipped.
+ARG NATIVE_CTEST=1
+RUN rm -rf native/build \
+ && if [ "$NATIVE_CTEST" = "1" ]; then set -- --test; else set --; fi \
+ && JOBS=2 bash scripts/build-native.sh release --build-dir /src/native/build "$@"
+
+FROM scratch AS native-artifact
+COPY --from=native /src/native/build/libpaycheck_scorer.so /
+
+# ===================================================================================================================
+# Stage 3 - Python dependencies from the hash-pinned lock (scripts/pip-install-locked.sh: --require-hashes
+# --no-deps --only-binary=:all:, reviewed sdist allow-list, no build isolation). The runtime venv is created
+# --without-pip and never receives pip/setuptools/wheel.
+# ===================================================================================================================
+FROM python:3.12-slim-bookworm AS python-deps
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /src
+COPY requirements/ requirements/
+COPY scripts/pip-install-locked.sh scripts/
+RUN python -m venv --without-pip /opt/venv \
+ && bash scripts/pip-install-locked.sh --target /opt/venv/bin/python requirements/api.txt
+
+# ===================================================================================================================
+# Stage 4 - assemble /app exactly as the source tree is laid out (paycheck.db.migrate finds db/migrations via
+# parents[2]; the scorer and console are looked up relative to the same root).
+# ===================================================================================================================
+FROM python-deps AS app-build
+WORKDIR /app
+COPY pyproject.toml ./
+COPY paycheck/ paycheck/
+COPY db/ db/
+# No data/fixtures in the image: the fixture DNS zone and domain registry are staging-environment data, mounted
+# read-only by deploy/docker-compose.yml (production uses live DNS). The image carries code only.
+COPY --from=frontend /src/frontend/dist/ frontend/dist/
+COPY --from=native /src/native/build/libpaycheck_scorer.so native/build/libpaycheck_scorer.so
+COPY scripts/install_app_shim.py /tmp/install_app_shim.py
+# .pth + console-script wrapper instead of `pip install .` (no unverified PEP 517 build back end); byte-code is
+# compiled now because the runtime filesystem is read-only.
+RUN /opt/venv/bin/python -I /tmp/install_app_shim.py --app-root /app \
+ && /opt/venv/bin/python -I -m compileall -q --invalidation-mode checked-hash /app/paycheck
+
+# ===================================================================================================================
+# Stage 5 - runtime
+# ===================================================================================================================
+FROM python:3.12-slim-bookworm AS runtime
+# bash with pipefail: a failing command on the left of a pipe fails the build instead of being masked.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG PAYCHECK_VERSION
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG SOURCE_URL=unknown
+LABEL org.opencontainers.image.title="sentinel-paycheck-api" \
+      org.opencontainers.image.description="PayCheck invoice mandate-fraud detection and dual-control payment approval - API" \
+      org.opencontainers.image.version="${PAYCHECK_VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.vendor="Team Sentinel (CITY2165)" \
+      org.opencontainers.image.authors="Team Sentinel" \
+      org.opencontainers.image.licenses="LicenseRef-Proprietary-Academic" \
+      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm"
+
+# One layer, in this order:
+#  1. apply Debian security updates published since the base image was built (Trivy gate: fixable HIGH/CRITICAL);
+#  2. remove pip from the base interpreter - no package manager at runtime;
+#  3. strip setuid/setgid bits (CIS "Ensure setuid and setgid permissions are removed"); no-new-privileges at run
+#     time already neutralises them, this removes them from the image itself;
+#  4. service identity: uid/gid 10001, no home, no login shell; member of paycheck-ipc (10003), the only group
+#     allowed to connect to the parser's Unix socket;
+#  5. volume mount points owned by the service user (new named volumes copy this ownership);
+#  6. fail the build if any compiler or toolchain is present.
+# hadolint ignore=DL3005
+RUN set -eu; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
+    rm -rf /var/lib/apt/lists/*; \
+    python -m pip uninstall --yes --quiet pip; \
+    find / -xdev -type f -perm /6000 -exec chmod a-s {} +; \
+    groupadd --system --gid 10001 paycheck; \
+    groupadd --system --gid 10003 paycheck-ipc; \
+    useradd --system --uid 10001 --gid 10001 --groups paycheck-ipc --home-dir /nonexistent --no-create-home \
+            --shell /usr/sbin/nologin paycheck; \
+    install -d -o 10001 -g 10001 -m 0700 /var/lib/paycheck /var/lib/paycheck/quarantine; \
+    install -d -o 10002 -g 10003 -m 0750 /run/paycheck-parser; \
+    for tool in cc gcc g++ c++ clang make ld as; do \
+      if command -v "$tool" >/dev/null 2>&1; then echo "build tool '$tool' must not ship in the runtime image" >&2; exit 1; fi; \
+    done
+
+COPY --from=app-build /opt/venv /opt/venv
+# Code, migrations, fixtures, console and scorer are owned by root and not writable by uid 10001: even without the
+# read-only root filesystem, a compromised process could not modify the application it runs.
+COPY --from=app-build /app /app
+
+# PAYCHECK_ENV=prod is the fail-closed default: Settings.validate_for_production() refuses development keys, a
+# missing model-signing key, weak Argon2 parameters, fixture DNS and plain-HTTP origins. The isolated staging stack
+# (deploy/docker-compose.yml) sets dev explicitly - see deploy/README.md.
+# FORWARDED_ALLOW_IPS defaults to loopback, i.e. X-Forwarded-* are ignored unless compose names the proxy.
+# Thread pools are capped at 1 so OpenBLAS/OpenMP cannot spawn one thread per host CPU and hit pids_limit.
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONFAULTHANDLER=1 \
+    PYTHONSAFEPATH=1 \
+    PAYCHECK_ENV=prod \
+    PAYCHECK_DATA_DIR=/var/lib/paycheck \
+    PAYCHECK_MODEL_DIR=/app/models \
+    PAYCHECK_SANDBOX_MODE=unix-socket \
+    PAYCHECK_PARSER_SOCKET=/run/paycheck-parser/parser.sock \
+    PAYCHECK_NATIVE_LIB=/app/native/build/libpaycheck_scorer.so \
+    FORWARDED_ALLOW_IPS=127.0.0.1 \
+    TLDEXTRACT_CACHE=/tmp/tldextract \
+    XDG_CACHE_HOME=/tmp/.cache \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1
+
+WORKDIR /app
+# Numeric uid:gid so orchestrators can verify runAsNonRoot without reading /etc/passwd.
+USER 10001:10001
+EXPOSE 8000
+
+# Liveness only: /api/health must answer 200 {"status":"ok"} without touching the database (docs/specs/API.md).
+# Python, not curl: no extra binary in the image. -I ignores PYTHON* variables and the working directory.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD ["python", "-I", "-c", "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4); sys.exit(0 if r.status == 200 else 1)"]
+
+# uvicorn flags:
+#   --proxy-headers           honour X-Forwarded-For/-Proto only from FORWARDED_ALLOW_IPS (the proxy). Without it
+#                             every client would appear as the proxy and the per-IP login limiter would become one
+#                             global bucket an attacker could exhaust; trusting it from anyone would let clients
+#                             spoof their address and evade that limiter.
+#   --no-server-header        no product banner (fingerprinting).
+#   --no-access-log           nginx writes the access log without query strings (PII minimisation);
+#                             uvicorn's log would contain full request lines, e.g. ?q=<sole-trader name>.
+#   --limit-concurrency       bounded concurrent connections -> 503 instead of memory exhaustion (CWE-400).
+#   --h11-max-incomplete-event-size  caps buffered request headers (header-flood DoS).
+#   --timeout-graceful-shutdown      in-flight requests finish within compose's stop_grace_period.
+ENTRYPOINT ["uvicorn", "paycheck.api.app:create_app", "--factory", \
+            "--host", "0.0.0.0", "--port", "8000", \
+            "--proxy-headers", "--no-server-header", "--no-access-log", \
+            "--timeout-keep-alive", "5", "--timeout-graceful-shutdown", "20", \
+            "--limit-concurrency", "100", "--backlog", "128", \
+            "--h11-max-incomplete-event-size", "16384"]

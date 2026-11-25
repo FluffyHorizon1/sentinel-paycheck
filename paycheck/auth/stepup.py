@@ -1,0 +1,139 @@
+"""Step-up re-authentication for high-risk operations (ASVS 3.7.1, 2.8.4; PSD2-style dynamic linking).
+
+Approvals, mandate activation and payment-batch creation require the user's password **and** a fresh TOTP code
+in the request body even though the session is already MFA-verified. :class:`StepUpService` implements the
+:class:`paycheck.interfaces.StepUpVerifier` protocol::
+
+    step_up(conn, principal, password=..., totp_code=...)   # returns None or raises
+
+Semantics
+---------
+* The attempt is reserved against the account's failure budget *before* checking anything (see
+  :mod:`paycheck.auth.lockout`); a success resets the counter, a failure keeps it, and reaching the maximum locks
+  the account **and revokes all of its sessions** (whoever holds this session does not hold the credentials).
+* The TOTP time-step is consumed atomically, so a code observed by a shoulder-surfer cannot be replayed for a
+  second approval within its validity window. The TOTP is only checked when the password is correct, so the
+  attacker learns nothing about which factor failed; the response is a uniform ``InvalidCredentials``
+  (``AccountLocked`` once locked).
+* **Transaction boundary (important):** the bookkeeping (failure counter, consumed TOTP step, audit events)
+  must persist *even if the business operation that follows fails or the step-up itself fails*. The service
+  therefore requires an **idle** connection (autocommit, no open transaction) and commits its own short
+  transactions on it; it raises ``RuntimeError`` if called inside a transaction, because a later rollback would
+  silently erase the failure count and un-consume the TOTP step. Usage in a route::
+
+      with database.connection() as conn:
+          step_up(conn, principal, password=body.password, totp_code=body.totp_code)
+          with conn.transaction():
+              ...  # business change, sign_approval(...), audit.append(...)
+
+  The password is then reused for :meth:`ApprovalSigningService.sign_approval` within the same request.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import psycopg
+from psycopg.pq import TransactionStatus
+
+from paycheck.auth.clock import Clock
+from paycheck.auth.lockout import AccountLockout
+from paycheck.auth.passwords import PasswordService
+from paycheck.auth.sessions import SessionManager
+from paycheck.auth.totp import TotpResult, TotpService
+from paycheck.db.repositories import users as users_repo
+from paycheck.errors import AccountLocked, InvalidCredentials
+from paycheck.interfaces import AuditLog, Principal
+
+
+class StepUpService:
+    def __init__(
+        self,
+        *,
+        passwords: PasswordService,
+        totp: TotpService,
+        lockout: AccountLockout,
+        sessions: SessionManager,
+        audit: AuditLog,
+        clock: Clock,
+    ) -> None:
+        self._passwords = passwords
+        self._totp = totp
+        self._lockout = lockout
+        self._sessions = sessions
+        self._audit = audit
+        self._clock = clock
+
+    def __call__(self, conn: psycopg.Connection[Any], principal: Principal, *, password: str, totp_code: str) -> None:
+        if conn.info.transaction_status != TransactionStatus.IDLE:
+            raise RuntimeError(
+                "verify_step_up must be called on an idle connection, before the business transaction is opened "
+                "(see paycheck.auth.stepup)"
+            )
+        now = self._clock.now()
+        with conn.transaction():
+            user = users_repo.get_by_id(conn, principal.user_id)
+            if user is None or not user.is_active:
+                raise InvalidCredentials(detail="step-up for a missing or inactive user")
+            reservation = self._lockout.reserve(conn, user.user_id, now=now)
+        if not reservation.allowed:
+            self._passwords.burn(password)
+            with conn.transaction():
+                self._fail_event(conn, user.user_id, user.public_id, "locked", reservation.failures)
+            raise AccountLocked(detail="step-up refused: account locked")
+
+        password_ok = self._passwords.verify(user.password_hash, password)
+        locked_until = None
+        with conn.transaction():
+            now = self._clock.now()
+            result = (
+                self._totp.verify(conn, user_id=user.user_id, public_id=user.public_id, code=totp_code, now=now)
+                if password_ok
+                else None
+            )
+            if result is TotpResult.OK:
+                self._lockout.succeeded(conn, user.user_id)
+                self._audit.append(
+                    conn,
+                    action="auth.stepup.succeeded",
+                    actor_user_id=user.user_id,
+                    object_type="user",
+                    object_id=user.public_id,
+                    details={"session_id": principal.session_id},
+                )
+                return
+            reason = "password" if result is None else f"totp_{result.value}"
+            locked_until = self._lockout.failed(conn, user.user_id, reservation, now=now)
+            self._fail_event(conn, user.user_id, user.public_id, reason, reservation.failures)
+            if locked_until is not None:
+                revoked = self._sessions.revoke_all(conn, user.user_id, reason="lockout", now=now)
+                self._audit.append(
+                    conn,
+                    action="auth.lockout",
+                    actor_user_id=user.user_id,
+                    object_type="user",
+                    object_id=user.public_id,
+                    details={"source": "step_up", "failures": reservation.failures,
+                             "lockout_minutes": int(self._lockout.lockout.total_seconds() // 60),
+                             "sessions_revoked": revoked},
+                )
+        if locked_until is not None:
+            raise AccountLocked(detail="step-up failure limit reached")
+        raise InvalidCredentials(detail=f"step-up failed ({reason})")
+
+    def _fail_event(self, conn: psycopg.Connection[Any], user_id: int, public_id: str, reason: str, failures: int) -> None:
+        self._audit.append(
+            conn,
+            action="auth.stepup.failed",
+            actor_user_id=user_id,
+            object_type="user",
+            object_id=public_id,
+            details={"reason": reason, "failures": failures},
+        )
+
+
+def verify_step_up(
+    conn: psycopg.Connection[Any], principal: Principal, *, password: str, totp_code: str, service: StepUpService
+) -> None:
+    """Functional form of :class:`StepUpService` (``service`` is ``app.state.step_up``)."""
+    service(conn, principal, password=password, totp_code=totp_code)

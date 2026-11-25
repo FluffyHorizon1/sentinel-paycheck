@@ -1,0 +1,5 @@
+# PEP 517 build back end for the few dependencies that publish no wheel (see sdist-allowlist.txt).
+# pip's build isolation would fetch setuptools from PyPI *without* hash checking even under --require-hashes, so
+# installs use --no-build-isolation with this hash-pinned back end instead (scripts/pip-install-locked.sh).
+setuptools>=75
+wheel>=0.44

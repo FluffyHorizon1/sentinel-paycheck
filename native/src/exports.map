@@ -1,0 +1,9 @@
+/* Export exactly the C ABI. libstdc++ declares namespace std with default visibility, so without this
+ * script template instantiations (std::vector<...>::_M_realloc_insert, std::from_chars<long>, ...) leak
+ * into the dynamic symbol table, where they could be interposed by, or interpose on, other libraries. */
+{
+  global:
+    pc_*;
+  local:
+    *;
+};

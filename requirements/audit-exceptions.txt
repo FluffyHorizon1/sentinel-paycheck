@@ -1,0 +1,15 @@
+# Reviewed, time-boxed exceptions for scripts/audit-locks.sh (pip-audit). An entry applies to ONE lock file only,
+# and the audit FAILS once its review-by date has passed, so an exception cannot silently become permanent.
+# Runtime locks (api.txt, parser.txt) must never appear here: fix or replace the dependency instead.
+#
+# lock          vulnerability     review-by   justification
+# -- semgrep 1.187.0 (latest) pins mcp==1.29.0, opentelemetry-api~=1.37.0, wcmatch~=8.3, so the fixed versions
+# -- cannot be installed. Semgrep is a CI/developer tool, runs only against this repository, and never ships.
+semgrep.txt     CVE-2026-59951    2027-02-28  mcp: Streamable HTTP *server* session exhaustion - we never run `semgrep mcp`
+semgrep.txt     CVE-2026-116685   2027-02-28  mcp: client transports follow cross-origin redirects - no MCP client is used
+semgrep.txt     CVE-2026-116684   2027-02-28  mcp: server bearer-token audience not checked - no MCP server is run
+semgrep.txt     CVE-2026-116686   2027-02-28  mcp: client fetches remote $ref in tool schemas - no MCP client is used
+semgrep.txt     CVE-2026-115563   2027-02-28  mcp: client OAuth credential routing - no MCP client is used
+semgrep.txt     CVE-2026-114603   2027-02-28  opentelemetry-api: ReDoS parsing an inbound tracestate header - the CLI serves no requests
+semgrep.txt     CVE-2026-126360   2027-02-28  opentelemetry-api: ReDoS parsing an inbound traceparent - the CLI serves no requests
+semgrep.txt     CVE-2026-132276   2027-02-28  wcmatch: O(n^k) matching for patterns with k>1 '*' - our path patterns have at most one; worst case a CI timeout

@@ -1,0 +1,253 @@
+"""Server-side sessions with staged authentication, rotation and CSRF binding.
+
+Token handling (ASVS 3.2.x)
+---------------------------
+* The session token is ``secrets.token_urlsafe(32)`` - 256 bits from the OS CSPRNG (ASVS 3.2.2, 3.2.4). It
+  travels only in the ``__Host-`` cookie (``Secure; HttpOnly; SameSite=Strict; Path=/``, no ``Domain``;
+  ASVS 3.4.1-3.4.5) and is never logged or put in a URL (ASVS 3.1.1).
+* Only ``SHA-256(token)`` is stored, so a database reader cannot hijack sessions (ASVS 3.2.3 storage aspect).
+* **Rotation** (ASVS 3.2.1, session fixation): every stage change - password verified -> MFA verified - and every
+  password change replaces the token *in the same row*; the old token stops working at once. Login always
+  creates a brand-new session and revokes any session presented with the login request.
+
+CSRF token
+----------
+The client must echo a CSRF token in ``X-CSRF-Token`` on unsafe requests. It is *derived* from the session
+token: ``csrf = base64url(HMAC-SHA-256(key=session_token, msg="paycheck-csrf-v1"))``. Properties:
+
+* unpredictable without the HttpOnly session token (HMAC is a PRF keyed with 256 bits);
+* the server stores only ``SHA-256(csrf)`` (the schema's ``csrf_token_hash``) and compares in constant time;
+* because it is a function of the cookie, ``GET /api/auth/session`` can hand it to the SPA again after a page
+  reload without the server ever storing it, and the middleware can check it statelessly before routing;
+* it rotates automatically whenever the session token rotates.
+
+Lifetimes (ASVS 3.3.2, L2)
+--------------------------
+Idle timeout ``Settings.session_idle_minutes`` (15) with sliding refresh, absolute timeout
+``Settings.session_absolute_hours`` (8) from login, both capped so ``idle_expires_at <= absolute_expires_at``.
+Sessions that have not completed MFA additionally die :data:`PRE_MFA_LIFETIME` after login. The application
+role cannot UPDATE ``created_at`` or ``absolute_expires_at`` (column GRANTs), so the absolute limit holds even
+against a compromised application process.
+
+Client binding
+--------------
+A session records ``SHA-256("paycheck-client-v1|" + User-Agent)``; a request presenting the token with a
+different User-Agent revokes the session (``client_mismatch``). This is a weak, spoofable signal - it raises the
+cost of replaying a stolen cookie from a different tool, nothing more. IP binding is deliberately not used
+(mobile and corporate NAT clients change address mid-session).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import re
+import secrets
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+import psycopg
+
+from paycheck.db.repositories import sessions as sessions_repo
+from paycheck.db.repositories import users as users_repo
+from paycheck.db.repositories.sessions import SessionRow
+from paycheck.db.repositories.users import UserRecord
+from paycheck.interfaces import Principal
+
+AuthenticatedStage = Literal["password_verified", "mfa_enrolment", "mfa_verified"]
+STAGES: tuple[AuthenticatedStage, ...] = ("password_verified", "mfa_enrolment", "mfa_verified")
+PRE_MFA_LIFETIME = timedelta(minutes=15)
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
+_CSRF_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
+_CSRF_LABEL = b"paycheck-csrf-v1"
+
+
+def new_session_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def token_digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+def plausible_token(token: str) -> bool:
+    """Cheap shape check before hashing/lookup (rejects oversized or garbage cookies early)."""
+    return _TOKEN_SHAPE.fullmatch(token) is not None
+
+
+def csrf_token_for(session_token: str) -> str:
+    mac = hmac.new(session_token.encode("ascii"), _CSRF_LABEL, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
+
+
+def csrf_digest(csrf_token: str) -> bytes:
+    return hashlib.sha256(csrf_token.encode("ascii")).digest()
+
+
+def csrf_matches_session_token(presented: str | None, session_token: str | None) -> bool:
+    """Stateless CSRF check used by the middleware (constant-time)."""
+    if not presented or session_token is None or not plausible_token(session_token):
+        return False
+    if _CSRF_SHAPE.fullmatch(presented) is None:
+        return False
+    return hmac.compare_digest(presented.encode("ascii"), csrf_token_for(session_token).encode("ascii"))
+
+
+def client_fingerprint(user_agent: str | None) -> bytes:
+    return hashlib.sha256(b"paycheck-client-v1|" + (user_agent or "").encode("utf-8", "replace")).digest()
+
+
+@dataclass(frozen=True)
+class IssuedSession:
+    """A freshly issued or rotated session. ``token``/``csrf_token`` exist only in memory and in the response."""
+
+    token: str = field(repr=False)
+    csrf_token: str = field(repr=False)
+    session_id: int
+    stage: AuthenticatedStage
+    idle_expires_at: datetime
+    absolute_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class SessionContext:
+    """An authenticated (possibly partially authenticated) request context."""
+
+    session: SessionRow
+    user: UserRecord
+    token_hash: bytes = field(repr=False)
+
+    @property
+    def session_id(self) -> int:
+        return self.session.session_id
+
+    @property
+    def stage(self) -> str:
+        return self.session.stage
+
+    def principal(self) -> Principal:
+        return Principal(
+            user_id=self.user.user_id,
+            public_id=self.user.public_id,
+            username=self.user.username,
+            display_name=self.user.display_name,
+            roles=self.user.roles,
+            session_id=self.session.session_id,
+        )
+
+    def csrf_matches(self, presented: str | None) -> bool:
+        """Constant-time comparison of the presented header against the stored per-session hash (ASVS 4.2.2)."""
+        if not presented or _CSRF_SHAPE.fullmatch(presented) is None:
+            return False
+        return hmac.compare_digest(csrf_digest(presented), self.session.csrf_token_hash)
+
+
+class SessionManager:
+    def __init__(self, *, idle: timedelta, absolute: timedelta, pre_mfa: timedelta = PRE_MFA_LIFETIME) -> None:
+        if idle <= timedelta(0) or absolute <= timedelta(0) or idle > absolute:
+            raise ValueError("session lifetimes must be positive and idle <= absolute")
+        self.idle = idle
+        self.absolute = absolute
+        self.pre_mfa = pre_mfa
+
+    def _idle_deadline(self, now: datetime, absolute: datetime) -> datetime:
+        return min(now + self.idle, absolute)
+
+    def issue(
+        self, conn: psycopg.Connection[Any], *, user_id: int, stage: AuthenticatedStage, client_hash: bytes, now: datetime
+    ) -> IssuedSession:
+        token = new_session_token()
+        csrf = csrf_token_for(token)
+        absolute = now + self.absolute
+        idle = self._idle_deadline(now, absolute)
+        session_id = sessions_repo.insert(
+            conn,
+            token_hash=token_digest(token),
+            user_id=user_id,
+            stage=stage,
+            csrf_token_hash=csrf_digest(csrf),
+            now=now,
+            idle_expires_at=idle,
+            absolute_expires_at=absolute,
+            client_hash=client_hash,
+        )
+        return IssuedSession(token, csrf, session_id, stage, idle, absolute)
+
+    def authenticate(
+        self, conn: psycopg.Connection[Any], token: str | None, *, client_hash: bytes, now: datetime
+    ) -> SessionContext | None:
+        """Resolve a cookie to a live session (sliding the idle timeout), or ``None``.
+
+        Expired, revoked, client-mismatched sessions and sessions of deactivated users yield ``None``; a session
+        that fails a check is revoked with the reason so later lookups are cheap and the event is reviewable.
+        """
+        if token is None or not plausible_token(token):
+            return None
+        digest = token_digest(token)
+        row = sessions_repo.get_by_token_hash(conn, digest)
+        if row is None or row.revoked_at is not None:
+            return None
+        reason = self._expiry_reason(row, now)
+        if reason is None and (row.client_hash is None or not hmac.compare_digest(row.client_hash, client_hash)):
+            reason = "client_mismatch"
+        if reason is not None:
+            sessions_repo.revoke(conn, row.session_id, reason=reason, now=now)
+            return None
+        user = users_repo.get_by_id(conn, row.user_id)
+        if user is None or not user.is_active:
+            sessions_repo.revoke(conn, row.session_id, reason="user_inactive", now=now)
+            return None
+        idle = self._idle_deadline(now, row.absolute_expires_at)
+        sessions_repo.touch(conn, row.session_id, now=now, idle_expires_at=idle)
+        return SessionContext(session=replace(row, last_seen_at=now, idle_expires_at=idle), user=user, token_hash=digest)
+
+    def _expiry_reason(self, row: SessionRow, now: datetime) -> str | None:
+        if now >= row.absolute_expires_at:
+            return "absolute_timeout"
+        if now >= row.idle_expires_at:
+            return "idle_timeout"
+        if row.stage != "mfa_verified" and now >= row.created_at + self.pre_mfa:
+            return "pre_mfa_timeout"
+        return None
+
+    def rotate(
+        self, conn: psycopg.Connection[Any], context: SessionContext, *, stage: AuthenticatedStage, now: datetime
+    ) -> IssuedSession | None:
+        """Issue a new token (and CSRF token) for the same session row; returns ``None`` if the session was
+        rotated or revoked concurrently (the caller must then treat the request as unauthenticated)."""
+        token = new_session_token()
+        csrf = csrf_token_for(token)
+        absolute = context.session.absolute_expires_at
+        idle = self._idle_deadline(now, absolute)
+        rotated = sessions_repo.rotate(
+            conn,
+            context.session_id,
+            old_token_hash=context.token_hash,
+            token_hash=token_digest(token),
+            csrf_token_hash=csrf_digest(csrf),
+            stage=stage,
+            now=now,
+            idle_expires_at=idle,
+        )
+        if not rotated:
+            return None
+        return IssuedSession(token, csrf, context.session_id, stage, idle, absolute)
+
+    @staticmethod
+    def revoke(conn: psycopg.Connection[Any], session_id: int, *, reason: str, now: datetime) -> bool:
+        return sessions_repo.revoke(conn, session_id, reason=reason, now=now)
+
+    @staticmethod
+    def revoke_token(conn: psycopg.Connection[Any], token: str | None, *, reason: str, now: datetime) -> bool:
+        if token is None or not plausible_token(token):
+            return False
+        row = sessions_repo.get_by_token_hash(conn, token_digest(token))
+        return row is not None and sessions_repo.revoke(conn, row.session_id, reason=reason, now=now)
+
+    @staticmethod
+    def revoke_all(
+        conn: psycopg.Connection[Any], user_id: int, *, reason: str, now: datetime, except_session_id: int | None = None
+    ) -> int:
+        return sessions_repo.revoke_all_for_user(conn, user_id, reason=reason, now=now, except_session_id=except_session_id)

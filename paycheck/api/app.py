@@ -1,0 +1,138 @@
+"""Application factory.
+
+``create_app(settings=None, *, database=None)`` builds the FastAPI application:
+
+* ``app.state.security`` - the :class:`~paycheck.auth.core.SecurityCore`; convenience aliases
+  ``app.state.settings``, ``.database``, ``.keyring``, ``.audit`` (``AuditLog``), ``.signing``
+  (``SigningService``), ``.step_up`` (``StepUpVerifier``) and ``.clock``;
+* :class:`~paycheck.api.middleware.SecurityMiddleware` (request id, body limits, Origin/CSRF, headers, last-resort
+  500 handler) and the uniform exception handlers of :mod:`paycheck.api.errors`;
+* every router listed in :data:`paycheck.api.routes.ROUTERS`, mounted under ``/api``;
+* ``GET /api/health`` (no database details);
+* the React build from ``frontend/dist`` (when present) at ``/`` with an SPA fallback that never shadows
+  ``/api`` - unknown ``/api`` paths stay JSON ``404``;
+* OpenAPI (``/api/openapi.json``) and Swagger UI (``/api/docs``) only when ``settings.env != "prod"``
+  (ASVS 14.3.2).
+
+The factory finishes with :func:`paycheck.api.deps.verify_route_guards`: an unguarded ``/api`` route, or one
+whose permission differs from ``paycheck.auth.rbac.ROUTE_PERMISSIONS``, aborts start-up (fail closed).
+
+Run with ``uvicorn --factory paycheck.api.app:create_app`` (behind a TLS-terminating proxy; configure uvicorn
+with ``--no-server-header`` and ``--proxy-headers`` only together with a trusted ``--forwarded-allow-ips``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+
+from paycheck import __version__
+from paycheck.api.deps import verify_route_guards
+from paycheck.api.errors import install_exception_handlers
+from paycheck.api.middleware import SecurityMiddleware
+from paycheck.api.routes import load_routers
+from paycheck.auth.clock import Clock
+from paycheck.auth.core import SecurityCore
+from paycheck.config import Settings, get_settings
+from paycheck.db import Database
+from paycheck.errors import ConfigurationError, NotFound
+
+DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+DOCS_URL = "/api/docs"
+# Routes the security-core routers always mount; the start-up guard audit must see them (anti-vacuity check).
+SECURITY_CORE_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/mfa/verify"),
+     ("POST", "/api/auth/password"), ("GET", "/api/admin/users"), ("PUT", "/api/admin/users/{}/roles"),
+     ("GET", "/api/audit/events"), ("POST", "/api/audit/checkpoints")}
+)
+OPENAPI_URL = "/api/openapi.json"
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    database: Database | None = None,
+    clock: Clock | None = None,
+    frontend_dist: Path | None = None,
+) -> FastAPI:
+    """Build the application. ``database`` is created from ``settings.database_url`` (and closed on shutdown)
+    unless supplied; ``clock`` is injectable for tests and simulations."""
+    settings = settings or get_settings()
+    if settings.env == "prod":
+        settings.validate_for_production()
+    if not settings.cookie_name.startswith("__Host-"):
+        raise ConfigurationError(detail="the session cookie name must carry the __Host- prefix")
+    owns_database = database is None
+    db = database or Database(settings.database_url)
+    core = SecurityCore.build(settings, db, clock=clock)
+    docs_enabled = settings.env != "prod"
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        if owns_database:
+            db.close()
+
+    app = FastAPI(
+        title="PayCheck",
+        version=__version__,
+        docs_url=DOCS_URL if docs_enabled else None,
+        redoc_url=None,
+        openapi_url=OPENAPI_URL if docs_enabled else None,
+        swagger_ui_oauth2_redirect_url=None,
+        lifespan=lifespan,
+    )
+    app.state.security = core
+    app.state.settings = settings
+    app.state.database = db
+    app.state.keyring = core.keyring
+    app.state.audit = core.audit
+    app.state.signing = core.signing
+    app.state.step_up = core.step_up
+    app.state.clock = core.clock
+
+    install_exception_handlers(app)
+    app.add_middleware(
+        SecurityMiddleware,
+        settings=settings,
+        docs_paths=frozenset({DOCS_URL}) if docs_enabled else frozenset(),
+    )
+
+    @app.get("/api/health", include_in_schema=False)
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    for router in load_routers():
+        app.include_router(router, prefix="/api")
+
+    _mount_frontend(app, frontend_dist if frontend_dist is not None else DEFAULT_FRONTEND_DIST)
+    verify_route_guards(app, expected_routes=SECURITY_CORE_ROUTES)
+    return app
+
+
+def _mount_frontend(app: FastAPI, dist: Path) -> None:
+    """Serve the SPA build: real files under ``dist`` by path, everything else -> ``index.html``.
+
+    Path traversal is impossible: the requested path is resolved and must stay inside ``dist``; dot-files and
+    directories are never served. ``/api`` and ``/api/...`` are always answered with JSON ``404`` here.
+    """
+    index = dist / "index.html"
+    if not index.is_file():
+        return
+    root = dist.resolve()
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise NotFound()
+        if full_path and not any(part.startswith(".") for part in Path(full_path).parts):
+            candidate = (root / full_path).resolve()
+            if candidate.is_file() and candidate.is_relative_to(root):
+                immutable = candidate.parent.name == "assets"  # hashed Vite bundles
+                cache = "public, max-age=31536000, immutable" if immutable else "no-cache"
+                return FileResponse(candidate, headers={"Cache-Control": cache})
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})

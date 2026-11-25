@@ -1,0 +1,402 @@
+/**
+ * User administration. Separation of duties is checked here for fast feedback (toxic role pairs, at
+ * most two roles, no changing your own roles); the API and a database trigger enforce the same rules.
+ */
+import { useCallback, useState } from 'react';
+import type { SubmitEvent } from 'react';
+import { ROLES, TOXIC_ROLE_PAIRS } from '../../api/contracts';
+import type { Role } from '../../api/contracts';
+import { api } from '../../api/endpoints';
+import type { AdminUserView } from '../../api/types';
+import { useSession } from '../../auth/session';
+import { useAnnounce } from '../../components/Announcer';
+import { FlagBadge } from '../../components/Badges';
+import { Dialog } from '../../components/Dialog';
+import { Alert, ErrorAlert, Loading } from '../../components/Feedback';
+import { Checkbox, ErrorSummary, PasswordField, TextField } from '../../components/Form';
+import type { FormErrorItem } from '../../components/Form';
+import { Icon } from '../../components/Icon';
+import { PageHeader, Section, TableRegion } from '../../components/Misc';
+import { formatDateTime } from '../../lib/format';
+import { useApi, usePageTitle } from '../../lib/hooks';
+import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '../../lib/labels';
+
+export function roleProblem(roles: readonly Role[]): string | null {
+  if (roles.length === 0) return 'Choose at least one role';
+  if (roles.length > 2) return 'A user can hold at most two roles';
+  for (const [a, b] of TOXIC_ROLE_PAIRS) {
+    if (roles.includes(a) && roles.includes(b)) {
+      return `${ROLE_LABELS[a]} and ${ROLE_LABELS[b]} cannot be combined (separation of duties)`;
+    }
+  }
+  return null;
+}
+
+/** 20 characters from a 56-symbol alphabet (~116 bits) using the CSPRNG; ambiguous glyphs removed. */
+export function generatePassword(length = 20): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const out: string[] = [];
+  const buffer = new Uint8Array(1);
+  while (out.length < length) {
+    crypto.getRandomValues(buffer);
+    const byte = buffer[0] ?? 255;
+    // Rejection sampling avoids modulo bias.
+    if (byte < Math.floor(256 / alphabet.length) * alphabet.length) out.push(alphabet[byte % alphabet.length] ?? '');
+  }
+  return out.join('');
+}
+
+function RoleChoices({ idPrefix, value, onChange, error }: { idPrefix: string; value: readonly Role[]; onChange: (roles: Role[]) => void; error?: string | undefined }) {
+  return (
+    <fieldset className={`fieldset${error ? ' fieldset--error' : ''}`} aria-describedby={error ? `${idPrefix}-roles-error` : undefined}>
+      <legend className="fieldset__legend">Roles</legend>
+      <p className="field__hint">At most two. Administrators and auditors can never also hold a finance role.</p>
+      {error ? (
+        <p className="field__error" id={`${idPrefix}-roles-error`}>
+          <Icon name="warning" />
+          <span>
+            <span className="visually-hidden">Error: </span>
+            {error}
+          </span>
+        </p>
+      ) : null}
+      <div className="choices">
+        {ROLES.map((role) => (
+          <Checkbox
+            key={role}
+            id={`${idPrefix}-role-${role}`}
+            label={ROLE_LABELS[role]}
+            hint={ROLE_DESCRIPTIONS[role]}
+            checked={value.includes(role)}
+            onChange={(event) => {
+              onChange(event.target.checked ? [...value, role] : value.filter((r) => r !== role));
+            }}
+          />
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => void }) {
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [errors, setErrors] = useState<Partial<Record<'username' | 'displayName' | 'password' | 'roles', string>>>({});
+  const [failure, setFailure] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFailure(null);
+    const next: typeof errors = {};
+    const name = username.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(name)) next.username = 'Use 3 to 64 lower-case letters, digits, dots, dashes or underscores';
+    if (displayName.trim().length < 1 || displayName.trim().length > 200) next.displayName = 'Enter the person’s name';
+    if (password.length < 12) next.password = 'Use at least 12 characters, or generate a password';
+    const problem = roleProblem(roles);
+    if (problem) next.roles = problem;
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+    setBusy(true);
+    try {
+      const created = await api.createUser({ username: name, display_name: displayName.trim(), initial_password: password, roles });
+      setPassword('');
+      setUsername('');
+      setDisplayName('');
+      setRoles([]);
+      onCreated(created);
+    } catch (reason) {
+      setFailure(reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const summary: FormErrorItem[] = [];
+  if (errors.username) summary.push({ fieldId: 'new-user-username', message: errors.username });
+  if (errors.displayName) summary.push({ fieldId: 'new-user-name', message: errors.displayName });
+  if (errors.password) summary.push({ fieldId: 'new-user-password', message: errors.password });
+  if (errors.roles) summary.push({ fieldId: `new-user-role-${ROLES[0]}`, message: errors.roles });
+
+  return (
+    <form noValidate className="form form--narrow" onSubmit={(event) => void submit(event)} aria-labelledby="admin-create-title">
+      <ErrorSummary errors={summary} />
+      {failure ? <ErrorAlert error={failure} title="The user was not created" /> : null}
+      <TextField id="new-user-username" label="Username" autoComplete="off" spellCheck={false} maxLength={64} value={username} error={errors.username} onChange={(e) => { setUsername(e.target.value); }} />
+      <TextField id="new-user-name" label="Display name" autoComplete="off" maxLength={200} value={displayName} error={errors.displayName} onChange={(e) => { setDisplayName(e.target.value); }} />
+      <PasswordField
+        id="new-user-password"
+        label="Initial password"
+        hint="Give it to the person through a separate channel. They set up their authenticator on first sign-in."
+        autoComplete="new-password"
+        value={password}
+        error={errors.password}
+        onChange={(e) => {
+          setPassword(e.target.value);
+        }}
+      />
+      <button
+        type="button"
+        className="button button--ghost"
+        onClick={() => {
+          setPassword(generatePassword());
+        }}
+      >
+        <Icon name="key" />
+        <span>Generate a strong password</span>
+      </button>
+      <RoleChoices idPrefix="new-user" value={roles} onChange={setRoles} error={errors.roles} />
+      <div className="button-row">
+        <button type="submit" className="button button--primary" disabled={busy}>
+          <Icon name="plus" />
+          <span>{busy ? 'Creating…' : 'Create user'}</span>
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function RolesDialog({ user, onDone, onClose }: { user: AdminUserView; onDone: (user: AdminUserView) => void; onClose: () => void }) {
+  const [roles, setRoles] = useState<Role[]>(user.roles);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [failure, setFailure] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFailure(null);
+    const problem = roleProblem(roles);
+    setError(problem ?? undefined);
+    if (problem) return;
+    setBusy(true);
+    try {
+      onDone(await api.changeRoles(user.id, { roles }));
+    } catch (reason) {
+      setFailure(reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`Change roles for ${user.display_name}`} onClose={onClose} dismissible={!busy}>
+      <ErrorSummary errors={error ? [{ fieldId: `edit-${user.id}-role-${ROLES[0]}`, message: error }] : []} />
+      {failure ? <ErrorAlert error={failure} title="Roles were not changed" /> : null}
+      <form noValidate className="form" onSubmit={(event) => void submit(event)}>
+        <RoleChoices idPrefix={`edit-${user.id}`} value={roles} onChange={setRoles} error={error} />
+        <div className="button-row">
+          <button type="submit" className="button button--primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save roles'}
+          </button>
+          <button type="button" className="button button--secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+type UserAction = 'deactivate' | 'reset-mfa' | 'unlock';
+
+const ACTION_COPY: Readonly<Record<UserAction, { title: string; body: string; button: string; done: string }>> = {
+  deactivate: {
+    title: 'Deactivate',
+    body: 'They are signed out everywhere and can no longer sign in. Their signatures and audit history are kept.',
+    button: 'Deactivate user',
+    done: 'User deactivated.',
+  },
+  'reset-mfa': {
+    title: 'Reset the authenticator of',
+    body: 'They are signed out everywhere and must set up a new authenticator at their next sign-in. Do this only after confirming their identity.',
+    button: 'Reset authenticator',
+    done: 'Authenticator reset.',
+  },
+  unlock: {
+    title: 'Unlock',
+    body: 'Clears the lockout caused by repeated failed sign-ins.',
+    button: 'Unlock account',
+    done: 'Account unlocked.',
+  },
+};
+
+function ConfirmUserAction({ user, action, onDone, onClose }: { user: AdminUserView; action: UserAction; onDone: (user: AdminUserView, message: string) => void; onClose: () => void }) {
+  const [failure, setFailure] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const copy = ACTION_COPY[action];
+  const run = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const call = action === 'deactivate' ? api.deactivateUser : action === 'reset-mfa' ? api.resetMfa : api.unlockUser;
+      onDone(await call(user.id), copy.done);
+    } catch (reason) {
+      setFailure(reason);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={`${copy.title} ${user.display_name}?`} onClose={onClose} dismissible={!busy} size="small">
+      <p>{copy.body}</p>
+      {failure ? <ErrorAlert error={failure} title="Nothing was changed" /> : null}
+      <div className="button-row">
+        <button type="button" className={action === 'unlock' ? 'button button--primary' : 'button button--danger'} disabled={busy} onClick={() => void run()}>
+          {busy ? 'Working…' : copy.button}
+        </button>
+        <button type="button" className="button button--secondary" onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+export function AdminUsersPage() {
+  usePageTitle('User administration');
+  const { user: me } = useSession();
+  const announce = useAnnounce();
+  const load = useCallback((signal: AbortSignal) => api.adminUsers(signal), []);
+  const users = useApi(load);
+  const [editing, setEditing] = useState<AdminUserView | null>(null);
+  const [confirming, setConfirming] = useState<{ user: AdminUserView; action: UserAction } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const replace = (updated: AdminUserView, message: string) => {
+    users.setData((users.data ?? []).map((u) => (u.id === updated.id ? updated : u)));
+    setNotice(message);
+    announce(message);
+  };
+
+  return (
+    <>
+      <PageHeader title="User administration" lede="Accounts, roles and authenticators. Administrators cannot approve or pay invoices." />
+      {notice ? <Alert tone="success" live="status" title={notice} /> : null}
+      <Section title="Users" id="admin-users">
+        {users.error ? <ErrorAlert error={users.error} title="Users could not be loaded" onRetry={users.reload} /> : null}
+        {!users.data && users.loading ? <Loading /> : null}
+        {users.data ? (
+          <TableRegion label="Users">
+            <table className="table">
+              <caption className="table__caption">All users</caption>
+              <thead>
+                <tr>
+                  <th scope="col">User</th>
+                  <th scope="col">Roles</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Authenticator</th>
+                  <th scope="col">Created</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.data.map((user) => {
+                  const self = user.id === me?.id;
+                  const locked = user.locked_until !== null && Date.parse(user.locked_until) > Date.now();
+                  return (
+                    <tr key={user.id} className={user.is_active ? undefined : 'row--muted'}>
+                      <th scope="row">
+                        {user.display_name}
+                        {self ? ' (you)' : ''}
+                        <span className="cell-sub mono">{user.username}</span>
+                      </th>
+                      <td>{user.roles.map((role) => ROLE_LABELS[role]).join(', ')}</td>
+                      <td>
+                        <div className="flag-list">
+                          {user.is_active ? <FlagBadge icon="check" label="Active" tone="success" /> : <FlagBadge icon="minus" label="Deactivated" tone="neutral" />}
+                          {locked && user.locked_until ? <FlagBadge icon="lock" label={`Locked until ${formatDateTime(user.locked_until)}`} tone="warning" /> : null}
+                        </div>
+                      </td>
+                      <td>{user.mfa_enrolled ? 'Set up' : <FlagBadge icon="warning" label="Not set up" tone="warning" />}</td>
+                      <td>{formatDateTime(user.created_at)}</td>
+                      <td>
+                        <div className="button-row button-row--tight">
+                          <button
+                            type="button"
+                            className="button button--ghost"
+                            disabled={self || !user.is_active}
+                            onClick={() => {
+                              setEditing(user);
+                            }}
+                          >
+                            Roles{' '}<span className="visually-hidden">for {user.display_name}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="button button--ghost"
+                            disabled={!user.is_active || self}
+                            onClick={() => {
+                              setConfirming({ user, action: 'reset-mfa' });
+                            }}
+                          >
+                            Reset authenticator{' '}<span className="visually-hidden">for {user.display_name}</span>
+                          </button>
+                          {locked ? (
+                            <button
+                              type="button"
+                              className="button button--ghost"
+                              onClick={() => {
+                                setConfirming({ user, action: 'unlock' });
+                              }}
+                            >
+                              Unlock{' '}<span className="visually-hidden">{user.display_name}</span>
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="button button--ghost button--ghost-danger"
+                            disabled={!user.is_active || self}
+                            onClick={() => {
+                              setConfirming({ user, action: 'deactivate' });
+                            }}
+                          >
+                            Deactivate{' '}<span className="visually-hidden">{user.display_name}</span>
+                          </button>
+                        </div>
+                        {self ? <span className="cell-sub">You cannot change your own account here.</span> : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableRegion>
+        ) : null}
+      </Section>
+      <Section title="Create a user" id="admin-create">
+        <CreateUserForm
+          onCreated={(created) => {
+            users.setData([...(users.data ?? []), created]);
+            setNotice(`User ${created.username} created. They will set up their authenticator at first sign-in.`);
+            announce('User created.');
+          }}
+        />
+      </Section>
+      {editing ? (
+        <RolesDialog
+          user={editing}
+          onClose={() => {
+            setEditing(null);
+          }}
+          onDone={(updated) => {
+            setEditing(null);
+            replace(updated, `Roles updated for ${updated.display_name}.`);
+          }}
+        />
+      ) : null}
+      {confirming ? (
+        <ConfirmUserAction
+          user={confirming.user}
+          action={confirming.action}
+          onClose={() => {
+            setConfirming(null);
+          }}
+          onDone={(updated, message) => {
+            setConfirming(null);
+            replace(updated, message);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

@@ -1,0 +1,6 @@
+# hadolint configuration for deploy/Dockerfile.* (CI container job and `make lint`).
+# Rule exceptions are made inline (`# hadolint ignore=DLxxxx`) with the justification on the line above, so each
+# one is reviewed next to the instruction it excuses; nothing is ignored globally.
+failure-threshold: warning
+trustedRegistries:
+  - docker.io        # Docker Official Images only (python, node, debian); DL3026 fails on any other registry

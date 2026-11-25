@@ -1,0 +1,111 @@
+# PayCheck document-parser sandbox: PDF/image parsing and OCR of hostile documents (threat model P4, TB3, C44).
+#
+#   docker build -f deploy/Dockerfile.parser -t sentinel-paycheck-parser:dev .    (from the repository root)
+#
+# The container is designed to be assumed compromised: it runs with no network (network_mode: none), no secrets,
+# no database driver, a read-only root filesystem, no capabilities and its own uid, and it shares exactly one
+# volume with the API - the directory holding its Unix socket. Its *output* is untrusted and validated by the API.
+# Inside it, paycheck.document.service additionally runs each document in a short-lived worker process under
+# rlimits (CPU, address space, file size, open files) and a wall-clock timeout.
+#
+# Base image pinning: see deploy/Dockerfile.api and deploy/README.md (tag here, tag@digest for staging/production).
+
+ARG PAYCHECK_VERSION=0.9.0
+
+# ===================================================================================================================
+# Stage 1 - Python dependencies from the hash-pinned lock (requirements/parser.txt)
+# ===================================================================================================================
+FROM python:3.12-slim-bookworm AS python-deps
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /src
+COPY requirements/ requirements/
+COPY scripts/pip-install-locked.sh scripts/
+RUN python -m venv --without-pip /opt/venv \
+ && bash scripts/pip-install-locked.sh --target /opt/venv/bin/python requirements/parser.txt
+
+# ===================================================================================================================
+# Stage 2 - application code (importable under `python -I` through a .pth file; byte-code precompiled)
+# ===================================================================================================================
+FROM python-deps AS app-build
+WORKDIR /app
+COPY pyproject.toml ./
+COPY paycheck/ paycheck/
+COPY scripts/install_app_shim.py /tmp/install_app_shim.py
+RUN /opt/venv/bin/python -I /tmp/install_app_shim.py --app-root /app \
+ && /opt/venv/bin/python -I -m compileall -q --invalidation-mode checked-hash /app/paycheck
+
+# ===================================================================================================================
+# Stage 3 - runtime
+# ===================================================================================================================
+FROM python:3.12-slim-bookworm AS runtime
+# bash with pipefail: a failing command on the left of a pipe fails the build instead of being masked.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG PAYCHECK_VERSION
+ARG VCS_REF=unknown
+ARG BUILD_DATE=unknown
+ARG SOURCE_URL=unknown
+LABEL org.opencontainers.image.title="sentinel-paycheck-parser" \
+      org.opencontainers.image.description="PayCheck document-parser sandbox (PDF/OCR of untrusted invoices; no network, no secrets)" \
+      org.opencontainers.image.version="${PAYCHECK_VERSION}" \
+      org.opencontainers.image.revision="${VCS_REF}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.vendor="Team Sentinel (CITY2165)" \
+      org.opencontainers.image.authors="Team Sentinel" \
+      org.opencontainers.image.licenses="LicenseRef-Proprietary-Academic" \
+      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm"
+
+# tesseract-ocr + English data are the only OS packages added (pdfium, libjpeg/png/tiff/webp ship inside the
+# pypdfium2/Pillow wheels). Then, as in the API image: security updates, no pip, no setuid/setgid bits, a dedicated
+# uid (10002 - deliberately different from the API's 10001, so that a container escape from the most exposed
+# component does not land as the uid that owns the process holding the key ring), group paycheck-ipc (10003) as
+# the primary group so the socket it creates is group-owned by the only group the API shares with it, and a
+# compiler check. Debian packages are not version-pinned (see Dockerfile.api).
+# hadolint ignore=DL3005,DL3008
+RUN set -eu; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
+    apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
+    rm -rf /var/lib/apt/lists/*; \
+    python -m pip uninstall --yes --quiet pip; \
+    find / -xdev -type f -perm /6000 -exec chmod a-s {} +; \
+    groupadd --system --gid 10003 paycheck-ipc; \
+    useradd --system --uid 10002 --gid 10003 --home-dir /nonexistent --no-create-home \
+            --shell /usr/sbin/nologin paycheck-parser; \
+    install -d -o 10002 -g 10003 -m 0750 /run/paycheck-parser; \
+    for tool in cc gcc g++ c++ clang make ld as; do \
+      if command -v "$tool" >/dev/null 2>&1; then echo "build tool '$tool' must not ship in the runtime image" >&2; exit 1; fi; \
+    done; \
+    tesseract --list-langs 2>&1 | grep -qx eng
+
+COPY --from=app-build /opt/venv /opt/venv
+COPY --from=app-build /app /app
+
+# No PAYCHECK_* secrets or DSNs exist in this image or its compose service. Thread pools are capped at 1: tesseract
+# (OpenMP) and numpy would otherwise size them to the host CPU count, and every thread counts against pids_limit.
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONFAULTHANDLER=1 \
+    PYTHONSAFEPATH=1 \
+    PAYCHECK_PARSER_SOCKET=/run/paycheck-parser/parser.sock \
+    OMP_THREAD_LIMIT=1 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    XDG_CACHE_HOME=/tmp/.cache
+
+WORKDIR /app
+USER 10002:10003
+
+# Healthy = the service accepts connections on its socket (it must tolerate an immediately closed connection).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["python", "-I", "-c", "import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(3); s.connect('/run/paycheck-parser/parser.sock'); s.close()"]
+
+# The service binds its socket under umask 0o117 and then chmods it 0660 (owner 10002, group paycheck-ipc = the
+# image's primary group), so only the API (supplementary group 10003) can connect; it refuses a world-writable
+# socket directory. `python -I`: no PYTHON* variables, no current-directory imports; paycheck resolves through the
+# venv's .pth file (scripts/install_app_shim.py), which is also how each per-document worker finds it.
+ENTRYPOINT ["python", "-I", "-m", "paycheck.document.service"]
+CMD ["--socket", "/run/paycheck-parser/parser.sock", "--concurrency", "2"]

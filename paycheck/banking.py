@@ -28,18 +28,28 @@ IBAN_LENGTHS: dict[str, int] = {
 }
 # Crown dependencies use GB-format IBANs under the GB country code; JE/GG/IM entries kept for parsing.
 
-_NON_DIGIT = re.compile(r"\D+")
-_IBAN_CHARS = re.compile(r"^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$")
-_GB_IBAN = re.compile(r"^GB\d{2}([A-Z]{4})(\d{6})(\d{8})$")
+_NON_DIGIT = re.compile(r"[^0-9]+")
+_IBAN_CHARS = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
+_GB_IBAN = re.compile(r"^GB[0-9]{2}([A-Z]{4})([0-9]{6})([0-9]{8})$")
 
 
 def digits_only(raw: str) -> str:
+    """Strip separators. Only ASCII 0-9 count as digits: Unicode digits (e.g. Arabic-Indic U+0660) are
+    *removed*, never converted, so a visually different identifier cannot normalise to a real one."""
     return _NON_DIGIT.sub("", raw)
+
+
+def _ascii_or_none(raw: str) -> str | None:
+    """Bank and tax identifiers are ASCII by definition; anything else fails closed.
+
+    Without this, ``"ß".upper() == "SS"`` and similar case mappings could turn an invalid string into a
+    *different* valid identifier (CWE-176, improper handling of Unicode encoding)."""
+    return raw if raw.isascii() else None
 
 
 def normalise_sort_code(raw: str | None) -> str | None:
     """Return a 6-digit sort code or ``None``. Accepts ``12-34-56``, ``12 34 56``, ``123456``."""
-    if raw is None:
+    if raw is None or _ascii_or_none(raw) is None:
         return None
     digits = digits_only(raw)
     return digits if len(digits) == 6 else None
@@ -51,7 +61,7 @@ def format_sort_code(sort_code: str) -> str:
 
 def normalise_account_number(raw: str | None) -> str | None:
     """Return an 8-digit UK account number or ``None`` (6/7 digits are zero-padded; others rejected)."""
-    if raw is None:
+    if raw is None or _ascii_or_none(raw) is None:
         return None
     digits = digits_only(raw)
     if len(digits) in (6, 7):
@@ -67,9 +77,9 @@ def _iban_mod97(iban: str) -> int:
 
 def normalise_iban(raw: str | None) -> str | None:
     """Return the compact upper-case IBAN if structurally valid with correct check digits, else ``None``."""
-    if raw is None:
+    if raw is None or _ascii_or_none(raw) is None:
         return None
-    compact = re.sub(r"[\s\-]", "", raw).upper()
+    compact = re.sub(r"[ \t\r\n\-]", "", raw).upper()
     if not _IBAN_CHARS.match(compact):
         return None
     expected_length = IBAN_LENGTHS.get(compact[:2])
@@ -88,7 +98,7 @@ def iban_check_digits(country: str, bban: str) -> str:
 
 
 def build_gb_iban(bank_code: str, sort_code: str, account_number: str) -> str:
-    if not re.fullmatch(r"[A-Z]{4}", bank_code):
+    if not re.fullmatch(r"[A-Z]{4}", bank_code, flags=re.ASCII):
         raise ValueError("bank code must be four upper-case letters")
     sc = normalise_sort_code(sort_code)
     acct = normalise_account_number(account_number)
@@ -113,14 +123,14 @@ def normalise_vat_number(raw: str | None) -> str | None:
 
     Government-department (``GBGD``) and health-authority (``GBHA``) numbers are accepted verbatim.
     """
-    if raw is None:
+    if raw is None or _ascii_or_none(raw) is None:
         return None
-    compact = re.sub(r"[\s\.\-]", "", raw).upper()
-    if compact.startswith(("GBGD", "GBHA")) and re.fullmatch(r"GB(GD|HA)\d{3}", compact):
+    compact = re.sub(r"[ \t\r\n\.\-]", "", raw).upper()
+    if compact.startswith(("GBGD", "GBHA")) and re.fullmatch(r"GB(GD|HA)[0-9]{3}", compact):
         return compact
     if compact.startswith("GB"):
         compact = compact[2:]
-    if re.fullmatch(r"\d{9}", compact) or re.fullmatch(r"\d{12}", compact):
+    if re.fullmatch(r"[0-9]{9}", compact) or re.fullmatch(r"[0-9]{12}", compact):
         return "GB" + compact[:9]
     return None
 
@@ -133,7 +143,7 @@ def gb_vat_checksum_valid(vat: str) -> bool:
     """
     if vat.startswith(("GBGD", "GBHA")):
         return True  # no published check-digit scheme; treated as structurally valid
-    if not re.fullmatch(r"GB\d{9}", vat):
+    if not re.fullmatch(r"GB[0-9]{9}", vat):
         return False
     digits = [int(ch) for ch in vat[2:]]
     weighted = sum(d * w for d, w in zip(digits[:7], range(8, 1, -1), strict=True))

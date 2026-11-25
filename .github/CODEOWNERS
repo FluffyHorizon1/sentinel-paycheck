@@ -1,0 +1,75 @@
+# Code owners. With branch protection "Require review from Code Owners", a PR touching a path below needs an
+# approving review from one of its owners. The LAST matching pattern wins, so specific paths come after general ones.
+# GitHub treats several owners on one line as "any one of" - security-critical paths list the security owner and
+# the domain owner so that either can review, and the PR template's security checklist must still be completed.
+#
+# PLACEHOLDERS: the handles below are team-style placeholders, not real accounts. Replace them with the real
+# organisation teams (or user names) before enabling the branch protection rule:
+#   @sentinel/finnian   security architecture, cryptography, DevSecOps, supply chain
+#   @sentinel/cameron   database, documentation, risk engine and ML
+#   @sentinel/dawid     web console, document pipeline, synthetic corpus
+
+# Default: any team member.
+*                                       @sentinel/finnian @sentinel/cameron @sentinel/dawid
+
+# --- database, documentation, risk -----------------------------------------------------------------------------------
+/db/                                    @sentinel/cameron
+/docs/                                  @sentinel/cameron
+/paycheck/risk/                         @sentinel/cameron
+/paycheck/features/                     @sentinel/cameron
+/paycheck/ml/                           @sentinel/cameron
+/paycheck/ledger/                       @sentinel/cameron
+/paycheck/retention/                    @sentinel/cameron
+
+# --- web console and document pipeline ---------------------------------------------------------------------------------
+/frontend/                              @sentinel/dawid
+/paycheck/document/                     @sentinel/dawid
+/paycheck/provenance/                   @sentinel/dawid
+/paycheck/ingest/                       @sentinel/dawid
+/tools/corpus/                          @sentinel/dawid
+
+# --- security-critical (last, so these win) ------------------------------------------------------------------------------
+# Identity, sessions, keys, audit chain, dual control, payment export
+/paycheck/auth/                         @sentinel/finnian
+/paycheck/crypto/                       @sentinel/finnian
+/paycheck/audit/                        @sentinel/finnian
+/paycheck/policy/                       @sentinel/finnian
+/paycheck/export/                       @sentinel/finnian
+/paycheck/config.py                     @sentinel/finnian
+/paycheck/errors.py                     @sentinel/finnian
+/paycheck/api/middleware.py             @sentinel/finnian
+/paycheck/api/deps.py                   @sentinel/finnian
+# Database invariants and privileges (DB-1..DB-9)
+/db/migrations/                         @sentinel/finnian @sentinel/cameron
+/db/bootstrap_roles.sql                 @sentinel/finnian @sentinel/cameron
+# Model integrity (signed bundles, CWE-502) and memory-unsafe code that parses model files
+/paycheck/ml/serving.py                 @sentinel/finnian @sentinel/cameron
+/paycheck/ml/model_format.py            @sentinel/finnian @sentinel/cameron
+/paycheck/ml/native.py                  @sentinel/finnian @sentinel/cameron
+/native/                                @sentinel/finnian @sentinel/cameron
+# Hostile-content sandbox boundary (TB3)
+/paycheck/document/sandbox.py           @sentinel/finnian @sentinel/dawid
+/paycheck/document/service.py           @sentinel/finnian @sentinel/dawid
+/paycheck/document/worker.py            @sentinel/finnian @sentinel/dawid
+/paycheck/document/protocol.py          @sentinel/finnian @sentinel/dawid
+/paycheck/document/limits.py            @sentinel/finnian @sentinel/dawid
+# Browser security policy and the one reviewed web-storage exception (.semgrep/paycheck.yml)
+/frontend/vite.config.ts                @sentinel/finnian @sentinel/dawid
+/frontend/src/lib/preferences.ts        @sentinel/finnian @sentinel/dawid
+/frontend/package-lock.json             @sentinel/finnian @sentinel/dawid
+/frontend/.npmrc                        @sentinel/finnian @sentinel/dawid
+# Dependencies, threat model, deployment, pipeline, policy
+/pyproject.toml                         @sentinel/finnian @sentinel/cameron
+/docs/THREAT_MODEL.md                   @sentinel/finnian @sentinel/cameron
+/docs/handoff/devsecops.md              @sentinel/finnian
+/requirements/                          @sentinel/finnian
+/deploy/                                @sentinel/finnian
+/scripts/                               @sentinel/finnian
+/.github/                               @sentinel/finnian
+/.semgrep/                              @sentinel/finnian
+/.gitleaks.toml                         @sentinel/finnian
+/.pre-commit-config.yaml                @sentinel/finnian
+/.dockerignore                          @sentinel/finnian
+/.gitignore                             @sentinel/finnian
+/Makefile                               @sentinel/finnian
+/SECURITY.md                            @sentinel/finnian

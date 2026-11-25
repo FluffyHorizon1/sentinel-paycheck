@@ -1,0 +1,265 @@
+/* Base styles: reset, typography, focus, utilities. No inline styles anywhere (CSP style-src 'self'). */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* Room above a focused element when the browser scrolls it into view (WCAG 2.4.11). */
+  scroll-padding-top: var(--space-6);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.25;
+  margin: 0 0 var(--space-3);
+  font-weight: 650;
+}
+
+h1 {
+  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
+}
+
+h2 {
+  font-size: 1.3rem;
+}
+
+h3 {
+  font-size: 1.075rem;
+}
+
+p,
+ul,
+ol,
+dl,
+figure {
+  margin: 0 0 var(--space-3);
+}
+
+ul,
+ol {
+  padding-left: 1.25rem;
+}
+
+a {
+  color: var(--color-link);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+a:visited {
+  color: var(--color-link-visited);
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+code,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.925em;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 0.35em;
+  border: var(--border-width) solid var(--color-border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-s);
+  background: var(--color-surface);
+  text-align: center;
+}
+
+img,
+svg {
+  max-width: 100%;
+}
+
+img {
+  height: auto;
+}
+
+/* Focus: always visible for keyboard users, never removed (WCAG 2.4.7). A light halo keeps the ring
+   visible on dark and coloured backgrounds. */
+:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 calc(var(--focus-width) + 2px) var(--color-focus-halo);
+}
+
+[tabindex='-1']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+h1[tabindex='-1']:focus,
+h2[tabindex='-1']:focus {
+  outline: none;
+  box-shadow: none;
+  text-decoration: underline;
+  text-decoration-thickness: 3px;
+  text-decoration-color: var(--color-focus);
+  text-underline-offset: 0.2em;
+}
+
+main:focus {
+  outline: none;
+}
+
+::selection {
+  background: var(--color-focus);
+  color: #ffffff;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.skip-link {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 100;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+  color: var(--color-link);
+  font-weight: 650;
+  border: 2px solid var(--color-focus);
+  border-radius: var(--radius-m);
+  transform: translateY(-200%);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: none;
+}
+
+.text-muted {
+  color: var(--color-text-muted);
+}
+
+.break {
+  word-break: break-all;
+}
+
+.icon {
+  flex: none;
+  width: 1.25em;
+  height: 1.25em;
+  vertical-align: -0.25em;
+}
+
+.plain-list {
+  padding-left: 1.25rem;
+}
+
+.plain-list li + li {
+  margin-top: var(--space-2);
+}
+
+mark,
+.confusable {
+  background: var(--mark-bg);
+  color: var(--mark-text);
+  text-decoration: underline dotted 2px;
+  text-underline-offset: 0.2em;
+  border-radius: 2px;
+}
+
+/* Motion: nothing essential moves, and everything stops for users who ask (WCAG 2.3.3 courtesy). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Windows High Contrast / forced colours: keep boundaries and focus visible with system colours. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline-color: Highlight;
+    box-shadow: none;
+  }
+
+  .badge,
+  .button,
+  .alert,
+  .stat-tile,
+  .panel,
+  .input {
+    border: 1px solid CanvasText;
+  }
+
+  .scatter__mark,
+  .bar-mark,
+  .gauge__value,
+  .confidence__fill {
+    fill: CanvasText;
+    stroke: CanvasText;
+  }
+
+  .scatter__point--anomaly .scatter__mark,
+  .scatter__ring {
+    fill: Highlight;
+    stroke: Highlight;
+  }
+
+  .redaction {
+    fill: CanvasText;
+  }
+
+  .diff-del,
+  .diff-ins {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
+  }
+}
+
+@media print {
+  .masthead,
+  .primary-nav,
+  .footer,
+  .skip-link,
+  .action-bar,
+  .button {
+    display: none !important;
+  }
+}

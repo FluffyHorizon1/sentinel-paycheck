@@ -1,0 +1,61 @@
+# ---- secrets: never committed (gitleaks and the detect-private-key hook are the backstop) ----------------------------
+deploy/secrets/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+# PEM files that are deliberately public test material (see .gitleaks.toml for why they are not secrets)
+!data/fixtures/keys/*.pem
+!tests/fixtures/**/*.pem
+!native/tests/corpus/**/*.pem
+
+# ---- generated data and artefacts ---------------------------------------------------------------------------------------
+# The synthetic corpus is regenerated deterministically (`make corpus`, seed in the manifest); committing it would
+# bloat history and invite drift between the generator and its output.
+data/corpus/
+# Application runtime data (quarantine, page previews, exports, checkpoints)
+var/
+# Trained model bundles: build artefacts signed at training time (`make train`); deployable bundles are published
+# separately with their signature, never committed. CURRENT points at a local bundle, so it is local too.
+models/*/
+models/CURRENT
+reports/sbom/
+reports/junit*.xml
+reports/coverage.xml
+reports/*.sarif
+# reports/figures/ stays tracked: reports/EVALUATION.md links to every figure and they are small (~85 KB each).
+# The check-added-large-files hook (1 MB) stops genuinely large outputs; put those under reports/large/ instead.
+reports/large/
+
+# ---- build output -------------------------------------------------------------------------------------------------------
+native/build/
+native/build-*/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+/build/
+/dist/
+*.egg-info/
+
+# ---- Python tooling -------------------------------------------------------------------------------------------------------
+.venv/
+.venv-*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+
+# ---- editors and OS ---------------------------------------------------------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

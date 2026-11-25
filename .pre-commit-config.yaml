@@ -1,0 +1,32 @@
+# Local guard rails, run on every `git commit` after `make install && .venv/bin/pre-commit install`.
+# CI re-runs the same checks (and more), so hooks are a fast first line of defence, never the only one.
+#   .venv/bin/pre-commit run --all-files     # whole repository
+# Revisions are pinned tags; `pre-commit autoupdate` bumps them - review that diff like any dependency update.
+# ruff's rev must match requirements/dev.txt so the hook and CI agree.
+minimum_pre_commit_version: "3.7.0"
+default_install_hook_types: [pre-commit]
+exclude: ^(frontend/node_modules/|frontend/dist/|native/build[^/]*/|data/corpus/|\.venv[^/]*/)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files       # binaries, datasets and model bundles do not belong in git
+        args: ["--maxkb=1024"]
+      - id: detect-private-key
+        # Fictional DKIM keys of the synthetic corpus are deliberate test material (see .gitleaks.toml).
+        exclude: ^data/fixtures/keys/
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks                       # uses .gitleaks.toml; scans the staged changes

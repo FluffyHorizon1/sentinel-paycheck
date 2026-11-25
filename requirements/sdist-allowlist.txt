@@ -1,0 +1,6 @@
+# Distributions that may be built from source during locked installs. Everything else must come from a wheel
+# (--only-binary=:all:), because building an sdist executes its build script at install time.
+# The sdist itself is still hash-verified against the lock; only the build step is local.
+#
+# name      justification
+dkimpy      # 1.1.x publishes no wheel on PyPI; pure Python, setuptools back end, no compiled code

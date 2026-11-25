@@ -1,0 +1,13 @@
+# Runtime dependencies of the document-parser sandbox image (deploy/Dockerfile.parser).
+#
+# Only what the parser service and its per-document worker import: the hostile-content decoders plus pydantic for
+# paycheck.contracts. No database driver, no crypto key handling, no web framework: the sandbox holds no secrets
+# and has no network (threat model C44), so it should not even carry the code to use them.
+# Shared packages are constrained to the API lock so both images (and CI) run identical versions.
+-c api.txt
+pydantic>=2.8
+pdfplumber>=0.11
+pypdf>=5.0
+pypdfium2>=4.30
+pytesseract>=0.3.10
+Pillow>=10.4

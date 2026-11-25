@@ -1,0 +1,119 @@
+import { useRef, useState } from 'react';
+import type { SubmitEvent } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router';
+import { homePathFor, safeReturnPath } from '../../app/access';
+import { useSession } from '../../auth/session';
+import { Alert, ErrorAlert } from '../../components/Feedback';
+import { ErrorSummary, PasswordField, TextField } from '../../components/Form';
+import type { FormErrorItem } from '../../components/Form';
+import { usePageTitle } from '../../lib/hooks';
+
+const LOGIN_ERRORS: Readonly<Record<string, string>> = {
+  // One message for unknown user and wrong password: no account-enumeration oracle.
+  INVALID_CREDENTIALS: 'The username or password is not correct.',
+  UNAUTHENTICATED: 'The username or password is not correct.',
+};
+
+function returnPathFrom(state: unknown): string | null {
+  if (typeof state !== 'object' || state === null || !('from' in state)) return null;
+  return safeReturnPath(state.from);
+}
+
+export function LoginPage() {
+  usePageTitle('Sign in');
+  const { ready, session, roles, login, notice } = useSession();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [errors, setErrors] = useState<{ username?: string; password?: string }>({});
+  const [failure, setFailure] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  if (ready && session.stage === 'mfa_verified') {
+    return <Navigate to={returnPathFrom(location.state) ?? homePathFor(roles)} replace />;
+  }
+  if (ready && (session.stage === 'password_verified' || session.stage === 'mfa_enrolment')) {
+    return <Navigate to="/mfa" replace state={location.state as unknown} />;
+  }
+
+  const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const next: { username?: string; password?: string } = {};
+    const trimmed = username.trim();
+    if (trimmed.length < 3 || trimmed.length > 64) next.username = 'Enter your username (3 to 64 characters)';
+    if (password === '') next.password = 'Enter your password';
+    setErrors(next);
+    setFailure(null);
+    if (Object.keys(next).length > 0) return;
+    setBusy(true);
+    try {
+      await login(trimmed, password);
+      setPassword('');
+      void navigate('/mfa', { replace: true, state: location.state as unknown });
+    } catch (error) {
+      // Clear the rejected password so it does not linger in memory or the field.
+      setPassword('');
+      setFailure(error);
+      passwordRef.current?.focus();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const summary: FormErrorItem[] = [];
+  if (errors.username) summary.push({ fieldId: 'login-username', message: errors.username });
+  if (errors.password) summary.push({ fieldId: 'login-password', message: errors.password });
+
+  return (
+    <div className="auth-card">
+      <h1 id="page-heading" tabIndex={-1} className="auth-card__title">
+        Sign in to PayCheck
+      </h1>
+      <p className="auth-card__lede">Step 1 of 2: your username and password. You will then confirm with your authenticator app.</p>
+      {notice ? (
+        <Alert tone="info" live="status">
+          {notice}
+        </Alert>
+      ) : null}
+      <ErrorSummary errors={summary} />
+      {failure ? <ErrorAlert error={failure} title="You could not be signed in" overrides={LOGIN_ERRORS} /> : null}
+      <form className="form" noValidate onSubmit={(event) => void onSubmit(event)} aria-label="Sign in">
+        <TextField
+          id="login-username"
+          label="Username"
+          name="username"
+          autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          value={username}
+          error={errors.username}
+          onChange={(event) => {
+            setUsername(event.target.value);
+          }}
+        />
+        <PasswordField
+          ref={passwordRef}
+          id="login-password"
+          label="Password"
+          name="password"
+          autoComplete="current-password"
+          value={password}
+          error={errors.password}
+          onChange={(event) => {
+            setPassword(event.target.value);
+          }}
+        />
+        <button type="submit" className="button button--primary button--block" disabled={busy}>
+          {busy ? 'Signing in…' : 'Continue'}
+        </button>
+      </form>
+      <p className="auth-card__footnote">
+        Password managers and pasting are supported. After 5 failed attempts the account is locked for a while to stop
+        password guessing.
+      </p>
+    </div>
+  );
+}

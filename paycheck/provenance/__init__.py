@@ -1,1 +1,257 @@
-"""(implemented by the component owner; see docs/handoff/)."""
+"""Email provenance verification: :func:`analyse_message` (implements ``paycheck.interfaces.AnalyseMessage``).
+
+Pipeline (every stage bounded; attacker input never decides what is trusted):
+
+1. size check (``PayloadTooLarge`` - the only exception raised for any input) and hardened parsing
+   (:mod:`.message`);
+2. trust boundary: the topmost ``Received`` field written by ``settings.boundary_mta_hosts``
+   (:mod:`.received`) yields the SMTP client address, HELO and arrival time; only fields *above* it are
+   trusted (Return-Path, Authentication-Results from ``settings.trusted_authserv_ids`` - :mod:`.authres`);
+3. SPF (:mod:`.spf`), DKIM (:mod:`.dkim`) and DMARC (:mod:`.dmarc`) computed by PayCheck itself through a
+   per-message :class:`~.dns.CountingResolver`; trusted Authentication-Results are corroboration only;
+4. header impersonation findings (:mod:`.headers`), social-engineering language (:mod:`.language`),
+   lookalike detection against verified supplier domains (:mod:`.lookalike`) and domain age (:mod:`.registry`);
+5. mapping to :class:`~paycheck.contracts.ReasonCode` values.
+
+Failure policy: each stage runs under a guard that converts an *unexpected* exception (a bug, not an
+attacker-reachable outcome - the fuzz tests assert none occur) into its fail-closed fallback (``permerror``
+/ unknown) and logs only the stage name and exception type, never message content.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from paycheck.contracts import (
+    AuthResult,
+    DkimSignatureOutcome,
+    DmarcOutcome,
+    DmarcPolicy,
+    DomainIntel,
+    HeaderFindings,
+    LookalikeMatch,
+    ProvenanceReport,
+    ReasonCode,
+    SpfOutcome,
+)
+from paycheck.errors import PayloadTooLarge
+from paycheck.provenance.authres import evaluate_trust
+from paycheck.provenance.dkim import verify_dkim
+from paycheck.provenance.dmarc import DmarcEvaluation, aligned, evaluate_dmarc
+from paycheck.provenance.dns import CountingResolver
+from paycheck.provenance.domains import normalise_domain, org_domain
+from paycheck.provenance.headers import FREE_WEBMAIL_DOMAINS, HeaderContext, analyse_headers, envelope_sender
+from paycheck.provenance.language import URGENCY_REASON_THRESHOLD, LanguageFindings, analyse_language
+from paycheck.provenance.lookalike import HOLD_THRESHOLD, find_lookalike
+from paycheck.provenance.message import ParsedMessage, check_size, parse_message
+from paycheck.provenance.received import Boundary, find_boundary
+from paycheck.provenance.spf import SpfEvaluation, check_spf
+
+if TYPE_CHECKING:  # pragma: no cover
+    from paycheck.config import Settings
+    from paycheck.interfaces import DnsResolver, DomainRegistry, SupplierDirectory
+
+__all__ = ["ANALYSER_VERSION", "NEW_DOMAIN_DAYS", "analyse_message"]
+
+ANALYSER_VERSION = "paycheck-provenance/1.0.0"
+NEW_DOMAIN_DAYS = 90
+_FAILING_DKIM = frozenset({AuthResult.FAIL, AuthResult.PERMERROR, AuthResult.TEMPERROR, AuthResult.NEUTRAL, AuthResult.POLICY})
+
+logger = logging.getLogger(__name__)
+
+
+def _guard[T](stage: str, action: Callable[[], T], fallback: Callable[[], T]) -> T:
+    try:
+        return action()
+    except PayloadTooLarge:
+        raise
+    except Exception as exc:  # defensive: a bug must degrade to "not authenticated", never crash intake
+        logger.warning("provenance stage %s failed (%s); using fail-closed fallback", stage, type(exc).__name__)
+        return fallback()
+
+
+def _supplier_for(domain: str | None, directory: SupplierDirectory) -> int | None:
+    """Supplier whose verified domain shares the From domain's Organizational Domain (unambiguously)."""
+    if domain is None:
+        return None
+    target = org_domain(domain)
+    if target in FREE_WEBMAIL_DOMAINS:
+        return None  # a shared consumer domain can never identify one supplier
+    matches: set[int] = set()
+    for verified, supplier_id in directory.domains.items():
+        name = normalise_domain(verified) if isinstance(verified, str) else None
+        if name is not None and org_domain(name) == target:
+            matches.add(supplier_id)
+    return matches.pop() if len(matches) == 1 else None
+
+
+def _reason_codes(
+    parsed: ParsedMessage,
+    spf: SpfOutcome,
+    dkim: tuple[DkimSignatureOutcome, ...],
+    dmarc: DmarcEvaluation,
+    headers: HeaderFindings,
+    lookalike: LookalikeMatch | None,
+    intel: DomainIntel | None,
+    matched_supplier_id: int | None,
+    language: LanguageFindings,
+) -> tuple[ReasonCode, ...]:
+    codes: set[ReasonCode] = set()
+    from_domain = headers.from_domain
+    if spf.result in (AuthResult.FAIL, AuthResult.SOFTFAIL):
+        codes.add(ReasonCode.SPF_FAIL)
+    if not dkim:
+        codes.add(ReasonCode.DKIM_MISSING)
+    else:
+        aligned_pass = from_domain is not None and any(
+            s.result is AuthResult.PASS and aligned(s.domain, from_domain, "r") for s in dkim
+        )
+        if not aligned_pass and any(s.result in _FAILING_DKIM for s in dkim):
+            codes.add(ReasonCode.DKIM_FAIL)
+    if dmarc.outcome.result in (AuthResult.FAIL, AuthResult.PERMERROR):
+        codes.add(ReasonCode.DMARC_FAIL)
+    if from_domain is not None and (dmarc.outcome.result is AuthResult.NONE or dmarc.effective_policy is DmarcPolicy.NONE):
+        codes.add(ReasonCode.DMARC_WEAK_POLICY)
+    if matched_supplier_id is None:
+        codes.add(ReasonCode.SENDER_DOMAIN_UNKNOWN)
+    if lookalike is not None and lookalike.score >= HOLD_THRESHOLD:
+        codes.add(ReasonCode.LOOKALIKE_DOMAIN)
+    if intel is not None and intel.age_days is not None and intel.age_days < NEW_DOMAIN_DAYS:
+        codes.add(ReasonCode.NEW_DOMAIN)
+    if headers.from_reply_to_mismatch:
+        codes.add(ReasonCode.REPLY_TO_MISMATCH)
+    if headers.return_path_mismatch:
+        codes.add(ReasonCode.RETURN_PATH_MISMATCH)
+    if headers.display_name_spoof:
+        codes.add(ReasonCode.DISPLAY_NAME_SPOOF)
+    if headers.free_webmail_sender:
+        codes.add(ReasonCode.FREE_WEBMAIL)
+    if headers.anomaly_count > 0:
+        codes.add(ReasonCode.HEADER_ANOMALY)
+    if language.urgency_score >= URGENCY_REASON_THRESHOLD:
+        codes.add(ReasonCode.URGENCY_LANGUAGE)
+    if language.bank_change:
+        codes.add(ReasonCode.BANK_CHANGE_LANGUAGE)
+    return tuple(code for code in ReasonCode if code in codes)
+
+
+def _best_lookalike(parsed: ParsedMessage, directory: SupplierDirectory) -> LookalikeMatch | None:
+    best: LookalikeMatch | None = None
+    for domain in dict.fromkeys(mb.domain for mb in parsed.from_mailboxes):
+        match = find_lookalike(domain, directory.domains)
+        if match is not None and (best is None or match.score > best.score):
+            best = match
+    return best
+
+
+def analyse_message(
+    raw: bytes,
+    *,
+    directory: SupplierDirectory,
+    resolver: DnsResolver,
+    registry: DomainRegistry,
+    settings: Settings,
+    now: datetime,
+) -> ProvenanceReport:
+    """Analyse one untrusted ``.eml``. Raises only :class:`PayloadTooLarge` (and ``TypeError`` for non-bytes).
+
+    ``now`` is the message arrival time (timezone-aware; naive values are taken as UTC). It drives DKIM
+    ``t=``/``x=`` checks, the SPF ``%{t}`` macro, domain age and the Date-skew fallback, so replaying a
+    historical corpus is deterministic.
+    """
+    if not isinstance(raw, bytes | bytearray | memoryview):
+        raise TypeError("raw must be bytes")
+    raw = bytes(raw)
+    check_size(raw, settings)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    digest = hashlib.sha256(raw).hexdigest()
+    dns = CountingResolver(resolver)
+
+    parsed = parse_message(raw, settings)
+    boundary = _guard(
+        "received", lambda: find_boundary(parsed.headers, settings.boundary_mta_hosts), lambda: Boundary(None, None, 0, 0)
+    )
+    trusted_auth, ignored_auth = _guard(
+        "authres",
+        lambda: evaluate_trust(parsed.headers, settings.trusted_authserv_ids, boundary.trusted_index),
+        lambda: ((), ()),
+    )
+    envelope = _guard("envelope", lambda: envelope_sender(parsed, boundary, trusted_auth), lambda: None)
+    hop = boundary.hop
+    spf_eval = _guard(
+        "spf",
+        lambda: check_spf(
+            hop.client_ip if hop else None,
+            envelope,
+            hop.helo if hop else None,
+            dns,
+            now=now,
+            receiver=(hop.by_host if hop and hop.by_host else "unknown"),
+        ),
+        lambda: SpfEvaluation(AuthResult.PERMERROR, None, None, explanation="internal error"),
+    )
+    spf = spf_eval.outcome()
+    corroboration = next((ar.first("spf") for ar in trusted_auth if ar.first("spf") is not None), None)
+    if corroboration is not None:
+        spf = spf.model_copy(update={"explanation": f"{spf.explanation}; boundary A-R spf={corroboration.result}"[:512]})
+
+    primary = parsed.from_mailboxes[0] if parsed.from_mailboxes else None
+    dkim = _guard("dkim", lambda: verify_dkim(raw, dns, now=now, from_domain=primary.domain if primary else None), lambda: ())
+    ambiguous = parsed.from_header_count != 1 or len(parsed.from_mailboxes) != 1
+    dmarc = _guard(
+        "dmarc",
+        lambda: evaluate_dmarc(primary.domain if primary else None, from_ambiguous=ambiguous, spf=spf, dkim=dkim, resolver=dns),
+        lambda: DmarcEvaluation(DmarcOutcome(result=AuthResult.PERMERROR), None, None),
+    )
+    matched = (
+        None
+        if ambiguous
+        else _guard("directory", lambda: _supplier_for(primary.domain if primary else None, directory), lambda: None)
+    )
+    language = _guard(
+        "language", lambda: analyse_language(parsed.subject, parsed.text), lambda: LanguageFindings(0.0, (), False, ())
+    )
+    passing = frozenset(s.domain for s in dkim if s.result is AuthResult.PASS and s.domain)
+    context = HeaderContext(boundary, trusted_auth, ignored_auth, envelope, matched, now, passing)
+    headers = _guard(
+        "headers",
+        lambda: analyse_headers(parsed, context, directory, language),
+        lambda: HeaderFindings(anomaly_count=1),
+    )
+    lookalike = _guard("lookalike", lambda: _best_lookalike(parsed, directory), lambda: None)
+    if matched is not None and lookalike is not None and lookalike.candidate_domain == (primary.domain if primary else None):
+        lookalike = None
+    intel: DomainIntel | None = None
+    if primary is not None:
+        target = primary.domain
+        intel = _guard(
+            "registry",
+            lambda: registry.lookup(org_domain(target), now=now),
+            lambda: DomainIntel(domain=target, source="unknown"),
+        )
+        if not isinstance(intel, DomainIntel):  # a non-conforming registry implementation
+            intel = DomainIntel(domain=target, source="unknown")
+
+    reasons = _guard(
+        "reasons",
+        lambda: _reason_codes(parsed, spf, dkim, dmarc, headers, lookalike, intel, matched, language),
+        lambda: (ReasonCode.HEADER_ANOMALY,),
+    )
+    return ProvenanceReport(
+        message_sha256=digest,
+        spf=spf,
+        dkim=dkim,
+        dmarc=dmarc.outcome,
+        headers=headers,
+        lookalike=lookalike,
+        domain_intel=intel,
+        matched_supplier_id=matched,
+        reason_codes=reasons,
+        analysed_at=now,
+        analyser_version=ANALYSER_VERSION,
+    )

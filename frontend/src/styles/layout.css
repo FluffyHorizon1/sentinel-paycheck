@@ -1,0 +1,318 @@
+/* App shell. Single column that reflows to 320 CSS px without horizontal scrolling (WCAG 1.4.10);
+   only data tables and the scatter plot scroll inside their own labelled regions. */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.masthead {
+  background: var(--color-masthead);
+  color: var(--color-on-masthead);
+}
+
+.masthead :focus-visible {
+  outline-color: var(--color-focus-on-dark);
+  box-shadow: none;
+}
+
+.masthead__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-4);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  color: var(--color-on-masthead);
+  text-decoration: none;
+}
+
+.brand:visited {
+  color: var(--color-on-masthead);
+}
+
+.brand__mark {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.brand__name {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.brand__tagline {
+  color: var(--color-on-masthead-muted);
+  font-size: 0.875rem;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--color-on-masthead-muted);
+}
+
+.masthead__session {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.masthead__user {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-2) 0 0;
+}
+
+.masthead__name {
+  display: block;
+  font-weight: 600;
+}
+
+.masthead__roles {
+  display: block;
+  color: var(--color-on-masthead-muted);
+  font-size: 0.8125rem;
+}
+
+.masthead .masthead__control {
+  color: var(--color-on-masthead);
+  border-color: transparent;
+}
+
+.masthead .masthead__control:hover {
+  border-color: var(--color-on-masthead-muted);
+  background: transparent;
+}
+
+.masthead .masthead__control[aria-pressed='true'] {
+  border-color: var(--color-on-masthead);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.primary-nav {
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+  color: var(--color-text);
+}
+
+.primary-nav__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: var(--space-2) var(--space-4);
+  list-style: none;
+}
+
+.primary-nav__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-m);
+  color: var(--color-text);
+  font-weight: 550;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+}
+
+.primary-nav__link:visited {
+  color: var(--color-text);
+}
+
+.primary-nav__link:hover {
+  background: var(--color-surface-sunken);
+}
+
+/* The current page is marked by weight and an underline bar, not by colour alone. */
+.primary-nav__link[aria-current='page'] {
+  color: var(--color-primary);
+  font-weight: 700;
+  border-bottom-color: var(--color-primary);
+  border-radius: var(--radius-m) var(--radius-m) 0 0;
+}
+
+.main {
+  flex: 1;
+  width: 100%;
+  max-width: 90rem;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-4) var(--space-7);
+}
+
+.main--auth {
+  max-width: 44rem;
+}
+
+.footer {
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  padding: var(--space-4);
+  text-align: center;
+}
+
+.footer p {
+  margin-bottom: var(--space-2);
+}
+
+.footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.footer__links a {
+  display: inline-block;
+  padding: var(--space-1) 0;
+  min-height: 1.5rem;
+}
+
+.session-banner {
+  max-width: 90rem;
+  width: 100%;
+  margin: var(--space-3) auto 0;
+  padding: 0 var(--space-4);
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-5);
+  margin-bottom: var(--space-5);
+}
+
+.page-header__text {
+  flex: 1 1 28rem;
+  min-width: 0;
+}
+
+.page-header__eyebrow {
+  margin-bottom: var(--space-1);
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.page-header__title {
+  margin-bottom: var(--space-2);
+}
+
+.page-header__lede {
+  max-width: 70ch;
+  color: var(--color-text-muted);
+}
+
+.page-header__lede p:last-child {
+  margin-bottom: 0;
+}
+
+.page-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.section {
+  margin-bottom: var(--space-6);
+}
+
+.section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-bottom: var(--space-3);
+}
+
+.section__title {
+  margin: 0;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: var(--space-5);
+  margin-bottom: var(--space-5);
+}
+
+.review {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (min-width: 64rem) {
+  .review {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  }
+
+  /* The page image stays in view while the field list scrolls past it. */
+  .review__page {
+    position: sticky;
+    top: var(--space-4);
+  }
+}
+
+.auth-card {
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-raised);
+  padding: var(--space-6) var(--space-5);
+  max-width: 30rem;
+  margin: var(--space-5) auto;
+}
+
+.auth-card--wide {
+  max-width: 40rem;
+}
+
+.auth-card__title {
+  margin-bottom: var(--space-2);
+}
+
+.auth-card__lede {
+  color: var(--color-text-muted);
+}
+
+.auth-card__footnote {
+  margin-top: var(--space-5);
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+@media (max-width: 30rem) {
+  .brand__tagline {
+    display: none;
+  }
+
+  .main {
+    padding: var(--space-4) var(--space-3) var(--space-6);
+  }
+
+  .auth-card {
+    padding: var(--space-5) var(--space-4);
+  }
+}

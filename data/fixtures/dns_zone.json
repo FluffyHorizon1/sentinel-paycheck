@@ -1,0 +1,2416 @@
+{
+  "version": 1,
+  "records": {
+    "_dmarc.ashgrove-cleaning.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@ashgrove-cleaning.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.bluebellcouriers.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@bluebellcouriers.co.uk"
+      ]
+    },
+    "_dmarc.brackenridge-office.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.brightwatercoffee.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.ca1dervalley-energy.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.caldervailey-energy.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.caldervalley-energy.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@caldervalley-energy.co.uk; pct=50"
+      ]
+    },
+    "_dmarc.clearview-windowcleaning.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@clearview-windowcleaning.co.uk"
+      ]
+    },
+    "_dmarc.copperfieldprint.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.corrieparking.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@corrieparking.co.uk"
+      ]
+    },
+    "_dmarc.eastgate-security-invoices.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.eastgate-security.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; adkim=s"
+      ]
+    },
+    "_dmarc.eastgate-security.com": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.fenwick-fm.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@fenwick-fm.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.glenmorrow-safety.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@glenmorrow-safety.co.uk"
+      ]
+    },
+    "_dmarc.greystone-archive.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; adkim=s"
+      ]
+    },
+    "_dmarc.halberdcyber.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; adkim=s"
+      ]
+    },
+    "_dmarc.halebookkeeping.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@halebookkeeping.co.uk"
+      ]
+    },
+    "_dmarc.harbourside-accounts.example": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc@harbourside-accounts.example"
+      ]
+    },
+    "_dmarc.harlowvenn.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@harlowvenn.co.uk; pct=50"
+      ]
+    },
+    "_dmarc.hollinsrowe-ltd.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.hollinsrowe.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@hollinsrowe.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.invoice-remit.com": {
+      "TXT": [
+        "v=DMARC1; p=quarantine"
+      ]
+    },
+    "_dmarc.ir0nbridge-compliance.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.ironbridge-compliance.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@ironbridge-compliance.co.uk"
+      ]
+    },
+    "_dmarc.kestrelpoiint-it.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.kestrelpoint-it.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@kestrelpoint-it.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.kingsmere-software.com": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@kingsmere-software.com; adkim=s"
+      ]
+    },
+    "_dmarc.lanternhosting.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.larkspurlegal.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@larkspurlegal.co.uk"
+      ]
+    },
+    "_dmarc.marisolortega.design": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@marisolortega.design; adkim=s"
+      ]
+    },
+    "_dmarc.meridian-telecom.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@meridian-telecom.co.uk"
+      ]
+    },
+    "_dmarc.nightjarevents.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@nightjarevents.co.uk"
+      ]
+    },
+    "_dmarc.northwind-recruitment.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@northwind-recruitment.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.oakhaven-shredding.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@oakhaven-shredding.co.uk"
+      ]
+    },
+    "_dmarc.orchardlanecatering.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; adkim=s"
+      ]
+    },
+    "_dmarc.pemberton-insurance.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@pemberton-insurance.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.pollenandpine.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@pollenandpine.co.uk"
+      ]
+    },
+    "_dmarc.pollenandpine.ltd.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.quayside-payroll.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@quayside-payroll.co.uk"
+      ]
+    },
+    "_dmarc.redwood-interiors.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@redwood-interiors.co.uk; adkim=s"
+      ]
+    },
+    "_dmarc.redwoodfurniture.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@redwoodfurniture.co.uk"
+      ]
+    },
+    "_dmarc.redwoodinteriors.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.remittance-hub.com": {
+      "TXT": [
+        "v=DMARC1; p=quarantine"
+      ]
+    },
+    "_dmarc.riverstonebackup.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@riverstonebackup.co.uk"
+      ]
+    },
+    "_dmarc.sandpiper-translation.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@sandpiper-translation.co.uk"
+      ]
+    },
+    "_dmarc.silverbirch-software.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.silverbirch-software.com": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.thornbury-electrical.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@thornbury-electrical.co.uk"
+      ]
+    },
+    "_dmarc.tidewaywater.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@tidewaywater.co.uk"
+      ]
+    },
+    "_dmarc.tidewaywatr.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.vantagefibre.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject; rua=mailto:dmarc-reports@vantagefibre.co.uk"
+      ]
+    },
+    "_dmarc.wexcombetraining.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none; rua=mailto:dmarc-reports@wexcombetraining.co.uk"
+      ]
+    },
+    "_dmarc.whitlockleasing-payments.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.whitlockleaslng.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=none"
+      ]
+    },
+    "_dmarc.xn--sandpper-translation-m3q.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=reject"
+      ]
+    },
+    "_dmarc.xn--wecombetraining-hvm.co.uk": {
+      "TXT": [
+        "v=DMARC1; p=quarantine"
+      ]
+    },
+    "_spf.mailhost.example": {
+      "TXT": [
+        "v=spf1 ip4:198.51.100.64/27 ip6:2001:db8:4d::/48 -all"
+      ]
+    },
+    "accounts-hollinsrowe.com": {
+      "MX": [
+        "10 mail.accounts-hollinsrowe.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.218 -all"
+      ]
+    },
+    "accounts.bluebellcouriers.remittance-hub.com": {
+      "MX": [
+        "10 mail.accounts.bluebellcouriers.remittance-hub.com"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "ashgrove-cleaning.co.uk": {
+      "A": [
+        "203.0.113.7"
+      ],
+      "MX": [
+        "10 mx1.ashgrove-cleaning.co.uk",
+        "20 mx2.ashgrove-cleaning.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:203.0.113.14 -all"
+      ]
+    },
+    "ashgrove-cleaning.uk": {
+      "MX": [
+        "10 mail.ashgrove-cleaning.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.224 -all"
+      ]
+    },
+    "bluebellcouriers-finance.co.uk": {
+      "MX": [
+        "10 mail.bluebellcouriers-finance.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.225 -all"
+      ]
+    },
+    "bluebellcouriers.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.bluebellcouriers.co.uk",
+        "20 mx2.bluebellcouriers.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example ~all"
+      ]
+    },
+    "brackenridge-office.co.uk": {
+      "A": [
+        "203.0.113.4"
+      ],
+      "MX": [
+        "10 mx1.brackenridge-office.co.uk",
+        "20 mx2.brackenridge-office.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:192.0.2.184 -all"
+      ]
+    },
+    "brackenridge-office.org.uk": {
+      "MX": [
+        "10 mail.brackenridge-office.org.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.112 -all"
+      ]
+    },
+    "brightwatercoffee.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.brightwatercoffee.co.uk",
+        "20 mx2.brightwatercoffee.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all",
+        "officesuite-domain-verification=ca07b4188e6b"
+      ]
+    },
+    "ca1dervalley-energy.co.uk": {
+      "MX": [
+        "10 mail.ca1dervalley-energy.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "caldervailey-energy.co.uk": {
+      "MX": [
+        "10 mail.caldervailey-energy.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.246 -all"
+      ]
+    },
+    "caldervalley-energy.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.caldervalley-energy.co.uk",
+        "20 mx2.caldervalley-energy.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 a:mail-out.caldervalley-energy.co.uk -all"
+      ]
+    },
+    "clearview-windowcleaning-co-uk.billing-portal.net": {
+      "MX": [
+        "10 mail.clearview-windowcleaning-co-uk.billing-portal.net"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.247 -all"
+      ]
+    },
+    "clearview-windowcleaning.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.clearview-windowcleaning.co.uk",
+        "20 mx2.clearview-windowcleaning.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 mx ip4:192.0.2.169 ~all",
+        "officesuite-domain-verification=73450fb27c47"
+      ]
+    },
+    "copperfieldprint.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.copperfieldprint.co.uk",
+        "20 mx2.copperfieldprint.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 a:mail-out.copperfieldprint.co.uk ~all"
+      ]
+    },
+    "copperfieldprint.com": {
+      "MX": [
+        "10 mail.copperfieldprint.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.177 -all"
+      ]
+    },
+    "corrieparking.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.corrieparking.co.uk",
+        "20 mx2.corrieparking.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ?all"
+      ]
+    },
+    "default._domainkey.brackenridge-office.org.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnQVbdFLq8OAhuwqEWVrZiDihjTsP+2HZ5Voukf/SdCWcSoyoU8zSlaJcQEiv2+dDL/6CqRocni2infnawKB1NhtBVh4uSqgbmyTm+jjHWyhCQhGSRi9tGwc0mzlkVsF7d8yplLajZnDEDGUVKiV5Qa+8gEKFVwxtdWKbTCp6WU+DKlxBsBMKcY4USa/e8gBuj2mhLfxP3xbBQN5+gFRWoXEOmkYmzbwfO83nNBxaq5RrHElrt2VJteEDSmK5yIHu5xo1jO4ShVi8/Md4xCyluGsJ4gWX988wug1jx6maejuN37jFpqEGK2aDEEUrP1gskv40h375Mc16hrTSvhkKNQIDAQAB"
+      ]
+    },
+    "default._domainkey.clearview-windowcleaning-co-uk.billing-portal.net": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkyzMukns8h8CmlHi9gbDiqk4YB/AK6W5TD8e3lZPgZ/P/eazRawH+aNtFb3jwtg+Bup1KVsSvbHnVAjoxV4bsBk+ZzQ5SL5rHWMIgncTv8qJSU06NRIkvXqyyLG42qOtQ6n64eUDcNSe6hqyPm02LkD2D+eRZl3ehB3tCz8xVGPz4UX6bdj9YbOcyabuoq0mGqUo8XFST2JDa+tlaUAuUtPwNxLEj6zGB+PzlM6vUkixZAKCFPxqWKVFq2pbe+do/28eJsAtAkTSp/iTGH4S17vKfQQXeARSs+mpXOHhCJpeV22LvXMr0iC7jX1eRiMRL96vN4RKV/bpQqZQlCr8UQIDAQAB"
+      ]
+    },
+    "default._domainkey.eastgate-security-invoices.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxOCXp+okSHFLFmoTmacV+glqtFpqDkotam64D9sxN+uYxAl6yDFxHqJNutaMm4991BoV0asEXLkIQRKIMPydGCLdKVpQar5LWWuyPtLXmUuaSIuHvTEvHijWLmeEykBTkQpijuJOzqRiPzIqXLAlD3zqFpkiT/yCGqXYpEStB7NivG1w6Tn9QTB8T8FkpeE4rSu3Cvwq0ywumna0f2gA78eWpZ4TJfblUbFiJB+sxsaAU/V1qIDuCQVeedFPWuKUDGj6iDVHrF15JlJJNGY5hf484KHKCIQy45JHPqVryWa5239DB7GPSnKY7cjkjQPip5U5sVm6DouGFFvh3oxn8wIDAQAB"
+      ]
+    },
+    "default._domainkey.ir0nbridge-compliance.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp30fFnkNWQ3q3FD1hCcaSLVIzTqWEH0vp0cbDObsE9MZ9oOLl4BK9A1vj/1JI+ko7UrjEKAH9GMf2AVSToCdN7R4Ab0Vm/kA7+VdhI30HPpnSqA7bmtCd17jlIfyI0zzXs1mfTFi2g2TSqnDC4PsU4IcqUIWVcV3sfnqHn1wsB2WdOxfsZOsCqvAW3NhAYyeo4+7Qu/ZCMBE5MQ8TfreV6+e68ZooxO42vEypmFMG7wOxvZK546lYw/qFBilWMTELtC+bZhaAcpWBsV4IuEhEoca7n7hKHHPrA5Bf3KYKU3lPxRsIQgMEU5YiRhSvNJ/ILFTGFOMne8YE83uHaWU6QIDAQAB"
+      ]
+    },
+    "default._domainkey.kestrelpoiint-it.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1cccYxunT2M4Gj0CJ89TuzLz1ppK2D6nFve8zykhLrPBamOTbgRseq2UH7fRhWNS/wY9f3B4gK4TScgyfyBa6gIhkP2RV+7woG/Ug0kKkil6RrzItaK1pHKbGbjxo/oPLgU8/0JQOoYSk6+4lcV6Uzxw28IUVO6LB0uxBVFbvPAJ2mygGASy0PkqNlpspS1wvtR76Tr2Euf9AtrBrNNw8ZyPJxe6L3OhzpnNMPSbeS2XsiG5sPHQhjcY58DRnl0LsshmYrK0bUHIzd0+i4nz3Ey3R3tG56fX6Yb8JPI89IFaDgP7RIBKMv8ra9sSFgZMW12MgLZT5yVahFwLpa0zawIDAQAB"
+      ]
+    },
+    "default._domainkey.meridian-telecom.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2CG47lNWNeSviOLQpZExVSigoeIU7uxEnMGAuLvdcHIRgsKUVsDM72ZFXkJXqvJGTn+hYLtVmgmIvNzoqgtc8koJ/4lXzurvVE06MkZlpRuiTzrC4p9RiXeCv+mWWo+DPbAlYdYfeuS1F0hW6gUWhjlRbOQjvCSa0xUBvAc9rKtzzn7PNka9xTOVnI/pt1249YDMIz0F+6qFoFV5orDAJFf8mSCfCaQe/fS0QxP6SYDaV7IMqRLwNtgghUMtf+qIMCoet7BKvR5EPimJc/EpnMOdjFBCYcuodKf3+5KdpDytS96/mwNy/BHdgr6UFgl5spx1yJ/gRN/E8NDn0mdKSQIDAQAB"
+      ]
+    },
+    "default._domainkey.uk-nightjarevents.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6goXD6dl9Ug4ejRkjS2OtqlOPJTZVhTGr1LCNVgiu44A2r5fEyA3tXENC+dt+G7stiwdntagB53Ky1r+qK935uSlAMjvqzOlZwLxdGZDO69QaMmgh14YP7peJ78SDqojYQLbQUbHrAaFSRtC/M5vEhWwC1iswTrOpfCAuzy71ipcYQ4+NEO6Q5DMthKy+p3f1RUXaNCA2RQARA/Jx6mJ/4yoAruZqa0U0SIJqyDWE8fZFrHfkwj0QUpgfEEOJZHeko9GIAlc21Ob0PYm87prV09oEPlFLad68JzjvxsYDlwAO8c2yR2yOfVnczRJ5C+1J6UPHR6oHjJwIJaC1HgnKwIDAQAB"
+      ]
+    },
+    "default._domainkey.vantagefibre.ltd.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt/n3rquM7jvhRrrlT8aXQzU+CW4rircr2a7pkdoVwcA5LgbsiNqDbSnG6H1DTK9rpg3ZnvQfi+UUMdnDLMmGwSzB72GU/ER0gp9l+B+XyG+54oqVxMLnELAFVAwQ/t7+Qo9TWRhULuQ3Md1C4sw+yPlq0ymUirOHEumks5Fz3Weijnx7eaFm4nXLD2niuPD/nD4H1fJtB/K20sJ7EoiKRU2TGloqqYJa+155xbX1YEOsOK3KhjJuGHFpFNm3n4591bzWSIWCiXmUnbjB9eJuMMUdJA0t0zpvPq98/IUv48c6USj66CBq/eUK20+CqPJdNrcp3gK6/ALPjqq8oET7YwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.accounts.bluebellcouriers.remittance-hub.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtb6BVZ2+bkH7xSet38w1VWmazKAFZTJxMTixXiLJQRwX094fH2Qbiu7Nop2EimblHtBYOddw+7gqsojVX26bY7l2RoENyeoHaIynWoEQHDF5jPcjSTGQvMHWb2bovx1scaWPHxfXlUyuc+XgddJ8ipx/qEY0aLyzaHQz3nGEbcTlodyPcT2kqGl2mX8Fw5QDsWd3rPbSR0Z2L8qzQ7jTXEZI14wESJ9YyZ96I1EVXYEiRn3wjiDsLhLwxHhhPBIbVU9aUk3lJ0Pjjhbh1M6Cdhiq2hOIcAkMXwqhhCbX7eWH3zGvmn3qX87hFHwOcc/0o3DGASnMjhmPsSBg67a3uQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.ashgrove-cleaning.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzyidOg8lnWDPBJtyCnxTx4Zwnk3kHc9uq0eJlw0LPP+yX1MjpPOQgwxkMrz2ctVm5AxLnFezI0L68XeBK/LjEBb8hMp7CFx/BPxin3MSpICu4Sa1IkfV35n8HbAX8pjMTbzizsc+gvyV61t+iFz+dWv6lFOwnDaBv8ip389uoOoIt/2XZwnz407u+0VTWas89Bni+KJ2HAy8hfYRa/OHne5ioHOKTrnFiX3z+bs0/D3OqociEYdbwQoXPIWn9kYk20cWM0nxlTA7LzdUzmzZFHxqXGTZJWqlHhN/BNzmOQYqUSCeI2N76ApwgbJZpMKVIxPCth4Yp2QaFxomXWWCNwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.brackenridge-office.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAooZ3IKWeA4UjsjPmSN/p3ZTZqnagc9im4XXQN0H9MW4ZnyJIKZ6zera5TbSdKxj7K8Pk0C+Ml/b8c60QugPNyQ8FaIu9aFrCeY7EIvQBsppEgpgHyUdks3OwouFMxXWfz1SsKNXSLpFbf+NC7OLd3KyYmVa0XzuK8zkM5z+RUFc2Uh0MQMUl6A23h2zSY0nRDrQD4K+4PLsj2P4lzAZqeovWZao3Q57weLtVapwjhKwJ2aviSUhaSj0PJuTerkwH5eJ3XAZvTlfSz/NwvRgPhm0WD/hxRPNOaSK28hqNCRZpJwT8q9Fqe7fjfOXrn8k8UXKn0NADCPLkNrOQZbXZWQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.fenwick-fm.co.uk.uk-payments.net": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAptvrkoMAupV3J9mH7f2FYlqHR3Y1Cmu5/62I5b07PygFzxHLnb4240343bVeZ598bGtA+9zX6XKtF7XcjZN8pPb1DEKBqHY8NiMUOwvS0VuquNwt1eX1EKzeOhBQnyD/7y7VnUBcytg0k6smCnNAK3LalX3Ek/HyjDxYCXmmemKboVRvjnab9s1qJ6YUU30G2uFQkcUqHs6FVJmo1svaRqreDmE92qhsf2AAdBav4tuCb5mGzG++zCgdH1OOvAmXvkmXVBdLwsjaQbxoTTjNqSB+4g/cwdHiu5PlGOMrQCDmFGsbrQyqJ1PK3wAlS3yGlmBkMNZPygVqGqy2Je6zSQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.ferrirecopiers.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtjeA6IRDV0YzKoRNqUD1WMIgDkYyEdfuvjwzivzGOu9sPthPcxAMBQ5f2Bl4VJtzCht3VQNcfUNtYlMIEKzK0gmjqzhYGN+9nvbW9jeKZ3g/WwvYVV2kjmi33b0AjLZgD/cL1KSjS/pSvb2hcWTfk4pFw+sd+jbE5fN0dHCGt3Vgh7mwxTmxQcpkw2w2Lm/PdG70wyPQUMa7mv8d4TEj7vFeMad4E/DwC8sAJOilZMSaYkcCiyrrgiTCETVDtTu8WXyPyqTHG9syDDKIowR83oZA68aO/zrSOH3pr5s6gtUCClYrbRI3SC1u7Lw0r/JELk/XZRB96z110KcsMzPkswIDAQAB"
+      ]
+    },
+    "dkim._domainkey.greystone-archive.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7+UJhpHSj/r8gmGgE4yIFcQQMsD4gdVYR5Qkk1ZqEIE+CC8kOzVAJfAr5QQfZdA+S9GAB6uAM1GFdhSblv4BE7DvNL5uxTwvamngFLpNeKPcAiw65g+fuRC/kOIguqF5Dx3k6MzSJUB3KFVryl0XhucGqawnBQKQY813pi0Lh02RAojayHDR4L4Rh20ZahCs9SKADkGAq9TWZNPQOT7Y80e2mTcCOfKzqkJgYJ9ItWq+pLIl5tgAcqWXljxVJZNlwGVVv+GzquW3JFxwrpP9HraywsgUHoSRfL6jqWYlfXtB7VYAj+RjhE6RUnQmzxwRUfXviC2yXpom/YIGQS8cEwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.lanternhosting.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsEnld7r4XxNMkKEYO4Blx6SKIuqENHb/CQFw3/w3/kDHu6vvdhwePmaeZcaO6Nw7a6CLxsuz3Tp9/U0wYV2zSw1zrkJGmhiuOMsB2Y2+ebyvci5tGn+RZHdhBzOPG40iqXNGU2NuVdNQwjW6AL1s+g/JI3UVLRWgia2atj98wvt1e+Ome1sRvRHU973Ov5KcoyaUDSRsV2MqDEk66Xsoj+cG9CF0yS9cMo3mqKrEOMkp7iGcyPmQY/+Bc1axg3f50UmH0afKfbHFAk3uKzMFv+KYw0YtyHaIz7dQa3Tid6WnHrKmYRVcdZ9YvRBckvCCw6QYWguDorQCEjqWKGjPSwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.orchardlanecatering.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArVOVVlkafzGRi5CpjMBw+3Nrp4YUqoPBRvsfAw0xHT50LN+5IykdfWSM8tH3XIU44JkszFyJMaei4OUcGvWurpKH3rCM/jaX1WSs8IfyIevqYduWLO83Vj5YHQOn5ejtVyAEoymp0P45WHHPyvrA6ICig0iyPLVT/fGMeKulH3huBqPbbSrjydYaLAfzaNZTq8V1z7SVnihjZRDvM5fWfVVr6JhArCIgS0rL52skiVK02Hj3Us6QasdtkJ6+7rWFemPs8It8+j8r4klytTWgDZxjF1DylWBMWxQdYGleRCwQcE+NYEKnkoodQCjQVlwPwNwJ1Mo6PFZK2p7WUqmwwwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.pollenanndpine.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoDFWpL2XCLl24+ycGlcZkSVOnnBkCQXh2ZigbdL8p6jhkBf8OYYOoxT5Ky3rrV0XcLKaRKmIqeqggqVmqIIcsSbEWWg1+N3iO+qJ+XdBXz49tc1FUn5BdgkPcnadwt9N9CqMLegE4qF+RxXD9VNyz/oiSFb9XvOXVdEokdGTiSnuREtqyT3mZdBCzyLAnbqEoYt82h/4FYMFO4WgXNlkrNnpPj092Cd+nV18y1oQFhKb5n+ol2r/z8lZ93TSXe14Wjc3zFK+RHF0T5+iUumG/vfH485RXUpXo8/bhp7oxzDAQXTVFISeCUsCbSnDTc2L3rJf3+EK/NH/OPprXQFOlQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.quaysidu-payroll.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5/qjcTOAwu53escZ/dNDGlOEYoDxApVHCFvRiIVOLCb0zabWTEat2jBA3ykafIXw0CsCLvRWgmdlGF3cXbJx8cGrAkGWtoxpUrX+UFlqSIS0dsD/K3hCYaeWX9V8I/zUSvTmL5wZ5aOlD5otGoOAvAVwefW/xVmvKIqvM5WrsQUflJ17XKcs4m9Is8XidbMlV2AQYwEYUBx3WZUSFKsfx6yR0kuBXdbGm58UO4lRBgxTIJ5+Bb3g3H6UoKsS/WahtWTO9P/qzVfRf3qVHKZf1F++QqbPfL/LdyA4iNuvOoXHlJmg0elkOfUTDswKPEcfY8nbR4aG01TPYakQnSevPQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.riverstonebackup.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnM9/dqpYoUKp9rnAEwOefijIXA4Nm4Zx1zfp8ywCmXpRe/lI1X2Wxti5jsBmhUUztUBEyoDpQdtgM1CCvY4GjdHV3VuYb7V4BDKzib4neLvutNA1ewZHKlwila10G4t5+UT1AB6+RhBMNr+0ntx7QU+uolC++t0KD+rCxxBDOaRzVe71Ju8yKyF9q7hQRi4g8/sGIcA3PSAYFIcVG9O6ggO3G6nKei8QOOJCGR9MgBiteC0vrFN2jp4JZvlZIbc//bhrqZg/qpCSYczeMIQPfA7i0iWNSizZJq7ZrUxlWcaFO5cgCLm3Qq27oTxfZ+WcugZ4FqFFRDl7+7qn4cPLVwIDAQAB"
+      ]
+    },
+    "dkim._domainkey.whitlockleaslng.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmznAGYFHYlw2AlUAWLUscDDznuAfAFkaF1NhZJ239G3Wodfa2lPBpfly2mxEX6AmPa7VM9VDAmJ7b28BXSkgm3mk6cBHINtn2CVrqu3oTpW30l6+ZMCzPA9xe6Zyvad9eOptwpZBzzDLdEZ17Eg6vE2t2SqqSu9UyoyPpZVxmvVXbMF9OOfw0TKRUDaveZLoEefX7JW6jVgzFJDYr+gRQHLtkZI10JPUmUcgSiRlO61oXrtULTef4A5vAejSWPAjsCGOiO+KtMLsWpZzc5lCla2ZNy7hba+N1M7/Fw8mPhE6eOZhSLrqaCi+T7z2sNUYcREq5WiI4z0iGuIh/L1HsQIDAQAB"
+      ]
+    },
+    "dkim._domainkey.xn--fenwck-fm-y9h.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnqDhB4BkKqpq3HlN+cCbGHW4P1317Mtq1pkU09B8DOw295t96POtZxcgBW1tOUVMk05EufzRpCnU0fz0fPlP0YqLqtx9JDu8oOZeVsncL3RFOlZSIEUk4prggF5azXyvfTGrQxA3PoSlB1JoTORW/h7cuPOJEFa0LbqiY/WpDDCS4YPlTJQdgXyZ7uvc3ZuE/VLv0+BmUgRM7YdBHW5yPqZ0Q0zHMGHITlrQXXDffSMqUlCy8HkGQ5JG+m6x5PBJlLm/p1289MpROiHREHevwEe3OU8N5ksT5PD4wbFXJFrMBw0BlpyHf6+4i1ReAz2tjD/fFBUsc7IFWOq893khHwIDAQAB"
+      ]
+    },
+    "eastgate-security-invoices.co.uk": {
+      "MX": [
+        "10 mail.eastgate-security-invoices.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "eastgate-security.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.eastgate-security.co.uk",
+        "20 mx2.eastgate-security.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "eastgate-security.com": {
+      "MX": [
+        "10 mail.eastgate-security.com"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "ed1._domainkey.halberdcyber.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=ed25519; p=2GLCy+SV4GuAMMxb6eR16QCjgC6z5vHpanhNa9IR36Y="
+      ]
+    },
+    "ed2025._domainkey.silverbirch-software.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=ed25519; p=2ZaKUd1XWovtyrxoqCCMlK4XTnMZFvvNoIobEc7iY9k="
+      ]
+    },
+    "edk2025._domainkey.silverbirch-software.com": {
+      "TXT": [
+        "v=DKIM1; k=ed25519; p=sMePAnGNrPVSuEY8QlTK/oPzb9U1YCdwMWyndURKYiI="
+      ]
+    },
+    "fenwick-fm.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.fenwick-fm.co.uk",
+        "20 mx2.fenwick-fm.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:192.0.2.130 ~all"
+      ]
+    },
+    "fenwick-fm.co.uk.uk-payments.net": {
+      "MX": [
+        "10 mail.fenwick-fm.co.uk.uk-payments.net"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "ferriercopiers.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.ferriercopiers.co.uk",
+        "20 mx2.ferriercopiers.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all"
+      ]
+    },
+    "ferrirecopiers.co.uk": {
+      "MX": [
+        "10 mail.ferrirecopiers.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.143 -all"
+      ]
+    },
+    "glenmorrow-safety-invoices.co.uk": {
+      "MX": [
+        "10 mail.glenmorrow-safety-invoices.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.205 -all"
+      ]
+    },
+    "glenmorrow-safety.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.glenmorrow-safety.co.uk",
+        "20 mx2.glenmorrow-safety.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all"
+      ]
+    },
+    "google2025._domainkey.glenmorrow-safety.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1viHsDGkcm6h8KB/sQvuCI+lY7VUvCOr7N9HCAIwIxTYPA+FhyuN7ZSfswM+SYjNyHWxHFGonk5xGl3BfFTk0Q1Bu0gXVG7TZTw2j/j3cKwXEVnHsVvKTD4nUkzu8c6ibm7/zED6dE+XloVLq/7A0ziyHlSY4NYwP44IWeZZnH+mGZKjg9qCYQrGVC9I03vbDn9eYrUrevhcYNBKIqYZdj6KBTVpBVhckiVAuMFr11SsrhGOZ0lF63OgYxUualxxAe6NVuN25/3X2oowbWvAxAgfBAKgqVkAq4eCcOB3JpMXLFL97lTeSFpOXdUORV4eho/DspzkTU/isnjA5ztvSQIDAQAB"
+      ]
+    },
+    "google2025._domainkey.pemberton-insurance.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCoiYmLD67JJ2AVd06fdaoKLaRLUNRvBKZTQVyn78SfJbtTxhC8RXyp5CCMoKeF6Pq4U/OFs09SkWHH5cAruAEPFBTKYMqZHa9e3hUrmGOD2ItapwBIf+Ym4La+qnBc56xvTNGq8LoS+TExb/79eYzR8akB8FnIjDDK1cnI8e6fXwIDAQAB"
+      ]
+    },
+    "google2025._domainkey.whitlockleasing.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8bGhIU5fz7yIlEMkoi4YGWkOO/uVZFUkwYpIOGZTMmlSz1J3zbI61pF5yKqP62DPXbiuCbAyXlC5b1OlgT7pd1OojLTBR2WaBRGJhOp75hEwU/My7If08zfEIl7mVZ7hbn/sHXPIKtHUrKAzXI8DE+eYjo4mNYJWAIYh1vAklgyC/sevGOQc3nFOgpMAzGmno6jziEqDPDjpehfoWP+9C0Xi2bkHhtqKZoKGtAh6lDnYWWz692sg5dViyoc6DZaAYubv7o/03JmP8q0bNfEdgrjSFBq3Zg/yqHTV3wpno3iHFQB2Od1T5GZZPWp3fNho6L/t7+7w8LotMvuhWpBwvwIDAQAB"
+      ]
+    },
+    "greystone-archive.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.greystone-archive.co.uk",
+        "20 mx2.greystone-archive.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all"
+      ]
+    },
+    "greytone-archive.co.uk": {
+      "MX": [
+        "10 mail.greytone-archive.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:e28::c08 -all"
+      ]
+    },
+    "halberdcyber.co.uk": {
+      "A": [
+        "203.0.113.6"
+      ],
+      "MX": [
+        "10 mx1.halberdcyber.co.uk",
+        "20 mx2.halberdcyber.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.43 ~all"
+      ]
+    },
+    "halebookkeeping.co.uk": {
+      "A": [
+        "203.0.113.7"
+      ],
+      "MX": [
+        "10 mx1.halebookkeeping.co.uk",
+        "20 mx2.halebookkeeping.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all"
+      ]
+    },
+    "harbourside-accounts.example": {
+      "MX": [
+        "10 mx.harbourside-accounts.example"
+      ],
+      "TXT": [
+        "v=spf1 mx -all"
+      ]
+    },
+    "harbourside-legacy.example": {
+      "MX": [
+        "10 mx1.mailforward.example"
+      ]
+    },
+    "harlowvenn-remittance.co.uk": {
+      "MX": [
+        "10 mail.harlowvenn-remittance.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.246 -all"
+      ]
+    },
+    "harlowvenn.co": {
+      "MX": [
+        "10 mail.harlowvenn.co"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.239 -all"
+      ]
+    },
+    "harlowvenn.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.harlowvenn.co.uk",
+        "20 mx2.harlowvenn.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "hollinsrowe-ltd.co.uk": {
+      "MX": [
+        "10 mail.hollinsrowe-ltd.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.156 -all"
+      ]
+    },
+    "hollinsrowe.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.hollinsrowe.co.uk",
+        "20 mx2.hollinsrowe.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all",
+        "officesuite-domain-verification=30ca625356e3"
+      ]
+    },
+    "hollinsrowe.co.uk.pay-remit.com": {
+      "MX": [
+        "10 mail.hollinsrowe.co.uk.pay-remit.com"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:df1::39b -all"
+      ]
+    },
+    "invoices-oakhaven-shredding.co.uk": {
+      "MX": [
+        "10 mail.invoices-oakhaven-shredding.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:f14::a10 -all"
+      ]
+    },
+    "ir0nbridge-compliance.co.uk": {
+      "MX": [
+        "10 mail.ir0nbridge-compliance.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "ironbridge-compliance-group.co.uk": {
+      "MX": [
+        "10 mail.ironbridge-compliance-group.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:26d::3f1 -all"
+      ]
+    },
+    "ironbridge-compliance.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.ironbridge-compliance.co.uk",
+        "20 mx2.ironbridge-compliance.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all"
+      ]
+    },
+    "k1._domainkey.caldervailey-energy.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvIH9+/uTBflnQc8RMxP3TC8zuP1vFX8eVPDmvSRV34wxzn1bCnr/6xHW8g5y1Ggz+0r09C14Jg/FoAB//mGpz/I0nEXFe+pw+SAUqNq1DiFN8LqJeGsAeSHQn6Y/epfDZJgC0N4rOsycm23DLwEtbdf8BTlSV0KCi13Z4+Qzxz02Z+qxvv1s7MSPyO5ZZYjgXJTR+PH6XLP1h6VXm5vF1thDEco0GzpAYLwtiuJU/vWmQZXmcZDW145ME9rTmSesK8yn2tf+Dx1fPXaI8NP90FwRYVlCfTqeSsTv/hmKNtHCecVn3mhX25Y9MA5F0o5LlONiNfBYqen2hMTWXqf7XwIDAQAB"
+      ]
+    },
+    "k1._domainkey.greytone-archive.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAseQHA7H6s/5XHZhOa4AsdqyYtkoyfaE8Y6x6ze/9xPv996/pJw63zecBTMvT77NbmopsEU3yfdz9m1bdAFBpQ+Azy0y/jMr0yXyMzVseXwINMDQ7u2jseseVYWXPuXCMhs3NG+FnP/e5D+fOITscaBizHBoabmPQ58rIrZWdWdCulWuoQFwcmjlSGoiXPXGCq1K4ffRvfG5zYtwzCyQBPEYBJluZ90gOOtZ+G2cyBYZTaZm7mIAtS7WVGsvYuyIu5XC0q80jdYnsSoT5CndFaPtp588tlKmL8QaPQwgBLhWxnIH6g+GgfHtUJ28wksuv4f7IHBo8jlHYZLRI4J3cIwIDAQAB"
+      ]
+    },
+    "k1._domainkey.hollinsrowe.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo4LL8Bhp8GdkxeiufTrkqMbb2BtYbBWKt+HyWphG6M97Zp2asmyx4zXE4zxra3BeIgkIc90oDnXPaX/BIS9rOvDTxb/QAT6dyxLOQXPZWcMmWLp/ojOjQECdUySP4H5cMhNnDMIS63mYwFcD7Z6smIidDKnP73VOakYOQnqp0uhb08kmGdL23S0KqMJgl5Ds/AKQg90s0bCwK/EPN8ho37fVK0fMaxiRB1felBMv1X4kwQ1uGwSe4acqyBT0mxAXzZoCdmV5GFDkyMQrcrufnvo0/61t6gUJ5OWLFnOwlwPE2G6lM+VBC45bYAjVgxlSvv9lUXr7BLjFtlQ08TqMNQIDAQAB"
+      ]
+    },
+    "k1._domainkey.hollinsrowe.co.uk.pay-remit.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkQnnRzB8zR5xIBNkdlWRM67WKKdypQmyCs4Gno/jTZK6PXV139BeDt//srHd62bMr0w0Ggqli9CvYnZEs48pi3qJxode7in8KhBgxygQINSYma23LtktO97XsEkAhF/H6bqKWTJ28XV9hUmf6dnjSEokb8bpCTDZJLXFTv2WMl99uhkBk4xnZ/mfyiNP1KMP8Y8TWXgxTf55zdv3O2t1GVS/ye7rbYERmEF2mARXtMTjaXWE+lIZ5XZghbVCZuvvxT3NX7g0JO/tNc6FTlTJ72hktiV48fWsBmV5oE6N1NEX9UkyQIE2bwJ5RUHyf62yxaTT/nBv+zS4Q4h31ih+BQIDAQAB"
+      ]
+    },
+    "k1._domainkey.ironbridge-compliance-group.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsCpwr3m2L9EyOWUjcY7ybyKu8Csej+cHeTLf2hOgXi15Lt4bev5JEFj4YH0suMrh/d2ZbSt6Fc9tLQ4C/FkrUC0g5mqAoowI6NdrI9lCMjoldVfILBx0/fSgGHPgSpSOF0oRyNjOQDlj/PqGw9e1PwaQzp6tntymXadKeW86Xa/Ziciy11SgkJXggcL9woaPzyyDcJGv7rLrLbwc/qWW9jYXZSo0Ead4fiLeZ/Lp46YoAqHSPDFvbPPNB+TUXMM8zL7kc3OVLDavNDFSK0lEf6J+Bw72l9AOmr+tcPM6yODjZueY6NTOC8UGVci8GBmNdhnuKX1LzhDcS7P3wUUrYQIDAQAB"
+      ]
+    },
+    "k1._domainkey.notify-mailrelay.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjEIwcEbqtR3MdPYt4ImIFW54zknfodahKYkEh9RchbVPq0uFz6LIhX6/OLJcIFcYu891V0yP6FNfsUw80n5MG+2vw2w7s0xMKqCndaO6pIpFFoVXr2oo4QxpP7xBFRq9IoEq7Rempx8a09mGiKxlYkcrMCP3q1Ut1JE2aF1aIQ1xaLS4mFf5B1cbZS/LcqyzbWj8w+12VlF2SQ2DSl8+A9RchSyGp53YgGRuDWKuB413IosrXbpUc9U2TT0KCGqDvep8wJn8paMH1uuZ2qVgslWv+BurLa4k+1iYkfA/IlGhKtMzxN0dZYHQ3q1hN24HGgVwkhComxSTlJViS45LOQIDAQAB"
+      ]
+    },
+    "k1._domainkey.oakhaven-shredding.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApE4V92lefeRFR9taNFE1sq/5kFFfD2jwayMbhGYVuFu3ZXoCvNrXTqjn7mDI0i6SRGiwTTTf+VZT3+LcU0XLDiv6YvopX0BcUomYDhR/PR/5vuO15KF5vckEv+mF4I/miJlD++LiGmdIb8m2HbDw97RuhM4i/J9hVCp2lz9LT6LjZkw/zR3Sz20ks3rKuW54ugxCQpc15lMXsx3LD9QGyjyICJOmCVzyUj9FLtJT8dHqFv924Z22qeE5AJ1zykPUqwMU7bSzAKpeiFNwMCNJoyZ+o3Klmqw7sxCUifb2rTO0AL13BUKdH1KcEPUQObP64Pbq7PspjKyyqsj0UfGecQIDAQAB"
+      ]
+    },
+    "k1._domainkey.oakhaven-shredding.co.uk.invoice-remit.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp9vejjlVZ2Nsiz/u4zg885i6g7/eK39iF9ESa81Lvp6TtHGLJpX31zZRkJZdyzKqEU7XwkVeK6gMlGDxYDzRVQifE1zBkOAx1iok8smwrTbOyhIRHnJVRB61h2zGCcXROCyDeMporrUm9ctJyEGDxMUl00onQJ+wS+nu7zCmbfaAkXXVTFCQoAtiz7WJn+QuBj+TMZLn7tPJ1rGz8U4ReX7jjTS4oVCPSWXyIPCAmm54jfJuonkYHOTbmYaybtHEOB/6pfS7hSTp2lq+Vi0ZML968w2GfJALM4bifY2eBDAWJ1EFc605q3CCu9B71V1A86ajv6yksM/rv0KQ4I85QQIDAQAB"
+      ]
+    },
+    "k1._domainkey.sandpiper-translation.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4lhfautPL2SY/Iwzq2AOTXh9uzjGGNSe44maD+oLN+sJfkjTHZ7eTCyOQtx7FZH+BPOVfBdfNzi6zptLJan7FuoivYhsQDqgasX6JI4+Ddfdw4iFnoxjFiThHcJZTrVCSUv/SZ9q+1V56m/Mv/4J7cEgRTbS4PRfWkvWoSqXZHy1ZxkRgofILsD45OQ28ob4WSUOySFAKVLPvZmab4hWTXPbvmsvslSASvG1Rp6T9RRHbxjIyECDUSidQoZmo0bqdymrCytcv38zDJCll3852ESO9OZIRMf+fBhY3cY0vlYKsjwNWQP7pkqhvCHLA63HANj0b4lkk0cnIQtI6Y6ePwIDAQAB"
+      ]
+    },
+    "k1._domainkey.vantagefibre.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApTv0NSwMMt6ybTJMfS6FjlYxqsXAmxhPcK9tYA2InbZO+lu7mm7pSmTf8yrnU+CM4cmF8TRLcpGNMJW05yiHAKkzSIvWZShk2TVcZl1b3EHj2E78H3ZEEhswJh4YyFw8RpE4aPcwnwzf+7CiGUaAEuUhpANF+c/KuBpDDa+YugvWGZ0p0Qx+eR5jLfVWHTFgZGCiXPo+O5I5Bi+aC4aJfB+js8KH7gcbNAYsNkF2y8Lwf3Yz5aVOqXKMumZvslzwH3BobHSOJemEp4Ct9MksA1OOt5iZgdxrHu2VXXnRsk035/aZehe0bxAZ6OfHo4ovlig1vAgsEDfSoGot0c9xKwIDAQAB"
+      ]
+    },
+    "k1._domainkey.whilockleasing.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAle86C6alIkGsxi5VDHKOHD56CjWhX4UFdSQd6D15grJke9Vink3y0c2nQ4vjmc4j+bXeUn/XT3FMAmpd7AiXDWHBuUC6NIww9X/VRqaez/K6g9tSqYA8krSggDkof1977U89qlHYsVl3dBxM8BhxNbaqTsOQNaqiv+mkRKeD1YDwu0oLnc8rl1878a/Y4druruhJqw1y8uwUNzyYe6R69mAdgY3Lq7HWtPe2j39QZy96ZPFgIDK2hcIWjuMjiNKjqKacKTCDMdWOH0rhjludUmLSuBNZwEEfhP7MDE94+x0ni4WOluMEeC5NgUiHtQboj43sxpwits7TW7ibMWUwNQIDAQAB"
+      ]
+    },
+    "k1._domainkey.xn--harlwvenn-32h.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArLK3wyFobOyRsq3Xdl+G0P3U9jSjm53wknr/OcOM3rGIm0JAjjC04DIkuhZiDRJIy+KMsUgI1wv9x2YZIB8paLDZ7XiCz03Wten2TM/tiuw2XK+VmtX292gZvWfwjhAb2nZjgz7UZwczo0Uusvljtf/Ks+hvOpxiY3+aprZ0Wa4HNqUC9yfkG+LUHrgpUNVssFA+wBxJ+kkjY8ATrmPBcJSgRhua+79FV91NDYMTLURQOy2y4RSU0shPWCfZzosWKrDbSgKJOD+Zk8TYB2TmtbUp9JnMak/PADiRfm4XAEQT3UDTKiY+grVh+9tj3uOpOyp0sOKK2Wat+e1trcrLxwIDAQAB"
+      ]
+    },
+    "k1._domainkey.xn--kngsmere-software-cpo.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvWLY7H+68rl92W4tHEoNxvvuN2xvnTX5TyxDC4lFkbm0B3y/Le+EAP1uzp+ruLvs/o05jfJ4ek/SwseEr3sbPGd3gJX5eMyP0sxdkNls2kuEkdqftopigCAhkUdTpNmdKHuBxx40BTzCQEHdqmBvTDUaGEtq+K3Uki7iumtUP4GFYfdIy/lHJVhV/ExdrbOUCou+n/k5tfqUouZRsleIhgVCdm/UqHNk4iz9oqVUAYAMB7Mnlc1ZxpdEwVf2CIRrahvuBamZhv1INcBYfSUBSr2Bz0SUXGHSBZO0tA3cOY4tZcUBm2zsoCb6rNFqCaopdy9Jx1PaNBd/nVWoWWd+6wIDAQAB"
+      ]
+    },
+    "k1._domainkey.xn--sandpper-translation-m3q.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnkJcBPlc36p2l3uCNllI6PRiUFrnVB/6kg3EqExkLXKL59NeKYr4yZCo8SjkKWmajjF225WPJGXh90hYx3IOadRYHcgdgyqHjkh63y6ZGX6X+Dh1YNOh31rqD+IME9DTm1yRfiSzmKo2mgyERcQZ1az1k5L5mR3qdObC0rUznWARD823mGnMo5PuV78HmLDc5uSJJE5BV4U0s5YanAHcXQ45GtmPvx4HgJAZQkvzZHrvGPV7BRnKinoj2EluHgU2KDcz5L9UK+kf76IhAa2Au/i70gYJsGTYB/lNM/3piWoz7wzhYxaaQvq8Jsm/IS9LF155CIBgz90E6ZjAKoew6wIDAQAB"
+      ]
+    },
+    "kestrelpoiint-it.co.uk": {
+      "MX": [
+        "10 mail.kestrelpoiint-it.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.214 -all"
+      ]
+    },
+    "kestrelpoint-it.co.uk": {
+      "A": [
+        "203.0.113.5"
+      ],
+      "MX": [
+        "10 mx1.kestrelpoint-it.co.uk",
+        "20 mx2.kestrelpoint-it.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:203.0.113.11 -all",
+        "officesuite-domain-verification=372227bc08c0"
+      ]
+    },
+    "kingsmere-software.com": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.kingsmere-software.com",
+        "20 mx2.kingsmere-software.com"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:203.0.113.56 ~all"
+      ]
+    },
+    "lanternhosting.com": {
+      "MX": [
+        "10 mail.lanternhosting.com"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:5a9::899 -all"
+      ]
+    },
+    "lanternhosting.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.lanternhosting.uk",
+        "20 mx2.lanternhosting.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "larkspurlegal.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.larkspurlegal.co.uk",
+        "20 mx2.larkspurlegal.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example ~all",
+        "officesuite-domain-verification=04874ca47440"
+      ]
+    },
+    "larkspurlegl.co.uk": {
+      "MX": [
+        "10 mail.larkspurlegl.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.156 -all"
+      ]
+    },
+    "mail-out.caldervalley-energy.co.uk": {
+      "A": [
+        "192.0.2.131"
+      ]
+    },
+    "mail-out.clearview-windowcleaning.co.uk": {
+      "A": [
+        "192.0.2.169"
+      ]
+    },
+    "mail-out.copperfieldprint.co.uk": {
+      "A": [
+        "192.0.2.157"
+      ]
+    },
+    "mail-out.halberdcyber.co.uk": {
+      "A": [
+        "203.0.113.43"
+      ]
+    },
+    "mail-out.marisolortega.design": {
+      "AAAA": [
+        "2001:db8:18a::78"
+      ]
+    },
+    "mail-out.nightjarevents.co.uk": {
+      "AAAA": [
+        "2001:db8:12e::f7"
+      ]
+    },
+    "mail-out.orchardlanecatering.co.uk": {
+      "AAAA": [
+        "2001:db8:178::1d"
+      ]
+    },
+    "mail-out.sandpiper-translation.co.uk": {
+      "AAAA": [
+        "2001:db8:17c::1d"
+      ]
+    },
+    "mail-out.silverbirch-software.co.uk": {
+      "A": [
+        "192.0.2.132"
+      ]
+    },
+    "mail-out.silverbirch-software.com": {
+      "A": [
+        "203.0.113.58"
+      ]
+    },
+    "mail._domainkey.bluebellcouriers-finance.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmbRih6dyBgiHlaCwN+PHVb6nHgIcog5FaabiUNjBRwWi7gnE7MbfwLyo5dEFNhYvNMyJ2QR/6YkZSA7mn3yLZ+3MuHnAyZnAcOhysXfqj/OF/mSktc2FF2u7L6m8imN/O6bA5oJtux9aPAjXSwSY+qCNc11ofgXnLc8nf9bGNPfpUo31ldJ+qWQkBxqw3RUN0AIpBKjc5WT/BbFtppZSSYUtBu9wOe602v8wZDNMmCGbijN1Ki6wfTnkkkKQEkC4FMHzOpmgz+prT3tU6ikphb2dofKJgwo6JC4ZUCKu7nF0MtZ/OAlajhIv9ZG5wnXj9AMRDLHb/3MUnXubHG8g0QIDAQAB"
+      ]
+    },
+    "mail._domainkey.eastgate-security.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvgYqQuUb5hsrS5TKX290M24p9MlwR7U4FHh/Te99kSmpl6YE+y9WZo2v7r9e/2m8c2XctBbrpz13spbZ+Rx10H/JhnFC4LCw3Phwg+1K+jKbourk/deWlOUVI19iJ+c+myluc8DPZ5UlzdcKiD/gB/PPthknmqPFkH3VfqqpkF4TSUF7RBD6jErJPZSVtxeTu5h4GqswsNwvHAwzfS2I/+PcZDsDZYXges7Ox4eEHzCmCC5plRyINyqO5LCTU6UfaUkx1EgOTdSMrqtl0wApAKz7ra0IwEdbher77Q45T5Ynbq0kUoCsdZRtywNBUerqMvhpc2qmiffNvllYb+DBcwIDAQAB"
+      ]
+    },
+    "mail._domainkey.harlowvenn-remittance.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsQDEdy+ZZLA6skqLXy/XtOZn60TS6AJwD2ZiYrSZnFlDJXJZrFtfsbe+voGlHMQXUIPkmTA8U7GbxQOBVBQPew5JVyvLEnl9VmRq6bXkCXD3yzLBhdxR0T+w1FFXuFqPd3NxSAEX87YBlu7nsOvvQ3WviBd/5ADFONGrDUSe+j31V57kxrlL6laca6kwFohlbo7g6sNPmb0E++wPGCti0KN/UMKVq4j74xKgz2PIm1VExebeQFmpbVyg63rtVwKVywQPRqcN4CU0iEM3iOUCxJjqm+uwm98Fli3ZTz6HRj/4kOfFTnieYoAuSR/2LBmLSPb0p+5gU1Cio0N6CJcObQIDAQAB"
+      ]
+    },
+    "mail._domainkey.harlowvenn.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3RngOkOCS4mSYvKebe14OSVqtZn5d0zyCBrGfY+Vg2OwO1THdlepK6B4EmUDYjA+id4s4reyWLe5ijn3XghFQUJ6Fq93yTck1wlwcSCDQM5Pmieg9TCZ9XCyEUoIXMJH2Ce5cytS4BONSdZcqLfotFZRiqf74P6JtZMkwLF1Iy0EqYxBxFJSdcno0i/zihjUfo37Nwzg/ROjfh+ScRt0Oz7iXFXRNvSGum8b6HjnkmIbVVPj8uSGOmjITyEb3B2FpEs5dMgi+XvGtA/clWH8OB87crMu17h8/33qGVSeAkqBNjMuratu+T/wYpRsn68ie3xvw5dT4oVpJliV3nQidQIDAQAB"
+      ]
+    },
+    "mail._domainkey.hollinsrowe-ltd.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAos4a2bMl8dR4SiGr1ptxWcAAPwlZLqktRuQk79cy1X597k2ox1TYr9uGUTQ3+gTNEhpvO0g+lvN+EeOkjo7ox19tLmW6+xvf6Agm6HPSJC0UIUhb419390E9WoqCOQAJWt7Cks75HjPi2SLTG4Sr5+rm3iv90NP+nHMOOYK4mCwLsTBRZqLmbA0IPSy3oy0sJnkmmjOWvx0ClDBkWoDwLMtQ8nCryzvrag2shk7ZKlANo/OpqkEnrrYzl8MjKoqOclXlNh9W7f+nkEbVKU5H8/KjqNZhMjqiWc8VVWUPjXPln1UXJmtISGn4cDCjszIyAPXYYI7OXtvN9JGx0/fqVQIDAQAB"
+      ]
+    },
+    "mail._domainkey.larkspurlegal.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq/3VWr+d0RaSRNgutiRIeoCebbqL+onFO0PIfmLNPanYJ77KqTcMW4klcb0s8UwHzvTFfhJ1pbUWm99sjwkh6wT+gX4yZS+xHKsscxkZpoQPhdRxyPVq6zMesVvGxp/FyKPMMfH/DrjwE7ek1gw2sblyxkuPitnZu61OEy6DP4+h0Jhgu6ninvmbF7IHww9xJzpIWP9qcReMZCXdd3XC7AN86Ok/F3uGplXSe4UVt9o8Ja+4qMS62nXtq8Cyb6EYqFoaz0vYdItMA7arc986whIL9sqZZaK/qr+DyV7iRHIq3xJVlVrUtGdFU33tSoeAHLtvq1LDHpH5C4e0yUv0cQIDAQAB"
+      ]
+    },
+    "mail._domainkey.marisolortega.design": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4YPYcYelZX26zurcbh46f5CF6f4Ufb2jNpXj/NtglZh4mm6MsFlAchqUQ6oJqKsAZuaadUWt2q3ePWg6B8yAg/sOKhGVOh+qRFGmnD8u5OZgVKiULNmnJ/ncPBLDw1Nlwg5juVcIm65q2yoINt9aICz2qt7ZkRvsXEr8obGQro5LGXBgeSRFIAu3Z1t61q0Qyg1kpBDYKYCeWJulfiqVgiF96ylFJrF+dJEQjYMRFUcDlZcPdTPoFKN+erMlLreCeA1k799RwQxzf2wqwaBfBuLJRGFmG3rYS84Ig5lToG76kdNVms/RqmwI35hxYAfzNsjm7ZRVitAIylMgEs0IhwIDAQAB"
+      ]
+    },
+    "mail._domainkey.polienandpine.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAh2mrOnlu2ZRCEnKwnvL7hzep6ZCdDkchq+Xjj9Is0Hct64tFsyBMY0VUd5RLlqRZrfLbsIkJ++HbzfAlNtkx5vyDNqEsC1u6Kald5Wc6pcoC6C5alJsOh0TvAHUWvN0ScuVzBgIbrJ+j0+7lZWBkTb5p9MhUgwuhHxdWNnTvsDoLbw/c2SjU0ZcIZ6mBlyEaNWXtriJWrbe+TeIezb3tgoCA3hSJgkCNRLhYieGnoilTK2QyCT0mvS6I7JS2hwm+o8G1fvfUd7X4jDHjeaoc2YjPAufBa9f22DP8v95HsZoCX/J3RTMShlGjnC3rBFX9Edz42UROIjcEUxCsQkmTDQIDAQAB"
+      ]
+    },
+    "mail._domainkey.pryce-plumbing.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtJ56t6rT/NzbUDXyMVGLYkQaMQeBBpnDu3FggpNTdT647XWz+BpktejBCsPKdpBbh/sKao6ECy6ZSZrKFXtRuJ5VeFfwN0TeyFqE6yhtTt2T1Wx1XY8WHFz/g+ffcLOPuBQeKk0noIHfNZmEyhT9n7Jw9h76JPWO7nJqiLInY5xAa+cwSjOc+4KTpPFnMYSryIvlUFeyeHJ9ibJObLTL/33BmaROIIKx2fsP3wkylREx0kHp//Vipe9XxqAlK10W0tduIS7Qtm3qp5EqsyH4z8sZE8ZuYQVgin7N67gxuIiDu99Bb2AvTUSHro1YZAQt1I6Oefjyy3fYfjoxAW19bQIDAQAB"
+      ]
+    },
+    "mail._domainkey.tidewaywatr.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzUscU/xZ/MrKbymFt2RqhURGMuQwgfZsqJUd02vkwCDNMwjnV1zYLvFsf4IGa50D2EXETGCB/s6uu9/eJwme5C/9RthAq4BsJ9KJx4MFDnPJEgz+SWvIZvFdU/wdV2+GuwadM0imApjnQYBz/QrmiRA6gx1/Ex8eqHoqh5+UcNHdIzjhqd5QBJuXdt/DiJjoxNNvrwlTfh+7GNqPkd4CN0iWxS/w6pwHZRWIYE1s1gT8JO8r2I1pgdGrvo9it5w4u5Kn/G/Ptvs3FXIUHFpk+sjnICht7Ib8ylXohamQWahZ/Xiao4YkGti25cNv8v5vw7U+s9BwtCqGsfHB4MUN4QIDAQAB"
+      ]
+    },
+    "mail._domainkey.xn--wecombetraining-hvm.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiGCkoajo9owDkMb5eHbOIWdrkAOBDo5N26pE96m27dtFMQjmDUnsZqX4fhh7+mJYZHFNfMUFaaSTrK7N69X9UdKdeNs9kkljhTQ/NrpUL0OC5Z9rnzys47m4tU+BvimPCMxnRxEphu2CENUkh2TSTdkRxSAqJxl5tEp4xN6uVozPdCLTfkUrblnzIrkhxYk3xkaWLJ+/f5x1fejePWoMcMVIV9ATPrSoANXoOdNA6cntd8A0+dJNN3SNo2h7ts++sqeSziXTOt6FBS9dAB+IfZ4KteFdW0R3+gwBMytt97NtIjLuoIhWa94aACVxTb6rZyiyLZTjjWU/42xMT2KjKQIDAQAB"
+      ]
+    },
+    "mail.accounts-hollinsrowe.com": {
+      "A": [
+        "203.0.113.218"
+      ]
+    },
+    "mail.accounts.bluebellcouriers.remittance-hub.com": {
+      "A": [
+        "198.51.100.88"
+      ]
+    },
+    "mail.ashgrove-cleaning.uk": {
+      "A": [
+        "192.0.2.224"
+      ]
+    },
+    "mail.bluebellcouriers-finance.co.uk": {
+      "A": [
+        "192.0.2.225"
+      ]
+    },
+    "mail.brackenridge-office.org.uk": {
+      "A": [
+        "203.0.113.112"
+      ]
+    },
+    "mail.ca1dervalley-energy.co.uk": {
+      "A": [
+        "198.51.100.189"
+      ]
+    },
+    "mail.caldervailey-energy.co.uk": {
+      "A": [
+        "203.0.113.246"
+      ]
+    },
+    "mail.clearview-windowcleaning-co-uk.billing-portal.net": {
+      "A": [
+        "192.0.2.247"
+      ]
+    },
+    "mail.copperfieldprint.com": {
+      "A": [
+        "203.0.113.177"
+      ]
+    },
+    "mail.eastgate-security-invoices.co.uk": {
+      "A": [
+        "198.51.100.71"
+      ]
+    },
+    "mail.eastgate-security.com": {
+      "A": [
+        "198.51.100.92"
+      ]
+    },
+    "mail.fenwick-fm.co.uk.uk-payments.net": {
+      "A": [
+        "198.51.100.183"
+      ]
+    },
+    "mail.ferrirecopiers.co.uk": {
+      "A": [
+        "203.0.113.143"
+      ]
+    },
+    "mail.glenmorrow-safety-invoices.co.uk": {
+      "A": [
+        "192.0.2.205"
+      ]
+    },
+    "mail.greytone-archive.co.uk": {
+      "AAAA": [
+        "2001:db8:7a3:e28::c08"
+      ]
+    },
+    "mail.harlowvenn-remittance.co.uk": {
+      "A": [
+        "192.0.2.246"
+      ]
+    },
+    "mail.harlowvenn.co": {
+      "A": [
+        "192.0.2.239"
+      ]
+    },
+    "mail.hollinsrowe-ltd.co.uk": {
+      "A": [
+        "203.0.113.156"
+      ]
+    },
+    "mail.hollinsrowe.co.uk.pay-remit.com": {
+      "AAAA": [
+        "2001:db8:7a3:df1::39b"
+      ]
+    },
+    "mail.invoices-oakhaven-shredding.co.uk": {
+      "AAAA": [
+        "2001:db8:7a3:f14::a10"
+      ]
+    },
+    "mail.ir0nbridge-compliance.co.uk": {
+      "A": [
+        "198.51.100.86"
+      ]
+    },
+    "mail.ironbridge-compliance-group.co.uk": {
+      "AAAA": [
+        "2001:db8:7a3:26d::3f1"
+      ]
+    },
+    "mail.kestrelpoiint-it.co.uk": {
+      "A": [
+        "203.0.113.214"
+      ]
+    },
+    "mail.lanternhosting.com": {
+      "AAAA": [
+        "2001:db8:7a3:5a9::899"
+      ]
+    },
+    "mail.larkspurlegl.co.uk": {
+      "A": [
+        "203.0.113.156"
+      ]
+    },
+    "mail.meridian-telecom.net": {
+      "A": [
+        "192.0.2.227"
+      ]
+    },
+    "mail.oakhaven-shredding.co.uk.invoice-remit.com": {
+      "A": [
+        "192.0.2.250"
+      ]
+    },
+    "mail.pennantvenues.com": {
+      "A": [
+        "203.0.113.238"
+      ]
+    },
+    "mail.polienandpine.co.uk": {
+      "A": [
+        "192.0.2.206"
+      ]
+    },
+    "mail.pollenandpine.ltd.uk": {
+      "A": [
+        "198.51.100.78"
+      ]
+    },
+    "mail.pollenanndpine.co.uk": {
+      "A": [
+        "203.0.113.122"
+      ]
+    },
+    "mail.quaysidu-payroll.co.uk": {
+      "A": [
+        "192.0.2.235"
+      ]
+    },
+    "mail.redwoodinteriors.co.uk": {
+      "A": [
+        "198.51.100.139"
+      ]
+    },
+    "mail.tidewaywatr.co.uk": {
+      "A": [
+        "203.0.113.170"
+      ]
+    },
+    "mail.uk-nightjarevents.com": {
+      "A": [
+        "192.0.2.244"
+      ]
+    },
+    "mail.vantagefibre.ltd.uk": {
+      "AAAA": [
+        "2001:db8:7a3:c9a::a4d"
+      ]
+    },
+    "mail.whilockleasing.co.uk": {
+      "A": [
+        "192.0.2.227"
+      ]
+    },
+    "mail.whitlockleasing-payments.co.uk": {
+      "A": [
+        "198.51.100.70"
+      ]
+    },
+    "mail.whitlockleaslng.co.uk": {
+      "A": [
+        "203.0.113.127"
+      ]
+    },
+    "mail.xn--fenwck-fm-y9h.co.uk": {
+      "AAAA": [
+        "2001:db8:7a3:5f0::451"
+      ]
+    },
+    "mail.xn--harlwvenn-32h.co.uk": {
+      "A": [
+        "198.51.100.133"
+      ]
+    },
+    "mail.xn--kngsmere-software-cpo.com": {
+      "A": [
+        "203.0.113.175"
+      ]
+    },
+    "mail.xn--sandpper-translation-m3q.co.uk": {
+      "A": [
+        "203.0.113.227"
+      ]
+    },
+    "mail.xn--wecombetraining-hvm.co.uk": {
+      "A": [
+        "198.51.100.150"
+      ]
+    },
+    "marisolortega.design": {
+      "A": [
+        "203.0.113.5"
+      ],
+      "MX": [
+        "10 mx1.marisolortega.design",
+        "20 mx2.marisolortega.design"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:18a::/64 mx ~all",
+        "v=spf1 include:spf.protection.officesuite.example ~all"
+      ]
+    },
+    "meridian-telecom.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.meridian-telecom.co.uk",
+        "20 mx2.meridian-telecom.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all"
+      ]
+    },
+    "meridian-telecom.net": {
+      "MX": [
+        "10 mail.meridian-telecom.net"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.227 -all"
+      ]
+    },
+    "mx.harbourside-accounts.example": {
+      "A": [
+        "192.0.2.25"
+      ],
+      "AAAA": [
+        "2001:db8:25::25"
+      ]
+    },
+    "mx.notify-mailrelay.com": {
+      "A": [
+        "203.0.113.241"
+      ]
+    },
+    "mx1.ashgrove-cleaning.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.bluebellcouriers.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.brackenridge-office.co.uk": {
+      "A": [
+        "192.0.2.9"
+      ]
+    },
+    "mx1.brightwatercoffee.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.caldervalley-energy.co.uk": {
+      "A": [
+        "192.0.2.131"
+      ]
+    },
+    "mx1.clearview-windowcleaning.co.uk": {
+      "A": [
+        "192.0.2.169"
+      ]
+    },
+    "mx1.copperfieldprint.co.uk": {
+      "A": [
+        "192.0.2.157"
+      ]
+    },
+    "mx1.corrieparking.co.uk": {
+      "A": [
+        "192.0.2.8"
+      ]
+    },
+    "mx1.eastgate-security.co.uk": {
+      "A": [
+        "192.0.2.3"
+      ]
+    },
+    "mx1.fenwick-fm.co.uk": {
+      "A": [
+        "192.0.2.8"
+      ]
+    },
+    "mx1.ferriercopiers.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.glenmorrow-safety.co.uk": {
+      "A": [
+        "192.0.2.9"
+      ]
+    },
+    "mx1.greystone-archive.co.uk": {
+      "A": [
+        "192.0.2.7"
+      ]
+    },
+    "mx1.halberdcyber.co.uk": {
+      "A": [
+        "203.0.113.43"
+      ]
+    },
+    "mx1.halebookkeeping.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.harlowvenn.co.uk": {
+      "A": [
+        "192.0.2.7"
+      ]
+    },
+    "mx1.hollinsrowe.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.ironbridge-compliance.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.kestrelpoint-it.co.uk": {
+      "A": [
+        "192.0.2.7"
+      ]
+    },
+    "mx1.kingsmere-software.com": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.lanternhosting.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.larkspurlegal.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.mailforward.example": {
+      "A": [
+        "198.51.100.200"
+      ]
+    },
+    "mx1.marisolortega.design": {
+      "A": [
+        "192.0.2.3"
+      ],
+      "AAAA": [
+        "2001:db8:18a::78"
+      ]
+    },
+    "mx1.meridian-telecom.co.uk": {
+      "A": [
+        "192.0.2.7"
+      ]
+    },
+    "mx1.nightjarevents.co.uk": {
+      "A": [
+        "192.0.2.3"
+      ],
+      "AAAA": [
+        "2001:db8:12e::f7"
+      ]
+    },
+    "mx1.northwind-recruitment.co.uk": {
+      "A": [
+        "192.0.2.8"
+      ]
+    },
+    "mx1.oakhaven-shredding.co.uk": {
+      "A": [
+        "192.0.2.2"
+      ]
+    },
+    "mx1.orchardlanecatering.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ],
+      "AAAA": [
+        "2001:db8:178::1d"
+      ]
+    },
+    "mx1.pemberton-insurance.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.pennantvenues.co.uk": {
+      "A": [
+        "192.0.2.2"
+      ]
+    },
+    "mx1.pollenandpine.co.uk": {
+      "A": [
+        "192.0.2.3"
+      ]
+    },
+    "mx1.pryce-plumbing.co.uk": {
+      "A": [
+        "192.0.2.3"
+      ]
+    },
+    "mx1.quayside-payroll.co.uk": {
+      "A": [
+        "192.0.2.6"
+      ]
+    },
+    "mx1.redwood-interiors.co.uk": {
+      "A": [
+        "192.0.2.3"
+      ]
+    },
+    "mx1.redwoodfurniture.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.riverstonebackup.co.uk": {
+      "A": [
+        "192.0.2.6"
+      ]
+    },
+    "mx1.sandpiper-translation.co.uk": {
+      "A": [
+        "192.0.2.8"
+      ],
+      "AAAA": [
+        "2001:db8:17c::1d"
+      ]
+    },
+    "mx1.silverbirch-software.co.uk": {
+      "A": [
+        "192.0.2.132"
+      ]
+    },
+    "mx1.silverbirch-software.com": {
+      "A": [
+        "203.0.113.58"
+      ]
+    },
+    "mx1.thornbury-electrical.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx1.tidewaywater.co.uk": {
+      "A": [
+        "192.0.2.6"
+      ]
+    },
+    "mx1.vantagefibre.co.uk": {
+      "A": [
+        "192.0.2.4"
+      ]
+    },
+    "mx1.wexcombetraining.co.uk": {
+      "A": [
+        "192.0.2.6"
+      ]
+    },
+    "mx1.whitlockleasing.co.uk": {
+      "A": [
+        "192.0.2.5"
+      ]
+    },
+    "mx2.ashgrove-cleaning.co.uk": {
+      "A": [
+        "198.51.100.11"
+      ]
+    },
+    "mx2.bluebellcouriers.co.uk": {
+      "A": [
+        "198.51.100.33"
+      ]
+    },
+    "mx2.brackenridge-office.co.uk": {
+      "A": [
+        "198.51.100.28"
+      ]
+    },
+    "mx2.brightwatercoffee.co.uk": {
+      "A": [
+        "198.51.100.33"
+      ]
+    },
+    "mx2.caldervalley-energy.co.uk": {
+      "A": [
+        "198.51.100.26"
+      ]
+    },
+    "mx2.clearview-windowcleaning.co.uk": {
+      "A": [
+        "198.51.100.14"
+      ]
+    },
+    "mx2.copperfieldprint.co.uk": {
+      "A": [
+        "198.51.100.21"
+      ]
+    },
+    "mx2.corrieparking.co.uk": {
+      "A": [
+        "198.51.100.17"
+      ]
+    },
+    "mx2.eastgate-security.co.uk": {
+      "A": [
+        "198.51.100.25"
+      ]
+    },
+    "mx2.fenwick-fm.co.uk": {
+      "A": [
+        "198.51.100.35"
+      ]
+    },
+    "mx2.ferriercopiers.co.uk": {
+      "A": [
+        "198.51.100.24"
+      ]
+    },
+    "mx2.glenmorrow-safety.co.uk": {
+      "A": [
+        "198.51.100.27"
+      ]
+    },
+    "mx2.greystone-archive.co.uk": {
+      "A": [
+        "198.51.100.31"
+      ]
+    },
+    "mx2.halberdcyber.co.uk": {
+      "A": [
+        "198.51.100.10"
+      ]
+    },
+    "mx2.halebookkeeping.co.uk": {
+      "A": [
+        "198.51.100.8"
+      ]
+    },
+    "mx2.harlowvenn.co.uk": {
+      "A": [
+        "198.51.100.26"
+      ]
+    },
+    "mx2.hollinsrowe.co.uk": {
+      "A": [
+        "198.51.100.12"
+      ]
+    },
+    "mx2.ironbridge-compliance.co.uk": {
+      "A": [
+        "198.51.100.25"
+      ]
+    },
+    "mx2.kestrelpoint-it.co.uk": {
+      "A": [
+        "198.51.100.36"
+      ]
+    },
+    "mx2.kingsmere-software.com": {
+      "A": [
+        "198.51.100.34"
+      ]
+    },
+    "mx2.lanternhosting.uk": {
+      "A": [
+        "198.51.100.38"
+      ]
+    },
+    "mx2.larkspurlegal.co.uk": {
+      "A": [
+        "198.51.100.25"
+      ]
+    },
+    "mx2.marisolortega.design": {
+      "A": [
+        "198.51.100.7"
+      ]
+    },
+    "mx2.meridian-telecom.co.uk": {
+      "A": [
+        "198.51.100.13"
+      ]
+    },
+    "mx2.nightjarevents.co.uk": {
+      "A": [
+        "198.51.100.23"
+      ]
+    },
+    "mx2.northwind-recruitment.co.uk": {
+      "A": [
+        "198.51.100.10"
+      ]
+    },
+    "mx2.oakhaven-shredding.co.uk": {
+      "A": [
+        "198.51.100.13"
+      ]
+    },
+    "mx2.orchardlanecatering.co.uk": {
+      "A": [
+        "198.51.100.30"
+      ]
+    },
+    "mx2.pemberton-insurance.co.uk": {
+      "A": [
+        "198.51.100.40"
+      ]
+    },
+    "mx2.pennantvenues.co.uk": {
+      "A": [
+        "198.51.100.21"
+      ]
+    },
+    "mx2.pollenandpine.co.uk": {
+      "A": [
+        "198.51.100.28"
+      ]
+    },
+    "mx2.pryce-plumbing.co.uk": {
+      "A": [
+        "198.51.100.10"
+      ]
+    },
+    "mx2.quayside-payroll.co.uk": {
+      "A": [
+        "198.51.100.32"
+      ]
+    },
+    "mx2.redwood-interiors.co.uk": {
+      "A": [
+        "198.51.100.34"
+      ]
+    },
+    "mx2.redwoodfurniture.co.uk": {
+      "A": [
+        "198.51.100.3"
+      ]
+    },
+    "mx2.riverstonebackup.co.uk": {
+      "A": [
+        "198.51.100.35"
+      ]
+    },
+    "mx2.sandpiper-translation.co.uk": {
+      "A": [
+        "198.51.100.9"
+      ]
+    },
+    "mx2.silverbirch-software.co.uk": {
+      "A": [
+        "198.51.100.15"
+      ]
+    },
+    "mx2.silverbirch-software.com": {
+      "A": [
+        "198.51.100.21"
+      ]
+    },
+    "mx2.thornbury-electrical.co.uk": {
+      "A": [
+        "198.51.100.31"
+      ]
+    },
+    "mx2.tidewaywater.co.uk": {
+      "A": [
+        "198.51.100.6"
+      ]
+    },
+    "mx2.vantagefibre.co.uk": {
+      "A": [
+        "198.51.100.34"
+      ]
+    },
+    "mx2.wexcombetraining.co.uk": {
+      "A": [
+        "198.51.100.19"
+      ]
+    },
+    "mx2.whitlockleasing.co.uk": {
+      "A": [
+        "198.51.100.12"
+      ]
+    },
+    "nightjarevents.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.nightjarevents.co.uk",
+        "20 mx2.nightjarevents.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:12e::/64 mx -all",
+        "officesuite-domain-verification=f74450e201a8"
+      ]
+    },
+    "northwind-recruitment.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.northwind-recruitment.co.uk",
+        "20 mx2.northwind-recruitment.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all"
+      ]
+    },
+    "notify-mailrelay.com": {
+      "MX": [
+        "10 mx.notify-mailrelay.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.240/28 -all"
+      ]
+    },
+    "oakhaven-shredding.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.oakhaven-shredding.co.uk",
+        "20 mx2.oakhaven-shredding.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:192.0.2.139 ~all"
+      ]
+    },
+    "oakhaven-shredding.co.uk.invoice-remit.com": {
+      "MX": [
+        "10 mail.oakhaven-shredding.co.uk.invoice-remit.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.250 -all"
+      ]
+    },
+    "orchardlanecatering.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.orchardlanecatering.co.uk",
+        "20 mx2.orchardlanecatering.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:178::/64 mx ~all",
+        "officesuite-domain-verification=59de3a785e45"
+      ]
+    },
+    "pemberton-insurance.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.pemberton-insurance.co.uk",
+        "20 mx2.pemberton-insurance.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example ~all"
+      ]
+    },
+    "pennantvenues.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.pennantvenues.co.uk",
+        "20 mx2.pennantvenues.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example ~all"
+      ]
+    },
+    "pennantvenues.com": {
+      "MX": [
+        "10 mail.pennantvenues.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.238 -all"
+      ]
+    },
+    "polienandpine.co.uk": {
+      "MX": [
+        "10 mail.polienandpine.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.206 -all"
+      ]
+    },
+    "pollenandpine.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.pollenandpine.co.uk",
+        "20 mx2.pollenandpine.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all",
+        "officesuite-domain-verification=ff7a00c5f6a8"
+      ]
+    },
+    "pollenandpine.ltd.uk": {
+      "MX": [
+        "10 mail.pollenandpine.ltd.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "pollenanndpine.co.uk": {
+      "MX": [
+        "10 mail.pollenanndpine.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.122 -all"
+      ]
+    },
+    "pryce-plumbing.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.pryce-plumbing.co.uk",
+        "20 mx2.pryce-plumbing.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "quayside-payroll.co.uk": {
+      "A": [
+        "203.0.113.6"
+      ],
+      "MX": [
+        "10 mx1.quayside-payroll.co.uk",
+        "20 mx2.quayside-payroll.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:192.0.2.180 -all"
+      ]
+    },
+    "quaysidu-payroll.co.uk": {
+      "MX": [
+        "10 mail.quaysidu-payroll.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.235 -all"
+      ]
+    },
+    "redwood-interiors.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.redwood-interiors.co.uk",
+        "20 mx2.redwood-interiors.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "redwoodfurniture.co.uk": {
+      "A": [
+        "203.0.113.8"
+      ],
+      "MX": [
+        "10 mx1.redwoodfurniture.co.uk",
+        "20 mx2.redwoodfurniture.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "redwoodinteriors.co.uk": {
+      "MX": [
+        "10 mail.redwoodinteriors.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "riverstonebackup.co.uk": {
+      "A": [
+        "203.0.113.3"
+      ],
+      "MX": [
+        "10 mx1.riverstonebackup.co.uk",
+        "20 mx2.riverstonebackup.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:192.0.2.148 -all"
+      ]
+    },
+    "s1._domainkey.accounts-hollinsrowe.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwuA7T4CrxiCDdlFgI6PuFSSdWLRMBrlQoJMg2M9nDSyeD+jOaZ5v8es5ZrGeSU3BcOUNn8ca9rIdgZuWACkZcuBKYRdeiuKBasLcEIAGgM/ahxG0JxwhASpfglJT47pEjCC/p3mjmdknnJC9/SuUNB2COKiM7QKE+XPNsd0CrTA36GGHg9DVsoQHOcMj7r/ZGH4bkjgQ601Q7u3OrZ3ZU6ww0qxE4G6V/aqEzJXfyjbgzBsg0v03st4qXlPqr+SwVjQY2jfvI2hapZRhNlE1WIEdJObzOlr/EJh63oyJ/T0A80IZAqvnmttM2DrExxqp/OaSa2Za2NKwxXgT48P9jwIDAQAB"
+      ]
+    },
+    "s1._domainkey.ashgrove-cleaning.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr51pSmBNEttJKu5lyH/SM5P4BpaLL8WwqxsHGfNL/zTUl5VNiEHASwImcJvLlPVn8NdTtC1ytf7SVI0MesvjsShtsT1skr8BsfPoR6NhU902WXlnzzVsvCQNmLe0LlFWymiP+2Tsll14jzLizebG03QmOervXIJtUVqElieXbdm4du96nMEpufbxg4lq+WFTY/6ruLuOKdNdYcMLkrLwwv/mV0tP5p+wG0Jt1Ls/EWMchmiH0niEJ0fVfI5xR8tQLTDTz7Gj/Fa0eCMI+fcyzk9pXEgSxia9JuWtuZztDrpfN6GKzijAWzvXAY1lX6Ktq7RSWXU224KBDvIQLdyPjwIDAQAB"
+      ]
+    },
+    "s1._domainkey.ca1dervalley-energy.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0PBZS2tZ3EMfRAN3B4UC7uPOKfxjwDJDvNBydL97ekYhFG+Ryr9ZFdoBOsDiJAhSfhh2lRQvDIXE7GrzINKCZFcF8/koIOdohJGg8diawZjM2U5niR7ZSU5iiKkBM/PlemgimMCwEnEzF3N9H9qVHCxSJtb040k36aA2GFuBEbS7W5twybSaln4jHFPDLtfFBo/CTSxS+FE+VEpSnOlvPIUBxTTttymiICl9MwP4OqUJ5KJisaiSOmDcE9qnO0JIvpbPB7rOLKc2qlJPCHjRRypkD0vOBWxtSmhlOTX10DtsK97iyaIg11uNBsDpjDIS7eKHlFptTH2vYsC0K5tb3wIDAQAB"
+      ]
+    },
+    "s1._domainkey.copperfieldprint.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuaUXDUFtz6dRWYvMgq3vjfWuVJsUlsLwnMH4o5F0Jz0qjdZJ1RlJnUUxd7qZ4UzJEar2aPqpogA6+VkgIXrlnyYLc1sISEhwXS5KOKj+wa4VysOCC/7kw905sasrl6sC0p3/24h/FJr5Udc+e+4QHlRIQVZgR+HKvtKEM19vJ8lS+HQIY6PyZyjxbUAgJWMEUh98PubnRHM+QanU9aQKIgGaPUCFVEDuNIC7DFuGxJaS5wJtxfJVRwNXIIY2STGj6lORJldL9KiUJigFfbv/Yd24ytiQ31LZE3huUusqwOYaJa3NKFFeiOlQH85AqMyJB0UoRT2foiEgCwOzwBpxAwIDAQAB"
+      ]
+    },
+    "s1._domainkey.eastgate-security.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwhFxCkx68g/o49SLt+v47vzgmiQT107lgeQREsZWe3dOdUrke8+jW7Q2gqDK59k0gfODlVENQ0IaIX01JhQX6cLpCGNx1Y+82Mr2sqRg+feNOBszNxK9RqJgEcVt9uRpW7nG+rOzjgBi29jiPaX4+jbsInhERTyNqyP5stOywnr4+fRLKS1YDFi7GCweqSGt1x9Zb/lu/dCq6wLvz5o6RGfSAdf3yfSL9Q1xoCH4RdDbLAJsK+GVW0OdgNyD3TZe6GOj+ORrRaDZwKmQmrj2U8eOP3peyG3nPwCwLrEBaO9+ha/wIkNHErzfOHqu0DnTbLnmoBtKvEZnGncU5eoRvQIDAQAB"
+      ]
+    },
+    "s1._domainkey.glenmorrow-safety-invoices.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArhEFUwjHEzPnKvaynTpFm18q/OR0+CbieN4atlynMWcvhfZ8tItGJcHJc37NDvcDyENTskqYxCdfLe0tLRwC5DlTOAL5qsjmqVp7s/zPttUvq2Q45jAK26zTTPEITuMm8R2cuOBgmePrZ9FpqKc96Hvku2SS9X5JK51+8lBAdsbl7nqtC7uru/sMeuPtXQLpn6Zvi0H+27Qz5doNH1nOUAVk1UEMLuM3uUHR1pSpZwx1tpj9GQys+PYFNkhMkjecZ0MSSczNty03UxWYgaPo9iegrej9VGCcP1Mok4nzFXGcOejkn8Y+dg9IkwjvJf/1td7iVPDQcomOueL8tCPgJQIDAQAB"
+      ]
+    },
+    "s1._domainkey.harlowvenn.co": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsiN9rnGgN9fOrQph9CLKY4G0efg+pQXq9h0LLotnycXSu+Z0H9P817rccNG38RExBod53z0l/14cNsvSEQjx3perRdHa2EuErH7rEANBMqq2ORxFwIV+S4mPvSOOhZel0xuJJ1CN8wpUvcfIGm3VaOm8WC8uFhC8rsZsexfBT6YFTbjgMEoPgSyql6+ReaHs6Hrky8dBNJXvguiU/FvxhlmWmatk3Y+6vM79Joz9o9PjOxuxzePZgQtixrlP/L3U1nvofeEyPUEFYhdWaPVp1Hnk56WhczaPGaTIXQ5ggSDB7Ry+Z6qjltcNJ2BcbtnL0ZH5DLPnM3UwrigJe2RLRwIDAQAB"
+      ]
+    },
+    "s1._domainkey.lanternhosting.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw24nksjjLQa+8ZKplSs1GuqQu8gkP4NOdpsfjV7WHcuZ44dFRSoaX41E/aVjpvdmtG1ubpqLBYFIskzyFKm1EZm02ASAquMCwSere3e/duJP5qB2CLM+WtBCzw1CAbN82WB1u2079EeIW6cBHn11JtnXVOAvau4liFSZ3LwStFEI/GvJXw/nkp3EhlzVhUI6UZ+prHIxeWAYy0OT3wDmS1yPKzSJgSbnluZJQ7xdo+Jj1R3Jv9ULPy+AKaQnWKRSLvNP3SMPhSIhdeGDtQsaD8ztPZvT5bRe+S6srQzBvkbmC0U9wdgn2YAmfagkjdw8kAdYg9R+8pneL72M0nbhNwIDAQAB"
+      ]
+    },
+    "s1._domainkey.larkspurlegl.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn7vmjHZM8KGlArDf5jw3LyICG89ynDHlneMFhG+vrq/IzdQpRrBbPYyDxkyG5sMyuhxbUkqbJdDcnBbugq/gbUepmup47kjHBdjRQU9trA5cRyhNsVAkQrjOoo2oosYzXOUBwV7hiI03o9j3LIuFNWWVabcRZ/ssaYYBSUUV/pk0+CynvHjk6z0UxWjRAeqqwEQSpl05TabMOwKKKmBOXrkBeG0XKBW+0+Ow68L4Aip8KpS2qzFofkforqcN3eQDcyMBllM8tmd7F1GqC8FymUi8cSb8O4I73+RgDA4oyUU+NFonZSpDZ71KQ3cB7qL3H2n+fiMT9a5C8nTc90c4rwIDAQAB"
+      ]
+    },
+    "s1._domainkey.meridian-telecom.net": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvtW/XNIYnEKSLhA5sxuT8fbj+LFQgPbfwlk/qN+i0RmoMqzhiDd1fISfJXOzp0Bc5axO169AVrE8i9DrQaHKgVsSgCyNBocI0XITRDI5TvcSbxP82YCHiett9Z3Na8SWWGsRdOV+wkprJTfcfb+1bmWG9UqgtjqApgNWdCFcD5zDEnA5R5V1UkLzYmvSCVWhZdfAGyhw97Ha6/5P++8QNUpPjXS5lssQe97+Nv9tV2UKVR6hntsIXVGJklG8fqVrbX7aCEu9EnDLYHjQZjmSRVB2vSIx4CwsvVo4+n/ZCJm6m0OTfbfRdOkmS6q/J3/3Hs/yki9uY/tLlUlN7fAhtQIDAQAB"
+      ]
+    },
+    "s1._domainkey.pennantvenues.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3vYab2qOe1sdWkKDzXIdgmUTh0tKcQ3xI81hNkQhbWRTHkN40iV7UJAm/yCNaKDj/QrJHW2Yd0Gb8ZjANlOVdfjBZdnKeTh6IqFyB+u7VWuX8sBVKsT4B2YXZayNli9j9SLb1f7wf4BjXJalWggVDxKfRTrkDqu/zEeEjSxWQxL/WUT9+wKjCx003MJ+yJlM585K3tSuo7ubmasxzs2WIM00w8NQ7cVMh8Lgmgn12y6ARtJgacXObT+sLjDJDFx2A8OO71vOl23UNRV7YeeGNGaCkvF+W65mnDKCICvVBLxsae9sTreqrKPvQOzc7jRXvcKVeUCmbDQDzm+lzq0IKwIDAQAB"
+      ]
+    },
+    "s1._domainkey.pollenandpine.ltd.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsqguIQ2Q2qc5I7RBH0louNHZjfPByyZkRdCLNEyw3wyJQ96kZ/Z1dxp8YXlAKZC/sE8p3Gq5dJh8TwXEwpnQg5KhbKPhU6YgL8exOKPjhlcOgCXsFdNeK4SLGu6VLnqIdrr9VZgIdHStxdUb5gJ+rxVCfTL9xCGxLUGAOIb8C2y1nYcnd8MNtCeviQTljAlnCzpFWgw5DRbizNoEqiwOq5aWlz+3N1uCbJJfsbpXO9J3fLcOCdyKBZfHIxi3szPN4Cgp0EQncFLVKrbjBA3ryLiB5WIGtQpXqUopmE9u48Vur6K1+FBdy5htw49wiNPQvBRfkP5Q3ClYFFuRBWkpYQIDAQAB"
+      ]
+    },
+    "s2024._domainkey.corrieparking.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApQD/UYePpUBk00pabNQ9aiNO/KDEzwg5cx6L65/Wqi4DVHk8svsnZkCXnrw0VAsdgvmc9QEtOyv17kYQXIy9vUsOl/P9RgPQ9YCJRzFF58XrtBFkF+K6/h6zuy8vMT8x6f641MYPhXHxFcTvbHaskwpFpWqpuHnsZ52uKOt0m+UgZ7JPC9eHPC4c3dk4U1voS0U/Py6zCqekovkUnv8YJ2UeBJKp4yf6gGsRH0JJwFApzhrwNdoDYH241oMMzWm0QoQrquV/OLhsQPp0UBtCP15VlGUB1LJMN0er/eyA4uhoRIY58wt2gX6bYEbQ87+hOzaSTqGD9BtNXObhcPhWdwIDAQAB"
+      ]
+    },
+    "s2024._domainkey.redwood-interiors.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqjq6HiK4F6RUkFr0JBm4F1mEhJjFWyETZxrIUAib2CXfX4QOlXxa4L2TYbnJVQWqBYG0J7h/dE8EWsKJk6rU5p28+xEc973GtteU8KYM2OWO68/LbjDh3jYAi55MGp2/4H/6EeBsuHw8RQ+I1wvA8bZtmIfdQ7KPtkJTUVfE/Jc5DhOyjs3GYtaB4fc+/mcyF40MP/OnlHnSoUQi6Xj9/XylStGZ1hwCagAH9fK+8LRLMjs+RLR+A68nv4B1lU9LQpE4gFmurxQ4TiDo98ZXGzVjvhREejRKfMkHno+xkZjKYxI8ot/ZjJJMWskk2DtzYipj4Jw0oRkjXtKLT4D95wIDAQAB"
+      ]
+    },
+    "s2024._domainkey.tidewaywater.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyy6IhHrCVgAjW5qMByRNj4p5Ls5saSJHtKVUV7XEFMtQwfreYQyACTerPZ2Q9Uy/UrDGSsl+g6QMVgleVw37QxWq2KwkQguSHYiO1Azbg1cjyKlWXrD1GnrdFq9pItI3tR8A70dwoxlMUU/nQKqEFOOWzVkFw+GkuzxYXH1mLDRQmOBs4KeF84FSvlNbVHek99xNDfCic4tTAlwR0gFfzp5rkdXi+hA48HTmRuqZcn589iKmmRrlhRqK36Uwsr9w2XGnVBHuG4mM0dJBACTIDd81qnFhvqS5iSB9hF0ZoKEx4uwKaqrZJ1vD7/ACwFrgbNdAr9EweJItc/vYmsC6GwIDAQAB"
+      ]
+    },
+    "s2025._domainkey.brightwatercoffee.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAquFHe4VsHaZRr7k+vQxPktS21POQ8Og1dXN37degLfe1gMyZZZmh4RpKgVa/esxkIMtK1PNPxZluUY+M8F5/aWNmwNuVn6vLNQuPYq29LyuZ1HH3PwYMkatXO4rfQ0Nh/FoXnnNzZV3zMhdBmpDkIdjtf8Gu7+HxvEvN2sQVRviOFW3NftTJaCgvTyr6ywyg8jVcTKs429AzO4OYWXmIgRAjDqLulGCd56tOi5xIwoJ6k6iyoFTU+5PqKqqxn4x6XtEcQnJsxr141abeTeNbYTdkLM0yle/0RIAjropXtnxSupBdZGkAjpTHHdKzDmC63WkIWhlQas+nlTw41n5C9QIDAQAB"
+      ]
+    },
+    "s2025._domainkey.fenwick-fm.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApkLc+hf2wMWmZ0VFJ057Ft5ETHUkDDxLbRc0CK8h+X7mH+0oVWLfa9r6Ca4+egXE3E1s7blwYqjqhdMlYwSuZJZf17P2jMZfbjySwissQnk83Kowei77tWcQBGjLCsTxZcaKGDA7f20StfM8vGypKSa4OwxpvFPOT3BqQQq8Xcbn2RX+LRiBJkOKzbozEtj530L/+QJ1rvxkOWBZQzWwGSWh/uIB4LLwk0ZmMACUTb4HeG/rvrXJrgv9fyxso2H9HlkbIYtp38VgvXKcybajkDPflgbW1SmAP3VrbA6awfId0BH6/U9DQgzfc9Ra7o7wLt0ZVKOGF7Jnr6uGzazrrwIDAQAB"
+      ]
+    },
+    "s2025._domainkey.halberdcyber.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnAHcAiniWUP60USWCShNAj8FutwM/F4/iDwSODWMKSfwBCU1cou/t3BUYJ99yXCzBa8uRQQDVhaFZnPfoscqf/TjVGIn8EPJ+G5rxA55ZxYhymoEHUa2zO9PruZT3ooUaNjYBH17fCZupQsV0wjrUY0r/NjUMpmlp2TET+ZZDIMMNxBK9Nq3B7V04gFiVCkCrYBSPLeRb/uIsAO8GGZtBrW4tByX6kSEtntq0prb87h4JmwrVpZFHT2zIZZcJmyOmOvG4InOCK98byTGw/nEuoyRtNnF/5r8XJ31sj9YyACiYV6O2udfjxNs1f6efVz+2pxJ3oO7ihHOjvQWWARFOQIDAQAB"
+      ]
+    },
+    "s2025._domainkey.ironbridge-compliance.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxOV9LNL3MHGi17jvITpUTkh92zaoGMwvWXgZBQDmVL6gMueGqxiANfVxtu0eTFoVy9ueB04WZMax0lkubKX1H+nj6mXCmKjG+LrpPYO5XCuXzeDtxf9TOOczbvVuRZhm66lS60/s5vLTRNQdhIPcjypahFI7mvGabmQdaoqaIKmDxOe7rEU8YsVm+futw1YoIKZETtyundwJULzDbLLZurgyXEJT6SvoEpsb+Dr79+ch3NSvuCJ6lTJyCHrmEzxmDhT5P715zGQJMMa0RYBP0mzDp4h0d5acrVS3pDiG8t0d2WPOefa1AVfuH6hKqJTtj8Upie6GtVfJ6joHbGLFpQIDAQAB"
+      ]
+    },
+    "s2025._domainkey.kestrelpoint-it.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt0R8LKwHO8SoBii3iKf1KZuw3iCkFaxTsJxldC5Rv+tYNJa1A7FAUXyVsHDf9QKAuhsdmgEsNgrR2dyAjXGLOBlC5MBV+cFZqHNbai6wAkeHTWV1ur7BKgAmmQbCHJgG6pBmNow3AKDN9MMBcY5dKViqBCsY005zlt3cBgGA0JYflJjm9Bh+K30q+TIMWMWYpYLWJ9+o0pxew3s0kuoSbhM9NFaJxiaZIE56s4qnz+BTUOol8CDsvMFeBtX9kswAzp0cgniYPvshUTgDzyIcjVpgoA4RHQTUNIABur/hs0Tu3V2Xyme3spU1pkB+evqoNQ9DN2NrfkR4vLiTbis3kQIDAQAB"
+      ]
+    },
+    "s2025._domainkey.nightjarevents.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoJl/Nv1jyQNVhQfvHAtEEzGmdfUGWuqz3lwhYa0DwtIZJZsRBxMTQ8JrwQ2cAoyILdMD3Gg9EGAvJ5tAO4NE+y6vBnDNU+pTbX3W9KlSOfOA3qyi1KCPbrDF6En6zq/nRdtpBq8Wh+uJTjfYMjBtRMt6qoyiCu7equSIYs2hTm7j1izAM7FFaAA43ONuq4MeHKeErNJJ8E6kWTluY2qWsNoAfLA7IkqCQaq88fCc2X3DY4TNwPuX5H5GN4myh+vimTbB7cEGxIVRRcg15UnyJA4r2Z6u7n+GM0EDRBJsh5uci4zMyLbrdm9S1WtNvXBXMe3qS0cnKVKaurZRC8UOEwIDAQAB"
+      ]
+    },
+    "s2025._domainkey.pollenandpine.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtC4VaILxntNgnaVALN1MS6HY7iwX9xnH+ZCK5aB3ZEfOdN73XeRJU2L1KXsCEG3vG6j201MK2/XUuz2QCMAy2cxbyvKmUbKSiDKrgwsaQ1maLO/b4I+4jbdHYZEFufJ6kNr3jt1qRhXjsvFA7POZYGKk7MlHWk1xminoQ9jOdYO6+Fd8cLaKRjBHMbDkCMwrkk6HqlwlqVdgD7SCZZwD7ZEstmjnpuFhjo2yXeg4yJOtzhVI5FHofyrAh4nmASjkx+9o9k7q/HaLdWvMgjg5oENPsr5w9vNrxJM2U5o+nBz33HJuIJmmSQ4ZJA5tkSuspM1/d5xMyLcqokHo8dHIgQIDAQAB"
+      ]
+    },
+    "s2025._domainkey.redwoodfurniture.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvBwPjrsamCbl1vsRqqGjCD6av1OH6piy2s+/P3Zc1uSZIoYKJ2doZTOpxMiKZk9Gf8IKLXHUeMyfJRuVxrAaOVNVVtFu5N7PxPGxut9VCrStFQAdnilEp1upGMK1UOC3OAceEUANi/qkX3QmhY6zBMGNaGMuV0+ORvOo/3DhUZEXKBaTOWYtXE3YWVN8AqJgG2pvEjY4EDVIndJj4TCVEXMFYcARmMbWPIfBp2ZengO8dkZR5lMBWGvKzyU3L+0Cf8Z5qF+waJWG0TDVyvcJ02gappyw9473Ohwtew1OJOZL11EqyKveoQh/zKkEDB9MKhpY2PyOvRYxrk6iwncvfQIDAQAB"
+      ]
+    },
+    "sandpiper-translation.co.uk": {
+      "A": [
+        "203.0.113.9"
+      ],
+      "MX": [
+        "10 mx1.sandpiper-translation.co.uk",
+        "20 mx2.sandpiper-translation.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:17c::/64 mx -all"
+      ]
+    },
+    "selector1._domainkey.clearview-windowcleaning.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAox5GgFXTGiODFp8sy8XMgTerTys89/hXvtKhWeo15f7vQfqQIZCfLIppwqSvsLMbI3dEn/W5HMveuRYZnFhQ+AYntRHk31mqzcTLn9rzeOrjk9dCcmoa0szPuhyaIVDHnbKw/IUH2kFt/PStxgmeSYx5WcDuq4nFTH9TjwE8JHvKa0FuOuuZV9kUG7opJytsLL1sY3IdI+vfRJzuOX3XyXM+oUi3YT99Pexo0KRcRdSZkWodZDZRLrufbNACSkKyDA2ImOUBtx9HO5jPlgYOVL1Mh78/eOR8AxV+DudX9EAVTe0joZTllCMRQQNFGmwwaxmHiFEIBPAfQ7Ek4lmeAQIDAQAB"
+      ]
+    },
+    "selector1._domainkey.copperfieldprint.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy9LLGIPzseOx8gcIFY6zXRUh/Zc1pQVmIOWrTzx4NnH5rJICI8FmeUGSgT6MB7z8oMTqvozMXCOHH7JxrG1eSKobOZvUABPIlEU4cZTWreFY3kA9saCYHaBMRk58ueYjrR4CV5i+F0qiLWWIQMtSGSLDw6PRPbgXyVpgSjVgn8gc0WtRb5b49/o7Ed3oSGxyH8XX6L6d6cUBclvX43PgvdpxFaBrO1NOqpnafgy2GvUcof+NMiW7K5VkFd+V6ykiLq19eeOmHNm7kv8I08LXVQzz+/VTtjbb8vcCDBaFW5AlzNc/19+YwO1b5PqST8+ITpdnytRRti1OCeRMGKG7NQIDAQAB"
+      ]
+    },
+    "selector1._domainkey.ferriercopiers.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1OPbBFuTMKD6FG1WoV1HKwKdRjnGmWzIaReqydIajLntOheijy+QsZFZoFk039tFSW7C7uKY4dfQUpqYsx6Yf4yLG2zFmsSFSRXBuYyrZNiauHrX305JJaDIIDb1jr8v+sIEPIPBNHF7fGQ0AYYckNzSVghPneTPdoYJyVJkwkqbJV242sECNWD5J1DuK+8pJp00vYtG/CqIcRZjaHaQ4/OyFgXjwovx/aNOQpAgIeDBZs8mK9UaWnsPotoWw8r/D2gBkJCSwxy8YMQ8/Bnv867eHWm1yRch3Wsfnxv0CK54h92WHCJRRWNZcXTGQCFWtjEjnLuF2g/kwLE3R1LAwwIDAQAB"
+      ]
+    },
+    "selector1._domainkey.invoices-oakhaven-shredding.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtzzO5rXOmGqR2sSBLMSu4YUne0kWXRTF2vUnCrrHeBoa4BAkU3T1RTy22sKrIZz6sXyBktwutTSry9x6oo+GbweWjAidS1b+020qxZzkjCfFGXz66xuPw3ZtKjSnUKia0HoBSMMTo2i/lP6SU7tn/CUqQm3S5/4dNRtt/aCRcuVCHC6IpuoUhN7oc0vTOjsr8sEwMFjlXKdtka2mZzosEnOzmFZvFfXLCiQ0EiWCybjwEtGCYyHl1Egcvv3ax0xHJVEQVA7UtlS74GiXl407TsO6kh7ypEa6kHaShJbBZ3JI5NWIz8bIn5xC4MUhjWcU4Q/uC/mhS5ol4ni3h1ExiQIDAQAB"
+      ]
+    },
+    "selector1._domainkey.pennantvenues.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApZ65XpK5QI2Ywb5MdcTA2YqjakMhuVdkuMrw6tdNpMeLLPb5GzgMWBPXUvMeBViALQ3j/8SbWlgb/QibSimgvvDJ6l0Juy+Ml+yZv677d5PvqpH4sbn1n6PCxg2qtlYZuCeq0E3Vj2mi434XlLr3Fhdi6ShODM64pbw73jcu8pftW53n/2OJivPHef4YA8mh9pcTf5Uy/iYb/vsCBH6pQ29nI/NpJpwPebXTVbGU/dRFwYREZTo9ahk4Yo3mznr9BiP3Ls/mC3/VPpbECc8pVmWY0HyuB1uLsY1vTAQ0UONC2iyInIMP8fsgjeMGmlgWBWAuG5KAO/33KD0U4ii6ywIDAQAB"
+      ]
+    },
+    "selector1._domainkey.quayside-payroll.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArp6kDMhoJV3+/4UqJ5YEUmXXVKEW7LGnzdxij87GDrD/iHTRARNnvE264o0UN79p1nK8X75yddzWRsUSZ1lUokOZEj4TcBgEI8kC8tZtqiIm5yCXMEf5NYtMYfu66iZFGPiXqJDST9+Z+IoXpIXKAlxdPOSuiMU96vmX2MxvWLZQhrY8MtNorimYssSWdR/Nj+wqYo/qRYxrYerLOsJ0bnzr+sjINsNsN16iP2+wGXDBmRARx923Csy5njLEtE8wpd91mDNBMrWbRfWNpjFEU2qAqu40YevOPeMqpj9y8FaJLsdwwXFcy5eDuGFy2VPoDPr+UL5uU/1ojALSttMMNwIDAQAB"
+      ]
+    },
+    "selector1._domainkey.redwoodinteriors.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzAukDyVuVspRzWCTgeAU36o0uQYrD5i5w9ppS8U7qvUa/KG1eNb/yRoigA1jaPRw3tI7H2/RHIQsqlm+8NkrRZ+jc+PBN263bVoog2/xrUYR6wEbAciLO9KnuDI2BocJ/EdHgIMrJhLEnms5prDIoUBCx76WaCQIpn4IRwNJe00HFt9idm/ZTbFDUzAuCSCdoy4POnmH7JLLtRTlYYQlt5WuO3Fa+gs3XWPMHqe5jjSYv4LSmXicJA1MVjgOLutr1CnT6zKQJ9I1GKvMIgvxPtV59yE85e+M4vB1uYiWhR87kODMbpoD+bszncbclHyt2v+wYhPPV7BPK/ux1w6QawIDAQAB"
+      ]
+    },
+    "selector1._domainkey.thornbury-electrical.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqDcNjLCxUaNuJV4bFY1v3F30lqQmxktC4WOnrEPU61Gh+hir112ZD21nP1q0aJtJfwO1ewTLl/D7slhtAz6I2QbMQThOZskp/pVSJU1fTuv0Pap9CSpfjC7nPX4LJAyDay6fHe35Qas8mBf3UWQS0qo3GJHw2Sg58OynLF0ZhSJZ2T8VFCDx+YyfHI7tJlJmnjyQmoDd9nhV0kctwmTr25FC01s5Q4c3KnmFi5eLUZ3G3FeNJLFAlM3LPbwt0JlMx3iBAuREyOcWNmom3jles05sD3CU/nGNRbQ5B/6ZZhsWlLbN3hjW4NW2RXmJ3jo5qF1W8s9owk398vZVBezSTQIDAQAB"
+      ]
+    },
+    "selector1._domainkey.whitlockleasing-payments.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA68QDYYLvSZNGnS8J/yBFcsBQQAhSTIyu5iMTZIicaqYHnVSyA23BWFp6+TfU35+1AZuL80cm2TrWRxcM5R5ZdFXqAHrJE1ci0T8umJ/d5zdNQOw248SoM4EO5tmjj+R+Wp+/p/VhMFfHTSqO1vfVUqNUgp+XaEhIHmeDwPixNx0tAZ7Dm3Eay2VYxiNq1TiTJjFDFz1g673un971wDR8RZ9mlTDxH42NQTTkse7rhqgILxUH6zOhyv2r5EdXOkSDheWTfec2e/9fhYgYM20GuRMm2ZTXd7me9v8Pk5UfAoTGzd1kGZwUbinlgp/qStRNAkffJNaawEwY2RWnpKlHMwIDAQAB"
+      ]
+    },
+    "silverbirch-software.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.silverbirch-software.co.uk",
+        "20 mx2.silverbirch-software.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 -all"
+      ]
+    },
+    "silverbirch-software.com": {
+      "A": [
+        "203.0.113.7"
+      ],
+      "MX": [
+        "10 mx1.silverbirch-software.com",
+        "20 mx2.silverbirch-software.com"
+      ],
+      "TXT": [
+        "v=spf1 mx -all"
+      ]
+    },
+    "smtp2025._domainkey.bluebellcouriers.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuPAxNsmNI5kQCsrGaN13Lk2i64OdVhaH+l+APPgp51prn7rKn8HbHfVLOQ/h6niVpfYJCX/blgN2Kede/Y2t0RKp88dQCDMwODY70TbjtrBQ3hduxdpiqWHYiNu2PN0KTbeDq1aseJ9qgQbyhznu9Ze2HONUAC/Y09E9MrBH3cw8d/5HhA5wyrme0RYePTed9ViWCx4Fq4DpWkVlayZId3QUgLya7Lt13q84ceGi90VVVMee5kdmTgcTTQqAfdFgIfLPEgwlcNBB1C7IhjDOxk3jHvYu9JZLVKfMxK6C7Q05asEroz0/02XJs8fIgiBldnTSlUPiQSH9GfiiHrkOBQIDAQAB"
+      ]
+    },
+    "smtp2025._domainkey.silverbirch-software.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsfCFnGu97PE98F9pezAwQD4ZrmHh+o22kOyL1MuJlaHyB+cEWImY5ilhUCDWwdIcS3AEww/hTA0DYvNHOj6xlhQUoqgFjprTp4jAwdG0mWqQeohOxvxtPaBOcrUKi9DPvC7CumxQPuqltJLLi2NU324cphApUflA8vocKEZ1sGD1vQ3hRapJuewV8ueJr4ddPaIFm2XcUOMddzsUZYvnmDoyA493mPtOo0Xdt1tG89Zsv8pyXKgPDzDB7mEf+Qc+Zh06NTvM2+zcqje2DNPmrF7I/AvHwtaiNQZvJNUqrsbcsjhCqGwRnyFiMcSycr4jy7A8v8Jyx0CRGgJzeO+wdwIDAQAB"
+      ]
+    },
+    "spf.protection.officesuite.example": {
+      "TXT": [
+        "v=spf1 ip4:198.51.100.128/26 ip6:2001:db8:65::/48 -all"
+      ]
+    },
+    "thornbury-electrical.co.uk": {
+      "A": [
+        "203.0.113.5"
+      ],
+      "MX": [
+        "10 mx1.thornbury-electrical.co.uk",
+        "20 mx2.thornbury-electrical.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ip4:203.0.113.33 -all"
+      ]
+    },
+    "tidewaywater.co.uk": {
+      "A": [
+        "203.0.113.6"
+      ],
+      "MX": [
+        "10 mx1.tidewaywater.co.uk",
+        "20 mx2.tidewaywater.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example include:_spf.mailhost.example -all",
+        "officesuite-domain-verification=ebd252d5599a"
+      ]
+    },
+    "tidewaywatr.co.uk": {
+      "MX": [
+        "10 mail.tidewaywatr.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.170 -all"
+      ]
+    },
+    "uk-nightjarevents.com": {
+      "MX": [
+        "10 mail.uk-nightjarevents.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.244 -all"
+      ]
+    },
+    "vantagefibre.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.vantagefibre.co.uk",
+        "20 mx2.vantagefibre.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all",
+        "officesuite-domain-verification=033488eaea95"
+      ]
+    },
+    "vantagefibre.ltd.uk": {
+      "MX": [
+        "10 mail.vantagefibre.ltd.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:c9a::a4d -all"
+      ]
+    },
+    "wexcombetraining.co.uk": {
+      "A": [
+        "203.0.113.5"
+      ],
+      "MX": [
+        "10 mx1.wexcombetraining.co.uk",
+        "20 mx2.wexcombetraining.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example -all",
+        "officesuite-domain-verification=adaca7a40669"
+      ]
+    },
+    "whilockleasing.co.uk": {
+      "MX": [
+        "10 mail.whilockleasing.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:192.0.2.227 -all"
+      ]
+    },
+    "whitlockleasing-payments.co.uk": {
+      "MX": [
+        "10 mail.whitlockleasing-payments.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "whitlockleasing.co.uk": {
+      "A": [
+        "203.0.113.2"
+      ],
+      "MX": [
+        "10 mx1.whitlockleasing.co.uk",
+        "20 mx2.whitlockleasing.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:_spf.mailhost.example ~all"
+      ]
+    },
+    "whitlockleaslng.co.uk": {
+      "MX": [
+        "10 mail.whitlockleaslng.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.127 -all"
+      ]
+    },
+    "x2025._domainkey.caldervalley-energy.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwuBtkTozxRtNA91wMVvyqMxgAZLqX18wvXaTORDjoLINk/42uzU6ApV/AG5RRwqO9Q47dyfMSkKmdkvOT/j9l7B8QB4oi4959pQyqSqoell9042X4zjkOSpas0HcTMxI/DjoM28BOnePWTjSv2hp3+9H91of7909uD7qlNGNsj2lKJy8wdYRqQqd+PTlahUMG9+TTQD/2t5E9z+KiXG7OUuHp6eG1FCy4tfLWTRY/CJ4qEVwMXbreczPK+K43Fi+TVS4rDXikPNU63XoR/tR9ZbdMslp86J+Jb3Mh2t/WMclA8b0VO84bxkCRmi07qwPpGKVUBXP99VP8JNjx4jxFQIDAQAB"
+      ]
+    },
+    "x2025._domainkey.halebookkeeping.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwU8Sx5/7YAgX4mq4H0l/f2Fm28dRfK6Ah7FszPZ4oVTK3XxVkou+4Wz20ZE6TbubgXQpSoadscFMfvLJzV71LPhcjuAOvh1dfBsN3U8HMbYPmpeho8gCJaIQaWzZeQbwdiHWMCTBiLAw3RFPfMnbOT9okjLEvNyp1sLBCbMnU+luZcYcFxtJiRR6F6Ujp2t8j7bMshBaFUjV53Jk9K72iAp+KwXlzH8iN/+bcI92LeHh1WXq+AdhkStnmg6Px8VTULcrnWf/8tEwBekTRm5GGEdWqkpeSvZ7TM1Zn1eEtJqPzFIRnSH/nLbCImpcccvRZUBXAlnZcezp2iMwTymutQIDAQAB"
+      ]
+    },
+    "x2025._domainkey.kingsmere-software.com": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsXG3BIlq5Nd6ZflqyntGuV4eNPaOAaRvcHyuah1k6jACPCzJ0ia6+6gl2exkt6JnOPKXOpYZ9RrcO1/Jy4/1+E/uOp6bnv9OfHj/26FZ9uVEltjwzYXhilyGgf7J+wGijfLtodYMx9UEHLhTdWJjriW6i6sEQTv0WYHnZnLqa4bZc+g/nWxrYJ9505ZuzJpYlNOWq0I5q840ZnZPVZuNNofM8+Vz/ZdFPnO3JH+2TPRIKA3aUDLlT2vvx4C+8fg8nOZYsSLs/zN9NTVJhkJMrFk1KxQ2FhB2lMdirCd1wifeFTShkwkQw/Ajwces1jWO55YUBK8EZdXg3ncMjnJjcQIDAQAB"
+      ]
+    },
+    "x2025._domainkey.northwind-recruitment.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmkeE1kF3VTpgrK6ebESGM29/gZA/tuQujq+vSvj9n88oXgxdV33X/JK2483QAVjV4kx4AUdJ18whaUB3jr0MvbzbSgmB9Iis8r+rE7pBajUHsnJLWp8IXXuLrGI6GKgIkS+u4gJDK6ZEPSEI6LAnmzqYxSBTi3KLZtTVP1IeVCQZK0aOPc9Rygc0Qo1ytShzG0zEGAsUthD+3a2RO/dDN7R0NPPTR19gafHa6gpc2inZh78hI0VCWVwIZONgcMLpzK7snssCkm1u9ndAPtezrn8WCc816KkI1niZ0JoQ4wbEGFr9GvbVfyBH25nx59pjiKeHrkmYEfc4D0/oY0OMAwIDAQAB"
+      ]
+    },
+    "x2025._domainkey.silverbirch-software.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAk9DLUMbRWbCqqBmGvWUW+VkojtKD5p3YJK0v14Bw8nfqqyOOSEU2rto5cXWexZYQ3/Rvs+DiSap4TjxLF79+21DpzXWXNnGtxIKTLm0zvqicvy90dv0rPj2J4/9wyecU6W4zfq3+emmXken6TF/EH/pqYne3VYwskO+83ctnbPBmy0xnpIUK5fbxhcekgjR9dOtEG9BGdo5kqVePyZTKdtWMhMlLFGPjWZKiLwZR1T4u6kVl9oushTa/bA5Weza0j2gbPo72hQI2XwLgjmxtib1O8GeYL9B4LoTzIm0Bd9e1CWmerSO23jiHWzNZSCaS02f9v5AMVq9uBtcFpaDB9QIDAQAB"
+      ]
+    },
+    "x2025._domainkey.wexcombetraining.co.uk": {
+      "TXT": [
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtbzgP9glEs/Pnz6HtHIJXXHQn6rfs/pIX6csD0r8fKh4qfF78I1vBOcURCqEtF9nEAmoj1L8H46m377sNiXcMotRK3aGaD9T2EYgoJSjbXLi0oorcdyo/MKBe7pDTm02R++HVCbTKsSIeiDaytbf3Q84EiaC7tWk/HSRIcxueB1NF8Ya7IZ1tKGDZgU1uTFllWmiwgFGW4DcuQVQV1sj4fJ8g9kJNJOCWgT7ThOdUhzMZ5t4VmUp5bG7O7Wk9o2+6/EXL4FEfEdE6xTSOnUU3xoUJVdChY1f9g+78cuLjwFQzeBKGDAnB1aRLU7Xaf9b3W5Mb/nkJjq8JOSOlExV+wIDAQAB"
+      ]
+    },
+    "xn--fenwck-fm-y9h.co.uk": {
+      "MX": [
+        "10 mail.xn--fenwck-fm-y9h.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip6:2001:db8:7a3:5f0::451 -all"
+      ]
+    },
+    "xn--harlwvenn-32h.co.uk": {
+      "MX": [
+        "10 mail.xn--harlwvenn-32h.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    },
+    "xn--kngsmere-software-cpo.com": {
+      "MX": [
+        "10 mail.xn--kngsmere-software-cpo.com"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.175 -all"
+      ]
+    },
+    "xn--sandpper-translation-m3q.co.uk": {
+      "MX": [
+        "10 mail.xn--sandpper-translation-m3q.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 ip4:203.0.113.227 -all"
+      ]
+    },
+    "xn--wecombetraining-hvm.co.uk": {
+      "MX": [
+        "10 mail.xn--wecombetraining-hvm.co.uk"
+      ],
+      "TXT": [
+        "v=spf1 include:spf.protection.officesuite.example -all"
+      ]
+    }
+  },
+  "servfail": [
+    "flaky-dns.example"
+  ]
+}

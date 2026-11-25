@@ -1,0 +1,335 @@
+# PayCheck project Semgrep rules (threat-model controls C26, C34, C36, C45 and the secure-coding standard).
+#
+#   semgrep --test --config .semgrep/paycheck.yml .semgrep/tests/            # rule self-test (CI: lint job)
+#   semgrep scan --metrics=off --error --severity ERROR --config .semgrep/ paycheck tools scripts frontend/src
+#
+# ERROR rules block CI; WARNING rules are reported in the SARIF artefact only. Suppress a finding only with a
+# justification on the same line, reviewed like any other security decision:
+#   # nosemgrep: <rule-id> -- <why this specific use is safe>
+# The rules err towards over-reporting: a false positive costs one reviewed annotation, a false negative can cost
+# a payment. Test cases for every rule: .semgrep/tests/ (`# ruleid:` must match, `# ok:` must not).
+
+rules:
+  # ==================================================================================================================
+  # Python
+  # ==================================================================================================================
+  - id: paycheck.python.insecure-deserialization
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Python object deserialisation (pickle, joblib, marshal, dill, shelve) executes code embedded in the data
+      (CWE-502). PayCheck never deserialises objects: models load only from the signed PCTREE/1 text format
+      (docs/specs/MODEL_FORMAT.md), everything else is JSON.
+    metadata:
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      owasp: "A08:2021 Software and Data Integrity Failures"
+      threat-model: "T13 / C26"
+    paths:
+      include: ["paycheck/"]
+    pattern-either:
+      - pattern: import pickle
+      - pattern: import cPickle
+      - pattern: import _pickle
+      - pattern: import marshal
+      - pattern: import dill
+      - pattern: import shelve
+      - pattern: from pickle import $X
+      - pattern: from marshal import $X
+      - pattern: from dill import $X
+      - pattern: from shelve import $X
+      - pattern: joblib.load(...)
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.Unpickler(...)
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+      - pattern: shelve.open(...)
+      - pattern: pandas.read_pickle(...)
+      - pattern: numpy.load(..., allow_pickle=True, ...)
+      - pattern: torch.load(...)
+
+  - id: paycheck.python.yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      yaml.load/full_load/unsafe_load without SafeLoader can construct arbitrary Python objects (CWE-502).
+      Use yaml.safe_load(...) or yaml.load(..., Loader=yaml.SafeLoader).
+    metadata:
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load(...)
+              - pattern: yaml.load_all(...)
+          - pattern-not: yaml.$F(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.$F(..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.$F(..., Loader=SafeLoader, ...)
+          - pattern-not: yaml.$F(..., Loader=CSafeLoader, ...)
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - pattern: yaml.full_load(...)
+      - pattern: yaml.full_load_all(...)
+
+  - id: paycheck.python.subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Running a command through a shell turns any interpolated value into shell syntax (CWE-78). Pass an argument
+      list to subprocess.run([...]) with shell=False (the default), as the document sandbox does.
+    metadata:
+      cwe: "CWE-78: OS Command Injection"
+    pattern-either:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+
+  - id: paycheck.python.sql-string-building
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL built with an f-string, %-formatting, str.format() or concatenation is an injection risk (CWE-89).
+      Pass values as parameters (execute("... WHERE id = %s", (value,))) and compose identifiers with
+      psycopg.sql (sql.SQL("... {}").format(sql.Identifier(name))).
+    metadata:
+      cwe: "CWE-89: SQL Injection"
+      threat-model: "T34 / C45"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.$EXEC($QUERY, ...)
+              # the string is built first and executed later: report the execute call
+              - patterns:
+                  - pattern-inside: |
+                      $QUERY_VAR = $QUERY
+                      ...
+                  - pattern: $DB.$EXEC($QUERY_VAR, ...)
+          - metavariable-regex:
+              metavariable: $EXEC
+              regex: ^(execute|executemany|executescript|mogrify|copy)$
+          - metavariable-pattern:
+              metavariable: $QUERY
+              pattern-either:
+                - pattern: f"..."
+                - pattern: '"..." % $ARGS'
+                - pattern: '"...".format(...)'
+                - pattern: '"..." + $X'
+                - pattern: '$X + "..."'
+      # psycopg's composition is only safe if the template itself is a constant.
+      - patterns:
+          - pattern-either:
+              - pattern: sql.SQL($TEMPLATE)
+              - pattern: psycopg.sql.SQL($TEMPLATE)
+          - metavariable-pattern:
+              metavariable: $TEMPLATE
+              pattern-either:
+                - pattern: f"..."
+                - pattern: '"..." % $ARGS'
+                - pattern: '"...".format(...)'
+                - pattern: '"..." + $X'
+
+  - id: paycheck.python.insecure-random
+    languages: [python]
+    severity: ERROR
+    message: >-
+      The random module is a predictable Mersenne Twister (CWE-338). Application code uses secrets
+      (token_bytes, token_hex, randbelow) or os.urandom. Seeded, non-security randomness belongs in tools/ or
+      numpy.random.Generator(seed) in training code.
+    metadata:
+      cwe: "CWE-338: Use of Cryptographically Weak PRNG"
+    paths:
+      include: ["paycheck/"]
+    pattern-either:
+      - pattern: import random
+      - pattern: import random as $ALIAS
+      - pattern: from random import $X
+
+  - id: paycheck.python.weak-hash
+    languages: [python]
+    severity: ERROR
+    message: >-
+      MD5 and SHA-1 are broken for collision resistance (CWE-328). Use SHA-256 (hashlib.sha256) or HMAC-SHA-256 /
+      BLAKE2. For a non-security checksum, pass usedforsecurity=False so the intent is explicit.
+    metadata:
+      cwe: "CWE-328: Use of Weak Hash"
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+          - pattern: hashlib.md5
+          - pattern: hashlib.sha1
+          - pattern: cryptography.hazmat.primitives.hashes.MD5(...)
+          - pattern: cryptography.hazmat.primitives.hashes.SHA1(...)
+          - patterns:
+              - pattern: hashlib.new($NAME, ...)
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i)^["'](md5|sha1|sha-1)["']$
+      - pattern-not-inside: hashlib.$F(..., usedforsecurity=False, ...)
+      # RFC 6238 TOTP is defined over HMAC-SHA-1 and authenticator apps expect it; HMAC does not rely on collision
+      # resistance, so this use is sound (paycheck/auth/totp.py).
+      - pattern-not-inside: pyotp.TOTP(...)
+      - pattern-not-inside: pyotp.HOTP(...)
+
+  - id: paycheck.python.tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate or host-name verification is disabled, or libpq may fall back to plaintext (CWE-295).
+      Keep verification on; for PostgreSQL use sslmode=verify-full with a pinned sslrootcert.
+    metadata:
+      cwe: "CWE-295: Improper Certificate Validation"
+    pattern-either:
+      - pattern: $F(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.check_hostname = False
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+      - pattern: urllib3.disable_warnings(...)
+      - pattern: '"=~/sslmode=(disable|allow|prefer)/"'
+
+  - id: paycheck.python.sensitive-value-logged
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A value named like a credential or bank detail is passed to a log or print call (CWE-532). Logs leave the
+      trust boundary (SIEM, support tickets); log identifiers, counts and reason codes instead, never the value.
+    metadata:
+      cwe: "CWE-532: Insertion of Sensitive Information into Log File"
+      threat-model: "T24 / C35"
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: logging.$LEVEL(..., $ARG, ...)
+                  - pattern: logging.$LEVEL(..., $KW=$ARG, ...)
+                  - pattern: $LOGGER.$LEVEL(..., $ARG, ...)
+                  - pattern: $LOGGER.$LEVEL(..., $KW=$ARG, ...)
+              - metavariable-regex:
+                  metavariable: $LEVEL
+                  regex: ^(debug|info|warning|warn|error|exception|critical|fatal|log)$
+          - pattern: print(..., $ARG, ...)
+      - metavariable-pattern:
+          metavariable: $ARG
+          patterns:
+            - pattern-either:
+                - pattern: $NAME
+                - pattern: $OBJ.$NAME
+                - pattern: '{..., "$NAME": $V, ...}'
+            # Credential- or bank-detail-like names, except derived non-secret values (hashes, lengths, ids, ...).
+            - metavariable-regex:
+                metavariable: $NAME
+                regex: (?i)^(?!.*(_hash|_hashes|_digest|_len|_length|_min|_max|_count|_ct|_bidx|_id|_ids|_policy|_changed_at|_expires_at|_ttl|_file|_path|_name|_header|_cookie_name|_kdf|_params)$)\w*(password|passwd|passphrase|token|secret|iban|account_number|sort_code|totp)\w*$
+
+  - id: paycheck.python.tempfile-mktemp
+    languages: [python]
+    severity: ERROR
+    message: tempfile.mktemp() returns a name another process can claim first (CWE-377); use mkstemp or TemporaryDirectory.
+    metadata:
+      cwe: "CWE-377: Insecure Temporary File"
+    pattern: tempfile.mktemp(...)
+
+  - id: paycheck.python.assert-in-production
+    languages: [python]
+    severity: WARNING
+    message: >-
+      assert is removed under python -O, so it must not enforce anything (CWE-617). pyproject's ruff config allows
+      S101 globally "because production code uses explicit checks"; this rule keeps that promise visible.
+    metadata:
+      cwe: "CWE-617: Reachable Assertion"
+    paths:
+      include: ["paycheck/"]
+    pattern: assert $COND, ...
+
+  # ==================================================================================================================
+  # Web console (TypeScript / React)
+  # ==================================================================================================================
+  - id: paycheck.web.dangerously-set-inner-html
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      dangerouslySetInnerHTML bypasses React's escaping (CWE-79). Render text as children; supplier names, invoice
+      fields and email headers are attacker-controlled.
+    metadata:
+      cwe: "CWE-79: Cross-site Scripting"
+      threat-model: "T25 / C36"
+    paths:
+      include: ["frontend/src/"]
+      exclude: ["*.test.ts", "*.test.tsx"]   # test code is not shipped; the built bundle is checked by `npm run test:dist`
+    pattern-either:
+      - pattern: <$EL dangerouslySetInnerHTML={$V} />
+      - pattern: <$EL dangerouslySetInnerHTML={$V}>$...CHILDREN</$EL>
+      - pattern: '{..., dangerouslySetInnerHTML: $V, ...}'
+
+  - id: paycheck.web.dynamic-code-execution
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      eval, new Function and string-argument timers compile strings into code (CWE-95); the production CSP
+      (script-src 'self', no 'unsafe-eval') would also block them at run time.
+    metadata:
+      cwe: "CWE-95: Eval Injection"
+      threat-model: "T25 / C36"
+    paths:
+      include: ["frontend/src/"]
+      exclude: ["*.test.ts", "*.test.tsx"]   # test code is not shipped; the built bundle is checked by `npm run test:dist`
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: window.eval(...)
+      - pattern: globalThis.eval(...)
+      - pattern: new Function(...)
+      - pattern: Function(...)
+      - pattern: setTimeout("...", ...)
+      - pattern: setInterval("...", ...)
+
+  - id: paycheck.web.no-local-storage
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      localStorage is readable by any script that runs in the origin, so one XSS bug would leak everything stored
+      there (threat model T25: no tokens or data in JS-readable storage). Session state lives in the HttpOnly
+      __Host- cookie; keep other state in memory.
+    metadata:
+      cwe: "CWE-922: Insecure Storage of Sensitive Information"
+      threat-model: "T25 / C36"
+    paths:
+      include: ["frontend/src/"]
+      # The single reviewed exception, mirroring the project's ESLint restriction: two enumerated accessibility
+      # preferences (theme, shortcuts), rebuilt from an allow-list on every read and write - never a token or
+      # personal data. Changes to that file need security review (.github/CODEOWNERS).
+      # Test files are excluded as in the other web rules (auth.test.tsx asserts that storage holds nothing else).
+      exclude: ["frontend/src/lib/preferences.ts", "*.test.ts", "*.test.tsx"]
+    pattern-either:
+      - pattern: localStorage
+      - pattern: window.localStorage
+      - pattern: globalThis.localStorage
+
+  - id: paycheck.web.session-storage
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: sessionStorage is as script-readable as localStorage (only shorter-lived); keep sensitive state in memory.
+    metadata:
+      cwe: "CWE-922: Insecure Storage of Sensitive Information"
+    paths:
+      include: ["frontend/src/"]
+      exclude: ["*.test.ts", "*.test.tsx"]   # test code is not shipped; the built bundle is checked by `npm run test:dist`
+    pattern-either:
+      - pattern: sessionStorage
+      - pattern: window.sessionStorage
+
+  - id: paycheck.web.dom-xss-sink
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Writing HTML strings into the DOM bypasses React's escaping (CWE-79); render elements or text instead.
+    metadata:
+      cwe: "CWE-79: Cross-site Scripting"
+      threat-model: "T25 / C36"
+    paths:
+      include: ["frontend/src/"]
+      exclude: ["*.test.ts", "*.test.tsx"]   # test code is not shipped; the built bundle is checked by `npm run test:dist`
+    pattern-either:
+      - pattern: $EL.innerHTML = $V
+      - pattern: $EL.outerHTML = $V
+      - pattern: $EL.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+      - pattern: $RANGE.createContextualFragment(...)

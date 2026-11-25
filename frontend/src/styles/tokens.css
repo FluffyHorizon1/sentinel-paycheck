@@ -1,0 +1,197 @@
+/*
+ * Design tokens. Every colour is a 6-digit hex so that src/styles/contrast.test.ts can parse this file
+ * and prove the WCAG 2.2 contrast of each text pair (>= 4.5:1) and UI/graphics pair (>= 3:1) in both
+ * themes. Chart colours come from the data-viz reference palette and were validated for colour-vision
+ * deficiency separation (see ACCESSIBILITY.md). Change a value here and the test re-checks it.
+ */
+
+:root,
+[data-theme='standard'] {
+  color-scheme: light;
+
+  /* Surfaces and text */
+  --color-bg: #f3f5f8;
+  --color-surface: #ffffff;
+  --color-surface-sunken: #eef1f5;
+  --color-text: #17212b;
+  --color-text-muted: #4b5867;
+  --color-border: #6b7889;
+  --color-border-subtle: #d6dce4;
+  --color-link: #0b5394;
+  --color-link-visited: #5b2d90;
+
+  /* Actions and focus */
+  --color-primary: #0b4f8a;
+  --color-primary-hover: #083b68;
+  --color-on-primary: #ffffff;
+  --color-focus: #1a56db;
+  --color-focus-halo: #ffffff;
+  --color-focus-on-dark: #ffd84d;
+
+  /* Masthead */
+  --color-masthead: #0f2f57;
+  --color-on-masthead: #ffffff;
+  --color-on-masthead-muted: #cfe0f5;
+
+  /* Feedback tones */
+  --color-danger: #a51d2d;
+  --color-danger-bg: #fdecee;
+  --color-danger-border: #d64552;
+  --color-warning: #7a4a00;
+  --color-warning-bg: #fff4d6;
+  --color-warning-border: #c98a00;
+  --color-success: #0f6331;
+  --color-success-bg: #e6f5ec;
+  --color-success-border: #2e9a55;
+  --color-info: #0b4f8a;
+  --color-info-bg: #e8f1fb;
+  --color-info-border: #4d8fd1;
+  --color-neutral: #3d4855;
+  --color-neutral-bg: #eef1f5;
+  --color-neutral-border: #8a96a6;
+
+  /* Risk bands (badge text on badge background) */
+  --band-low-text: #0f5a2c;
+  --band-low-bg: #e3f4e8;
+  --band-low-border: #2f9454;
+  --band-medium-text: #6a4300;
+  --band-medium-bg: #fff1cc;
+  --band-medium-border: #c78b00;
+  --band-high-text: #8a2f00;
+  --band-high-bg: #ffe6d6;
+  --band-high-border: #d9672b;
+  --band-critical-text: #ffffff;
+  --band-critical-bg: #9f1622;
+  --band-critical-border: #6e0d16;
+
+  /* Character-level diff and highlights */
+  --diff-del-text: #8c1820;
+  --diff-del-bg: #fde3e4;
+  --diff-ins-text: #0b5a2a;
+  --diff-ins-bg: #daf3e3;
+  --mark-text: #3d2c00;
+  --mark-bg: #fff0a8;
+
+  /* Charts (data-viz reference palette; marks >= 3:1 on the chart surface) */
+  --chart-surface: #ffffff;
+  --chart-grid: #e7e7e7;
+  --chart-axis: #c2c2c2;
+  --chart-text: #4b5867;
+  --chart-series: #257de0;
+  --chart-anomaly: #dc3c3d;
+  --chart-up: #dc3c3d;
+  --chart-down: #257de0;
+  --chart-track: #e8eef6;
+  --mark-good: #138a36;
+  --mark-warning: #a86f00;
+  --mark-serious: #c4501a;
+  --mark-critical: #c42f30;
+  --gauge-track-low: #cdebd3;
+  --gauge-track-medium: #fde9b3;
+  --gauge-track-high: #fbd5c3;
+  --gauge-track-critical: #f5c4c4;
+  --redaction: #17212b;
+  --bbox: #1a56db;
+  --bbox-low: #a86f00;
+
+  /* Shape and rhythm */
+  --border-width: 1px;
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  --shadow-raised: 0 1px 2px rgb(15 23 42 / 8%), 0 4px 12px rgb(15 23 42 / 6%);
+  --focus-width: 3px;
+  --target-min: 2.75rem;
+}
+
+[data-theme='high-contrast'] {
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-sunken: #ffffff;
+  --color-text: #000000;
+  --color-text-muted: #1f1f1f;
+  --color-border: #000000;
+  --color-border-subtle: #000000;
+  --color-link: #00306e;
+  --color-link-visited: #3d0a6e;
+
+  --color-primary: #002b55;
+  --color-primary-hover: #000000;
+  --color-on-primary: #ffffff;
+  --color-focus: #000000;
+  --color-focus-halo: #ffdd00;
+  --color-focus-on-dark: #ffdd00;
+
+  --color-masthead: #000000;
+  --color-on-masthead: #ffffff;
+  --color-on-masthead-muted: #ffffff;
+
+  --color-danger: #7a0010;
+  --color-danger-bg: #ffffff;
+  --color-danger-border: #7a0010;
+  --color-warning: #4d3000;
+  --color-warning-bg: #ffffff;
+  --color-warning-border: #4d3000;
+  --color-success: #00461f;
+  --color-success-bg: #ffffff;
+  --color-success-border: #00461f;
+  --color-info: #002b55;
+  --color-info-bg: #ffffff;
+  --color-info-border: #002b55;
+  --color-neutral: #1f1f1f;
+  --color-neutral-bg: #ffffff;
+  --color-neutral-border: #1f1f1f;
+
+  --band-low-text: #00461f;
+  --band-low-bg: #ffffff;
+  --band-low-border: #00461f;
+  --band-medium-text: #4d3000;
+  --band-medium-bg: #ffffff;
+  --band-medium-border: #4d3000;
+  --band-high-text: #6b2000;
+  --band-high-bg: #ffffff;
+  --band-high-border: #6b2000;
+  --band-critical-text: #ffffff;
+  --band-critical-bg: #7a0010;
+  --band-critical-border: #000000;
+
+  --diff-del-text: #7a0010;
+  --diff-del-bg: #ffffff;
+  --diff-ins-text: #00461f;
+  --diff-ins-bg: #ffffff;
+  --mark-text: #000000;
+  --mark-bg: #ffe14d;
+
+  --chart-surface: #ffffff;
+  --chart-grid: #767676;
+  --chart-axis: #000000;
+  --chart-text: #000000;
+  --chart-series: #1b64be;
+  --chart-anomaly: #c42f30;
+  --chart-up: #c42f30;
+  --chart-down: #1b64be;
+  --chart-track: #d9d9d9;
+  --mark-good: #00461f;
+  --mark-warning: #6b4400;
+  --mark-serious: #8a2f00;
+  --mark-critical: #7a0010;
+  --gauge-track-low: #b8dcc0;
+  --gauge-track-medium: #f0d48a;
+  --gauge-track-high: #f0b49a;
+  --gauge-track-critical: #eba0a0;
+  --redaction: #000000;
+  --bbox: #000000;
+  --bbox-low: #6b4400;
+
+  --border-width: 2px;
+  --shadow-raised: none;
+  --focus-width: 4px;
+}

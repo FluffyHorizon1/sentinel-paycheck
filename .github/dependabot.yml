@@ -1,0 +1,76 @@
+# Dependabot version updates (threat model T37 / C50). Security updates are additionally raised as soon as an
+# advisory is published, independent of this schedule (enable "Dependabot security updates" in repository settings).
+# Every update PR runs the full CI pipeline, including pip-audit, npm audit, Trivy and the lock consistency check;
+# lock files are regenerated with hashes because Dependabot honours the pip-compile header in requirements/*.txt.
+version: 2
+updates:
+  # Python: pyproject.toml and the hash-pinned pip-compile locks (requirements/*.in -> *.txt).
+  - package-ecosystem: pip
+    directories: ["/", "/requirements"]
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    open-pull-requests-limit: 10
+    labels: [dependencies, python]
+    commit-message:
+      prefix: "deps(python)"
+    groups:
+      python-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Web console (React/Vite). save-exact pins in frontend/.npmrc are kept.
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    open-pull-requests-limit: 10
+    labels: [dependencies, javascript]
+    commit-message:
+      prefix: "deps(npm)"
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  # CI actions (tag pins today; Dependabot also maintains SHA pins once adopted - see the ci.yml header).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    labels: [dependencies, ci]
+    commit-message:
+      prefix: "deps(actions)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Base images in deploy/Dockerfile.* (tags today; tag@digest pairs are updated too once digests are pinned).
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: "deps(docker)"
+
+  # Service images in deploy/docker-compose.yml (postgres, nginx).
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    labels: [dependencies, docker]
+    commit-message:
+      prefix: "deps(compose)"

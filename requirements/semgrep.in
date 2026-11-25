@@ -1,0 +1,3 @@
+# Semgrep runs from its own lock: it pins many transitive dependencies tightly and must not constrain the
+# application's versions (or be constrained by them).
+semgrep>=1.100

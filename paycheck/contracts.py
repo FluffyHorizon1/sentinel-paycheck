@@ -498,7 +498,8 @@ class ExtractionResult(Contract):
 
     def amount_pence(self) -> int | None:
         f = self.fields.get(FieldName.TOTAL_AMOUNT)
-        if f is None or not f.value.isdigit():
+        # ASCII digits only: str.isdigit() accepts characters such as "²" that int() rejects.
+        if f is None or not (f.value.isascii() and f.value.isdigit()) or len(f.value) > 15:
             return None
         return int(f.value)
 
@@ -537,9 +538,16 @@ class SupplierHistory(Contract):
 
 
 class InvoiceContext(Contract):
-    submitted_at: datetime  # timezone-aware
+    submitted_at: datetime  # timezone-aware (naive datetimes are rejected: ambiguous across DST)
     local_timezone: str = "Europe/London"
-    high_value_threshold_pence: int = 1_000_000  # GBP 10,000
+    high_value_threshold_pence: int = Field(default=1_000_000, ge=0)  # GBP 10,000; 0 disables the threshold feature
+
+    @field_validator("submitted_at")
+    @classmethod
+    def _require_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("submitted_at must be timezone-aware")
+        return value
 
 
 # ---------------------------------------------------------------------------------------------------

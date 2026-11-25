@@ -1,0 +1,24 @@
+# Staging-host override: PayCheck's evidence volumes on a dedicated filesystem mounted noexec,nosuid,nodev
+# (threat model D2: hostile uploads must never be executable).
+#
+#   sudo scripts/provision-staging-storage.sh          # once per host; creates and mounts $PAYCHECK_STAGING_STORE
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.staging.yml up -d --build --wait
+#   PAYCHECK_REQUIRE_NOEXEC=1 PAYCHECK_COMPOSE_FILES=deploy/docker-compose.staging.yml scripts/compose-smoke.sh
+#
+# Why this works when a plain named volume cannot: the kernel copies a mount's per-mount flags to every bind mount
+# made from it, so binding a directory that lives on a noexec,nosuid,nodev filesystem yields a noexec,nosuid,nodev
+# mount inside the container. If these volumes were already created by the base file, remove them first
+# (`docker volume rm paycheck_quarantine paycheck_appdata` - this deletes their contents).
+volumes:
+  quarantine:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PAYCHECK_STAGING_STORE:-/srv/paycheck-staging}/quarantine
+  appdata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PAYCHECK_STAGING_STORE:-/srv/paycheck-staging}/appdata

@@ -1,0 +1,39 @@
+# gitleaks configuration: CI `supply-chain` job (full history) and the pre-commit hook (staged changes).
+# Extends the upstream default rule set with PayCheck-specific secret formats and a narrow allow-list.
+# Regexes are Go RE2 (no look-around). Keep the allow-list minimal: every entry is a place a real secret would
+# go unnoticed, so each one states why the material there is not secret.
+
+title = "PayCheck secret scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "paycheck-root-key"
+description = "PayCheck root key ring entry (PAYCHECK_ROOT_KEYS format <key_id>:<base64 of 32 bytes>)"
+regex = '''\b(k[0-9A-Za-z]{0,15}):([A-Za-z0-9+/]{43}=)'''
+secretGroup = 2
+entropy = 3.5
+
+[[rules]]
+id = "postgres-uri-password"
+description = "PostgreSQL connection URI with an embedded password"
+regex = '''postgres(?:ql)?://[^:/\s"'@]+:([^@\s"'/]{8,})@'''
+secretGroup = 1
+keywords = ["postgres"]
+
+[allowlist]
+description = "Deliberately public test material"
+paths = [
+  # Fictional DKIM signing keys for the synthetic corpus (docs/specs/FIXTURES.md). They sign test emails for
+  # fictional .example / invented supplier domains so SPF/DKIM/DMARC analysis can be exercised offline; no real
+  # domain publishes the matching public keys, so they authenticate nothing outside the test corpus.
+  '''^data/fixtures/keys/''',
+  # Semgrep rule self-test fixtures: intentionally vulnerable code, never imported.
+  '''^\.semgrep/tests/''',
+]
+regexes = [
+  # Throwaway credentials of disposable test databases (tests/conftest.py, CI service containers), named by
+  # convention so that a real secret can never match.
+  '''^paycheck_(?:[a-z]+_)?(?:dev|test)_only$''',
+]

@@ -1,0 +1,22 @@
+PCTREE 1
+kind gb
+n_features 3
+feature 0 f0
+feature 1 f1
+feature 2 f2
+aggregation sum_logit
+base_score 1_0
+max_samples 0
+calibration none 0
+n_trees 2
+tree 0 3
+node 0 1 2.5 1 2 0.01
+node 1 -1 0.0 -1 -1 -0.2
+node 2 -1 0.0 -1 -1 0.3
+tree 1 5
+node 0 0 0.1 1 2 0.0
+node 1 2 -3.0 3 4 -0.05
+node 2 -1 0.0 -1 -1 0.25
+node 3 -1 0.0 -1 -1 -0.1
+node 4 -1 0.0 -1 -1 0.0
+end
