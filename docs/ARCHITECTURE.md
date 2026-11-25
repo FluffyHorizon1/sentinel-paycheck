@@ -194,7 +194,7 @@ Since round 2 every call-back outcome is its performer's signed attestation, mad
 authentic call-backs count; the sign-offs commit to the call-backs they relied on (approval statement v2, C70). The
 number dialled is one that a FINANCE_APPROVER other than its proposer verified from an independent source and signed
 for (N3, C80), re-verified before each call-back; the supplier's creator, the number's proposer and verifier and the
-payee mandate's proposer never confirm (C81). Until an invoice is paid, a sign-off by a key revoked since does not
+payee mandate's proposer never confirm (C81). **Round-3 review: in progress (R3-1).** Two verifying approvers per number since migration 0016. Until an invoice is paid, a sign-off by a key revoked since does not
 count, and the revocation itself restates the invoice (round 2, C; C83).
 
 ```mermaid
@@ -238,8 +238,8 @@ Code: `paycheck/policy/reveal.py:reveal`, `paycheck/policy/contact_statement.py:
 `paycheck/policy/callbacks.py:record_callback`,
 `paycheck/policy/approvals.py:approve` → `_sign_and_apply` → `_activate_payee_mandate` →
 `paycheck/policy/activation.py:sign_user_activation`. The stage-1 approver may be the uploader or one of the callers;
-the checker may be none of them, so a payee change involves at least four distinct people (the minimum is pinned by
-`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_stays_four`). Before any of this the supplier's
+the checker may be none of them, so a payee change involves at least four distinct people — five through a number
+added in the application since round 3 (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`). Before any of this the supplier's
 number was proposed and then verified by an approver other than its proposer (`paycheck/policy/contacts.py:verify_contact`,
 step-up, `PAYCHECK-CONTACT-VERIFICATION-V1`). Stage 1 of a VERIFIED and stage 2 of a STAGE1_APPROVED invoice re-derive
 the evidence the state claims; a forced state is refused and raises a critical `security.signature_invalid` (C84).

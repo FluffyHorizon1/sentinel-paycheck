@@ -87,7 +87,8 @@ verified model:
   signature verifies; at most `PAID_PROOF_CANDIDATES` (100) items are examined, beyond that the mandate is unproven
   (the fail-safe direction: more call-backs, never fewer).
 * **A new reason, `DMARC_TEMPERROR`** (stream B, ADR-010 amendment): a transient `_dmarc` lookup failure is MEDIUM
-  with no hold floor — accepted for availability. The catalogue has 47 codes (`paycheck/contracts.py:REASON_CATALOG`).
+  with no hold floor — accepted for availability. The catalogue has 47 codes after the second review
+  (`paycheck/contracts.py:REASON_CATALOG`); round 3 (in progress) adds `CALLBACK_NUMBER_RECENTLY_CHANGED` (48).
 * **Rules-only only on purpose (B7, C86).** "Without a verified model the engine runs rules-only" now holds only for
   deployments without a rollback allow-list outside production, or under the explicit break-glass setting; a strict
   deployment refuses to start (ADR-007 amendment). The rule floors and holds are unchanged either way (C53).

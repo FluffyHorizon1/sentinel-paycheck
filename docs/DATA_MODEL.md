@@ -13,6 +13,12 @@ independently verified call-back numbers and the rejection of a never-paid manda
 v2, N2). Appendix A is derived from the migration files and lists every column. The security reasoning behind the
 constraints is in [`SECURITY.md`](SECURITY.md) §10; roles and grants are summarised there in §10.1.*
 
+***Round-3 review: in progress (R3-1).** Migration `0016_two_person_callback_numbers.sql` (round 3: a call-back number needs two independent
+verifiers) landed in the working tree after this description and is not described here: it gives `contact_verification`
+a surrogate key (`verification_id`, one record per verifier, at most one import record), adds
+`supplier_contact.verifications_required`, redefines six functions and adds two (`contact_fully_verified`,
+`contact_verified_by_user`) and three indexes — 30 functions and 22 explicit indexes in all.*
+
 ## 1. Scope and conventions
 
 * **One schema**, `paycheck`, in PostgreSQL 16; 42 tables, 3 views, 29 triggers on 28 functions (trigger functions
@@ -360,7 +366,7 @@ both remain small for a single PostgreSQL instance; the audit chain's verificati
 |---|---|---|---|---|
 | Originals and `.eml` files | `<data_dir>/quarantine/` | SHA-256 hex | `stored_file.storage_name` | `invoice_document` 2,190 days `PURGE_FILE`; `email_raw` 90 days `PURGE_FILE` (also nulls sender and subject) |
 | Page previews | `<data_dir>/pages/<sha256>/<n>.png`, `<n>.redacted.png` | document SHA-256, page | `document_analysis.page_count` | with the document |
-| Payment CSVs (AES-256-GCM ciphertext, AAD `payment_batch|file|<batch public_id>`) | `<data_dir>/exports/` | SHA-256 hex of the ciphertext (batches written before encryption: of the plaintext) | `payment_batch.storage_name`; the plaintext's digest in `file_sha256`, bound by the signed manifest | `payment_export` 90 days `PURGE_FILE` → `file_purged_at` (0005) |
+| Payment CSVs (AES-256-GCM ciphertext, AAD `payment_batch\|file\|<batch public_id>`) | `<data_dir>/exports/` | SHA-256 hex of the ciphertext (batches written before encryption: of the plaintext) | `payment_batch.storage_name`; the plaintext's digest in `file_sha256`, bound by the signed manifest | `payment_export` 90 days `PURGE_FILE` → `file_purged_at` (0005) |
 | Checkpoint witness | `<data_dir>/checkpoints/witness.jsonl` | — | duplicates `audit_checkpoint` | kept |
 | — | — | — | `callback_verification.spoke_to_ct`, `notes_ct` | `callback_notes` 2,190 days `NULLIFY_PII` |
 | — | — | — | `user_session` | `session` 30 days `DELETE_ROW` |

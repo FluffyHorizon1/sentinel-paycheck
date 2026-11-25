@@ -27,9 +27,10 @@ PayCheck never sends money itself: the approver uploads the signed CSV to the ba
   distinct people.
 * **A payee change needs two colluding insiders** — or a compromised supplier phone line, or a fully fabricated
   supplier whose "independent" sources the fraudster controls. One dishonest clerk cannot pay a ghost supplier: its
-  call-back number is not dialled until another approver has verified it independently; the remaining paths are
-  collusion, which rotation and sampling must catch, and external compromise, which only Confirmation of Payee and
-  supplier due diligence address ([`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) §6,
+  call-back number is not dialled until another approver has verified it independently. **Round-3 review: in progress (R3-1).** The third
+  review showed that one dishonest *approver* verifying alone was still enough with an outside fraudster; the fix in
+  progress requires two verifying approvers per number. The remaining paths are collusion, which rotation and sampling
+  must catch, and external compromise, which only Confirmation of Payee and supplier due diligence address ([`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) §6,
   [ADR-011](docs/adr/ADR-011-signed-callbacks-and-verified-numbers.md)).
 * **Approvals are signatures, re-verified before money moves.** Per-user Ed25519 keys wrapped by Argon2id of the
   user's own password and certified by the server, so a key planted in the database signs nothing; the export rebuilds

@@ -8,7 +8,8 @@ verification point at [`TRACEABILITY.md`](TRACEABILITY.md). The threats (`T01`�
 database invariants (`DB-1`–`DB-12`) are defined in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 The vulnerability disclosure policy and the Semester 2 Rules of Engagement are in the repository-root
 [`SECURITY.md`](../SECURITY.md); container hardening is justified flag by flag in
-[`deploy/README.md`](../deploy/README.md).*
+[`deploy/README.md`](../deploy/README.md). Round 3 of the review (a re-attack of every fix) is in progress; passages
+that its first fixes already change carry **Round-3 review: in progress (R3-1).***
 
 ## Contents
 
@@ -262,7 +263,7 @@ wrapped with a password someone else knew; the key ring certifies it when it is 
 | Fixation | a login always issues a new session and revokes any session presented with it; every stage change and password change rotates the token in the same row (compare-and-swap) |
 | Revocation | password change revokes all other sessions; role change, deactivation, MFA and password resets and in-session lockouts revoke all; anonymous login failures never revoke sessions (otherwise anyone could log a known user out) |
 | Device cookie (B1) | `__Host-paycheck_device` (`paycheck/auth/devices.py:DeviceTrust`), issued when a session reaches `mfa_verified`: `d1.<128-bit id>.<issued>.<MAC over user public id, id, issued time and password_changed_at>` under the `device-cookie` key; Secure, HttpOnly, SameSite=Strict, Path=/, 90 days. It is **not a credential**: it only selects the login-failure budget (§3.5). A password change or reset voids all of an account's cookies; logout keeps it (`Clear-Site-Data: "cache", "storage"`, the session cookie is expired explicitly) |
-| Client binding | `SHA-256("paycheck-client-v1|" + User-Agent)`; a different User-Agent revokes the session — a weak, spoofable signal; IP binding is deliberately not used |
+| Client binding | `SHA-256("paycheck-client-v1\|" + User-Agent)`; a different User-Agent revokes the session — a weak, spoofable signal; IP binding is deliberately not used |
 
 ### 3.5 Lockout, rate limiting and step-up (C11, C41, C16)
 
@@ -351,10 +352,12 @@ hierarchy, no wildcard):
   so rows written with the application role's credentials never count (N1); the number dialled must have been
   verified by a second person (C80), and the supplier's creator, the proposer and verifier of that number and the
   proposer of the payee mandate never confirm (C81, §5.7) — so paying new bank details takes at least four distinct
-  **people**, not only identities (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_stays_four`).
+  **people**, not only identities — five through a number added in the application since round 3
+  (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`).
 * **Call-back numbers** (N3, C80): proposed by a finance user, verified by a FINANCE_APPROVER who is not the proposer
   (`supplier.contact.verify`; the proposer gets an audited `403` before any step-up), retired by any finance user;
-  `paycheck/policy/contacts.py`, §5.7.
+  `paycheck/policy/contacts.py`, §5.7. **Round-3 review: in progress (R3-1).** Since migration 0016 a number added in the application needs two
+  such approvers.
 * **Mandate dual control** (DB-8): the activator of new bank details differs from the proposer and holds
   FINANCE_APPROVER; details taken from an invoice become ACTIVE only through that invoice's call-back-verified stage-2
   approval (`mandate_guard`). Every activation is also a **signed act** (F1, C58, §5.4): the database accepts the status
@@ -579,7 +582,9 @@ fraudster (the "ghost supplier"). Now (migration 0014, `paycheck/policy/contacts
   and, after step-up, signs the canonical statement (domain `PAYCHECK-CONTACT-VERIFICATION-V1`: supplier, contact,
   phone MAC, label, both sources and note digests, proposer, verifier, times, nonce). Numbers of the owner-run ledger
   import (`HISTORICAL_IMPORT`) are attested with the ring's `ledger-import-signing` key (`import_contact`, owner role
-  only); numbers written before 0014 became pending.
+  only); numbers written before 0014 became pending. **Round-3 review: in progress (R3-1).** Since migration 0016 a number added in the
+  application needs `callback_number_verifiers_required` (default 2; production refuses fewer) distinct verifying
+  approvers, each excluded from confirming through it.
 * **Re-verified wherever it is used.** `contact_problems` checks the record (present, matching `verified_at` and
   `verified_by`), the hash, the statement rebuilt from the current rows (only the nonce from the stored bytes), the
   signature (verifier's certified key valid at `verified_at`, or the import key), the rules (verifier ≠ proposer; the
@@ -603,15 +608,20 @@ fraudster (the "ghost supplier"). Now (migration 0014, `paycheck/policy/contacts
   immutable), `callback_verified_number_guard` (the number dialled was verified, with its record, before the call and
   is not retired). As everywhere, the database cannot verify the Ed25519 signature; Python is authoritative.
 
-**Minimum people.** With every overlap the rules permit, paying a new supplier or new bank details takes four distinct
-people: a maker who creates the supplier, proposes its number and mandate, uploads and gives stage 1; an approver who
-activates the mandate, verifies the number and gives stage 2 (none of which is a confirmation); and two confirmers who
-are neither of them nor each other. The ghost-supplier attack of one clerk with deceived colleagues now fails at the
-first call-back: nobody can dial the clerk's number until another approver has verified it
-(`::test_n3_one_clerk_cannot_pay_a_ghost_supplier_through_deceived_colleagues`). What remains is stated in the threat
-model's §6: two colluding insiders, or an external compromise — a supplier phone line taken over, or a fully fabricated
-supplier whose "independent" sources the fraudster controls — which only Confirmation of Payee and supplier due
-diligence address (§14, R7 and R25).
+**Minimum people.** With every overlap the rules permit and one verifier per number (the round-2 design), paying a new
+supplier or new bank details takes four distinct people: a maker who creates the supplier, proposes its number and
+mandate, uploads and gives stage 1; an approver who activates the mandate, verifies the number and gives stage 2 (none
+of which is a confirmation); and two confirmers who are neither of them nor each other. The ghost-supplier attack of
+one clerk with deceived colleagues fails at the first call-back: nobody can dial the clerk's number until another
+approver has verified it
+(`tests/workflow/test_review_round2_phase2.py::test_n3_one_clerk_cannot_pay_a_ghost_supplier_through_deceived_colleagues`).
+**Round-3 review: in progress (R3-1).** Round 3 showed that a lone verifying approver was still enough with an outside fraudster (a number
+proposed in good faith from a compromised mailbox, verified alone, the genuine number retired); the fix in the working
+tree requires two verifiers per number added in the application, which makes paying through such a number take five
+people (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`). What remains
+then is stated in the threat model's §6: two colluding insiders, or an external compromise — a supplier phone line
+taken over, or a fully fabricated supplier whose "independent" sources the fraudster controls — which only
+Confirmation of Payee and supplier due diligence address (§14, R7 and R25).
 
 ### 5.8 DENIED on a never-paid payee, and the first-payment cooling-off (C82, C85; N5, G)
 
@@ -632,7 +642,7 @@ signed DENIED call-back on the mandate. A paid ACTIVE mandate is never rejected:
 (24; `PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS`) ago — time for the genuine supplier or a colleague to notice a fraudulent
 change before the money moves. A routine payment run skips such invoices (they stay AUTHORISED); selecting one
 explicitly is `409` (`paycheck/export/service.py:_cooling_off`;
-`::test_g_a_new_payee_is_paid_only_after_the_cooling_off`). The test suite and the corpus replay run with 0.
+`tests/workflow/test_review_round2_phase2.py::test_g_a_new_payee_is_paid_only_after_the_cooling_off`). The test suite and the corpus replay run with 0.
 
 ### 5.9 Sign-offs by since-revoked keys, and forced states (C83, C84; round 2, C and E)
 
@@ -645,7 +655,7 @@ envelope fails (reasons in `paycheck/auth/hooks.py:REVOCATION_REASONS`). Two rul
    refuses with `signature_key_revoked` / `callback_key_revoked`; the SQL counts ignore call-backs whose key is revoked.
    Evaluating a sign-off as it was made — the call-backs an approval relied on, a mandate activation's evidence —
    judges keys as of that moment, so an activation that happened stays valid
-   (`::test_c_an_activation_that_happened_is_exempt`).
+   (`tests/workflow/test_review_round2_phase2.py::test_c_an_activation_that_happened_is_exempt`).
 2. **The revocation restates what the key signed for.** `paycheck/policy/revocation.py:on_signing_key_revoked` is
    registered on `paycheck.auth.hooks` when a `WorkflowContext` is built; inside the revoking transaction it
    invalidates every live call-back and approval signed with the revoked key on unpaid invoices, every approval
@@ -653,7 +663,7 @@ envelope fails (reasons in `paycheck/auth/hooks.py:REVOCATION_REASONS`). Two rul
    `approval.invalidated`, `cause: signer_key_revoked`), then restates each invoice by legal transitions only
    (`paycheck/policy/invalidation.py:restate`: AUTHORISED → REJECTED, STAGE1_APPROVED → HELD or VERIFIED or READY,
    VERIFIED → HELD). A listener exception rolls the revocation back — fail closed, the key stays live
-   (`::test_c_revoking_a_key_restates_the_invoices_it_signed_for`, `::test_c_a_failing_listener_aborts_the_revocation`).
+   (`tests/workflow/test_review_round2_phase2.py::test_c_revoking_a_key_restates_the_invoices_it_signed_for`, `tests/workflow/test_review_round2_phase2.py::test_c_a_failing_listener_aborts_the_revocation`).
    A process without a workflow context for the database — the `paycheck user reset-password` CLI — revokes without
    restating: rule 1 still applies, and stage 2 and export refuse those invoices with an alert (§14, R26).
 
@@ -663,7 +673,7 @@ state that evidence does not support — forced with database credentials, or le
 refused (`409 STATE_CONFLICT`) and one critical `security.signature_invalid` (`stage: approval`, `approval_stage`,
 PII-free `problems` such as `callback_missing`, `callback_key_revoked`, `callback_number_invalid`,
 `stage1_signature_invalid`, `stage1_statement_mismatch`, `stage1_key_revoked`) is appended per attempt in its own
-transaction (`::test_e_a_forced_state_is_refused_and_alerted`).
+transaction (`tests/workflow/test_review_round2_phase2.py::test_e_a_forced_state_is_refused_and_alerted`).
 
 ## 6. Tamper-evident audit chain
 
@@ -1193,7 +1203,7 @@ Consolidated from the handoffs and the analysis above; the threat model's own ta
 | R4 | Key ring held by the application; field, blind-index, checkpoint, export, key-certification, import-signing, audit-MAC and session-MAC keys all derive from it | KMS/HSM envelope encryption, separate keys per purpose |
 | R5 | Plaintext bank details at rest in files: quarantined originals and `.eml` files, and the unredacted page previews (payment CSVs are encrypted since the review, C68) | encrypted volumes (LUKS) or per-file AEAD for the quarantine and page stores |
 | R6 | Uploaded e-mail headers forgeable (T43); production runs `uploaded-headers` | deploy ARC sealing and switch to `arc-required`, or ingest from the mailbox |
-| R7 | Two colluding insiders, or an administrator minting two finance identities (T41, T36) — since round 2 the minimum for any internal path to new bank details: the onboarder with an approver who rubber-stamps the verification of the onboarder's number, or two confirmers who both lie ([`THREAT_MODEL.md`](THREAT_MODEL.md) §6) | dual control on privileged grants; HR-driven provisioning; periodic sampling of call-backs and number verifications; review of recurring approver, verifier and confirmer pairs |
+| R7 | Two colluding insiders, or an administrator minting two finance identities (T41, T36) — since round 2 the minimum for any internal path to new bank details: two approvers who both verify a number the fraudster answers (with one verifier per number, a single approver sufficed: round 3, R3-1 **Round-3 review: in progress (R3-1).**), or two confirmers who both lie ([`THREAT_MODEL.md`](THREAT_MODEL.md) §6) | dual control on privileged grants; HR-driven provisioning; periodic sampling of call-backs and number verifications; review of recurring approver, verifier and confirmer pairs |
 | R8 | Trust-on-first-use MFA enrolment: whoever holds a new account's initial password or a recovery code first enrols the authenticator | deliver codes out of band (phone or in person), never by e-mail to the account; they expire after 24 h and are single use (C88); verify enrolment with the user |
 | R9 | *Closed:* every database backstop's refusal branches are now tested directly (`tests/traceability/test_trace_db_backstops.py`); the few branches still untested are listed in [`TRACEABILITY.md`](TRACEABILITY.md) §4 | — |
 | R10 | Redaction does not cover vector-outline text, patterns and Type 3 glyphs, content OCR cannot read or recognise (isoluminant colours, handwriting, QR codes), turned text on fully OCR'd pages, unlabelled account names, unparsed formats (§7); the reveal window is per user, not per session | label the image "redacted where located"; bind the window to the session id |

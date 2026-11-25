@@ -80,7 +80,7 @@ Combining the three is justified because PayCheck's ethical questions are *desig
 
 | Explanation type | In PayCheck |
 |---|---|
-| **Rationale** | 47 PII-free reason codes with plain-English titles and descriptions (`REASON_CATALOG`, `paycheck/contracts.py`). Rule hits shown before model reasons. Saabas feature contributions with a **polarity guard** so that, for example, "DKIM missing" is never shown for signed mail (`paycheck/ml/explain.py`; `tests/ml_serving/test_explain.py::test_polarity_guard_suppresses_contradictory_reasons`) |
+| **Rationale** | 48 PII-free reason codes with plain-English titles and descriptions (`REASON_CATALOG`, `paycheck/contracts.py`). Rule hits shown before model reasons. Saabas feature contributions with a **polarity guard** so that, for example, "DKIM missing" is never shown for signed mail (`paycheck/ml/explain.py`; `tests/ml_serving/test_explain.py::test_polarity_guard_suppresses_contradictory_reasons`) |
 | **Responsibility** | Who signed what: Ed25519 statements and the audit trail |
 | **Data** | 49 documented features (`FEATURE_SPECS`) |
 | **Safety and performance** | Model card (`GET /api/analytics/model`); `reports/EVALUATION.md`, labelled as synthetic |

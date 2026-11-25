@@ -8,7 +8,8 @@ security design in [`SECURITY.md`](SECURITY.md), the schema in [`DATA_MODEL.md`]
 schedule's legal basis in [`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md). Updated for the
 fixes F1–F9 of the first security review (commit `fb6a7a9`) and for round 2 and stream B of the second
 ([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)); §5.1–§5.3, §6.3 and the audit rows of §9 come from the audit-chain
-workstream (N2, N6).*
+workstream (N2, N6). Round 3 of the review is in progress; passages that its first fixes already change carry
+**Round-3 review: in progress (R3-1).***
 
 Contents: [1 Environments and pre-flight](#1-environments-and-pre-flight) ·
 [2 Deployment](#2-deployment) · [3 Keys](#3-keys) · [4 Migrations, seeding and users](#4-migrations-seeding-and-users) ·
@@ -62,6 +63,8 @@ limits, DNS time-out and query budget, the high-value threshold. Changing one is
 | `request_body_timeout_seconds` (`PAYCHECK_REQUEST_BODY_TIMEOUT_SECONDS`) | 120 (tests: 60) | 1–900 | total time for a request body (`408`) (B6) | — |
 | `model_break_glass` (`PAYCHECK_MODEL_BREAK_GLASS`) | false | — | lets a strict deployment run rules-only without its model, loudly (B7, §6.4) | — |
 | `new_payee_cooling_off_hours` (`PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS`) | 24 (tests and replay: 0) | 0–720 | first-payment cooling-off at export; 0 disables (G, §6.1) | — |
+| `callback_number_verifiers_required` (`PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED`) — **Round-3 review: in progress (R3-1).** | 2 | 1–5 | distinct approvers who must verify a call-back number added in the application (round 3) | ≥ 2 |
+| `callback_number_change_window_days` (`PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS`) — **Round-3 review: in progress (R3-1).** | 30 | 0–365 | a payee change within this many days of a call-back-number change carries `CALLBACK_NUMBER_RECENTLY_CHANGED`; 0 disables (round 3) | — |
 
 ### Pre-flight checklist for a production-like deployment
 
@@ -81,7 +84,7 @@ limits, DNS time-out and query budget, the high-value threshold. Changing one is
 | 12 | All three role passwords (`paycheck_app`, `paycheck_auditor`, `paycheck_migrator`) rotated with `paycheck db set-role-password` after the container's first start (§4.1): it sends only a SCRAM-SHA-256 verifier, while the first-start script (`deploy/postgres/initdb/10-paycheck.sh`) sends plaintext `ALTER ROLE … PASSWORD` with statement logging switched off for its session (accepted residual) | T48, C67 |
 | 13 | The key ring of this deployment is the one every later restore and verification will use: back it up (escrow) before the first login — key certificates, import activations, audit MACs and encrypted payment files can only be verified or read with the key ids they were made under (§3.3) | C58–C60, C68 |
 | 14 | `PAYCHECK_MODEL_BREAK_GLASS` is **unset** (false); with `PAYCHECK_ENV=prod` the API then refuses to start without its allow-listed, verified model (§3.4, §6.4) | T61, C86 |
-| 15 | Every call-back number on file is VERIFIED by an approver from an independent source before the first payment run — after an upgrade across migration 0014 every existing number is pending and no call-back can be recorded (§2.3 step 5, §4.4) | T58, C80 |
+| 15 | Every call-back number on file is VERIFIED by an approver (two approvers since migration 0016 — **Round-3 review: in progress (R3-1).**) from an independent source before the first payment run — after an upgrade across migration 0014 every existing number is pending and no call-back can be recorded (§2.3 step 5, §4.4) | T58, C80 |
 | 16 | Memory sizing: `mem_limit` of the API ≥ 2 × (Argon2 budget + upload spool) — the shipped 1 GiB holds 256 MiB + 52 MiB — and `MALLOC_ARENA_MAX=2` kept; run **one** API instance, or accept that the anonymous login counters are per instance (§4.3) | T62, T64, C87, C89 |
 | 17 | Decide how recovery codes reach users (phone or in person, never e-mail to the account) and that `SecurityCore.notifier` has no e-mail sender yet: users see reset notices in the console only (§4.3) | T63, C88 |
 
@@ -404,7 +407,10 @@ A call-back is only as independent as the number it dials ([`SECURITY.md`](SECUR
   address, a public directory, earlier verified correspondence), records that source and a note, and signs with
   password and TOTP (`POST /api/suppliers/{id}/contacts/{contact}/verify`). The proposer is refused (`403`, audited
   `supplier.contact.verification_denied`) before any TOTP step is consumed. Whoever verified a number, proposed it,
-  or created the supplier can never confirm a call-back through it, so plan who verifies.
+  or created the supplier can never confirm a call-back through it, so plan who verifies. **Round-3 review: in progress (R3-1).** Migration
+  0016 requires two different approvers per number added in the application (`PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED`)
+  and turns numbers verified by one approver back to pending; retiring a supplier's last verified number raises
+  `security.callback_number_retired` (critical).
 * **Retire** — a changed or doubtful number is retired (`.../retire`, with a reason; final). Confirmations made through
   it earlier stay valid; a number suspected of being fraudulent calls for rejecting the invoices it confirmed.
 * **Monitor** — `security.signature_invalid` with `stage: contact` means a VERIFIED number's attestation does not
