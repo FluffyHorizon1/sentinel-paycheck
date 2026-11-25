@@ -3,7 +3,7 @@
   "summary": {
     "title": "PayCheck - invoice mandate-fraud detection and dual-control payment approval",
     "owner": "Team Sentinel",
-    "description": "Level-1 data-flow diagram of PayCheck with STRIDE-per-element threats T01-T43 and controls C01-C57 from docs/THREAT_MODEL.md, from which this file is generated. Severity follows the inherent risk R = L x I (High >= 15, Low <= 7, otherwise Medium); status is Open where the residual rating is Medium. Controls are traced to code and tests in docs/TRACEABILITY.md.",
+    "description": "Level-1 data-flow diagram of PayCheck with STRIDE-per-element threats T01-T49 and controls C01-C68 from docs/THREAT_MODEL.md, from which this file is generated. Severity follows the inherent risk R = L x I (High >= 15, Low <= 7, otherwise Medium); status is Open where the residual rating is Medium. Controls are traced to code and tests in docs/TRACEABILITY.md. Threats whose design is under the second security-review round carry 'Round-2 review: being revised (N1-N6)' in their mitigation.",
     "id": 0
   },
   "detail": {
@@ -147,7 +147,7 @@
             "data": {
               "type": "tm.Boundary",
               "name": "Data zone - TB4 and TB5",
-              "description": "TB4: API to PostgreSQL as paycheck_app (column grants, triggers DB-1 to DB-10, TLS verify-full, SCRAM). TB5: API to key material (secret files, HKDF purpose separation, no KMS).",
+              "description": "TB4: API to PostgreSQL as paycheck_app (column grants, triggers DB-1 to DB-12, pinned function search_path, TLS verify-full, SCRAM). The database cannot authenticate who wrote a row, so activations, key certificates, audit events and session tokens are signed or MAC'd with the key ring (ADV10). TB5: API to key material (secret files, HKDF purpose separation, no KMS).",
               "isTrustBoundary": true,
               "hasOpenThreats": false
             }
@@ -547,8 +547,8 @@
                   "score": "12",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Session hijack or fixation (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C12 __Host- cookie, Secure/HttpOnly/SameSite=Strict, token rotation on stage change, hashed tokens, idle/absolute expiry. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Session hijack or fixation; or a usable session row minted by a database writer (ADV10) (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C12 __Host- cookie, Secure/HttpOnly/SameSite=Strict, token rotation on stage change, tokens and CSRF tokens stored only as HMAC-SHA-256 under the key ring's session-token-mac key, idle/absolute expiry. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "223bea96-15a0-5d16-b7a8-acefc07452fe",
@@ -590,7 +590,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Unnecessary viewing of bank details (THREAT_MODEL.md element P2; likelihood 4, impact 3, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C32 masked by default, purpose-bound audited reveal, auto re-mask, rate limit; page previews redacted server-side — confidential regions painted black inside the sandbox — and served redacted by default; the unredacted page only within the same user's audited reveal window (bank_details.page_revealed). Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C32 masked by default — the account name too (F8) —, purpose-bound audited reveal, auto re-mask, rate limit; page previews redacted server-side — confidential regions painted black inside the sandbox — and served redacted by default; the unredacted page only within the same user's audited reveal window (bank_details.page_revealed). Residual rating after controls: Low. Round-2 review: being revised (N1-N6) (redaction coverage). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "22c7df57-2e6e-5acf-9923-ccad0da62746",
@@ -796,7 +796,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Genuine supplier mailbox compromised (ADV2) — authentication passes (THREAT_MODEL.md element P3/P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3); C07 behavioural model. Residual rating after controls: Low–Med. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3); C07 behavioural model; C62 the first payment to a never-paid mandate is held too (P-2); C63 a payee change needs two independent call-backs. Residual rating after controls: Low–Med. Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "209b9cfa-b0c6-5da6-9d96-1de3017c8841",
@@ -839,6 +839,20 @@
                   "new": false,
                   "description": "Forged boundary Received/Return-Path in an uploaded .eml (insider, or a clerk tricked into uploading an attacker-supplied .eml) makes SPF — and SPF-aligned DMARC — pass (THREAT_MODEL.md element P3; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
                   "mitigation": "C57 provenance_trust_mode=arc-required (implemented, opt-in; the default is uploaded-headers): boundary headers trusted only under a valid ARC seal (RFC 8617) from a sealer in arc_trusted_sealers, bound to the boundary MTA, otherwise SPF is reported unverifiable and DMARC needs aligned DKIM; boundary_trust shown to the operator; C06 is independent of email authentication. Residual rating after controls: Low (arc-required) / Med (uploaded-headers mode). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "abba3941-f11e-5654-acb7-9ba87c918ac2",
+                  "threatId": "T47",
+                  "number": 47,
+                  "title": "T47 Authenticated e-mail lends its trust to a document it never carried",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "An authenticated e-mail is uploaded with a document it never carried, so a forged invoice inherits the e-mail's SPF/DKIM/DMARC pass and its supplier match (F9) (THREAT_MODEL.md element P3; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C66 the e-mail vouches only for a document among its own MIME attachments; otherwise it is ignored for matching and features and DOCUMENT_NOT_IN_EMAIL is recorded; C06. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -925,7 +939,7 @@
             "data": {
               "type": "tm.Process",
               "name": "P6 Workflow / policy engine",
-              "description": "paycheck/policy: state machine, call-backs, step-up, signed approvals, mandates, corrections.",
+              "description": "paycheck/policy: state machine, call-backs, step-up, signed approvals, signed mandate activations, mandates, corrections.",
               "outOfScope": false,
               "reasonOutOfScope": "",
               "hasOpenThreats": true,
@@ -942,7 +956,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Callback to the fraudster's number printed on the invoice (THREAT_MODEL.md element P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 PHONE_MISMATCH warning. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 PHONE_MISMATCH warning. Residual rating after controls: Low. Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "1b694a49-af4d-5c95-be3e-f44e9b9e033f",
@@ -955,8 +969,8 @@
                   "score": "10",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Approval forged in another approver's name (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper, created only when the user sets their own password and revoked on an administrator reset, MFA reset or deactivation; C16 step-up password + fresh TOTP. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Approval forged in another approver's name — including with a signing key planted for that approver with the application role's credentials (ADV10, F2) (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper, created only when the user sets their own password and revoked on an administrator reset, MFA reset or deactivation; C16 step-up password + fresh TOTP; C59 every public key certified by the key ring; a signature counts only from a certified key of the stated signer, made within the key's validity period. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "e752e685-b55a-5bcb-a1e7-ded604cb427e",
@@ -984,7 +998,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Approver denies approving (THREAT_MODEL.md element P6; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C15, C20, C23 signed statement + audit chain. Residual rating after controls: Low (server-side key use, ADR-005). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C15, C20, C23 signed statement + audit chain; C59 the key is certified for that approver. Residual rating after controls: Low (server-side key use, ADR-005). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "f3610c1b-a520-5eb1-bf4e-b87d845fb9b3",
@@ -998,7 +1012,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Clerk denies a callback or a data reveal (THREAT_MODEL.md element P6; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C30 audit events callback.recorded, bank_details.revealed (with purpose). Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C30 audit events callback.recorded, bank_details.revealed (with purpose). Residual rating after controls: Very Low. Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "29e501a3-0ad9-552b-84f2-84d084086047",
@@ -1012,7 +1026,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Clerk + fraudster collusion (fake CONFIRMED callback) (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C55 callback performer ≠ checker (DB-2); checker sees callback evidence and must acknowledge critical reasons. Residual rating after controls: Med (two colluding insiders defeat any dual control). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C55 callback performer ≠ checker (DB-2); checker sees callback evidence and must acknowledge critical reasons; C63 a payee-changing invoice needs two CONFIRMED call-backs by two different users, neither of them the uploader, and the checker may have confirmed neither — at least four distinct recorded identities (uploader, two confirmers, checker); C64. Residual rating after controls: Med (two colluding insiders defeat any dual control). Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "c4c244db-d27e-5ee5-ae63-cd87b73ea6a1",
@@ -1027,6 +1041,20 @@
                   "new": false,
                   "description": "Rubber-stamp approvals (THREAT_MODEL.md element P6; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
                   "mitigation": "C56 mandatory acknowledgement of critical reasons; step-up friction. Residual rating after controls: Med (human factors). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "4126b185-474f-5ad4-bc70-5185bfc2d1df",
+                  "threatId": "T45",
+                  "number": 45,
+                  "title": "T45 Mandate activated outside an invoice's call-back path paid without a call-back",
+                  "type": "Tampering",
+                  "status": "Open",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "A mandate activated outside an invoice's call-back path — on the supplier page, or for a newly onboarded (\"ghost\") supplier — is paid without any call-back (F3) (THREAT_MODEL.md element P6; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C62 policy P-2: the first payment to a never-paid ACTIVE mandate is held (UNPROVEN_MANDATE, acknowledgement required) for two independent call-backs (C63); C58. Residual rating after controls: not yet rated; Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -1061,7 +1089,7 @@
             "data": {
               "type": "tm.Process",
               "name": "P7 Export signer",
-              "description": "paycheck/export: re-verification of signed approvals, UK bulk CSV with formula neutralisation, Ed25519 manifest.",
+              "description": "paycheck/export: re-verification of signed approvals and payee activations, UK bulk CSV with formula neutralisation, AES-256-GCM encryption at rest, Ed25519 manifest.",
               "outOfScope": false,
               "reasonOutOfScope": "",
               "hasOpenThreats": false,
@@ -1098,7 +1126,7 @@
             "data": {
               "type": "tm.Process",
               "name": "P8 Audit chain",
-              "description": "paycheck/audit: hash-chained append, signed checkpoints, witness, verifier, PII guard.",
+              "description": "paycheck/audit: hash-chained append with a key-ring MAC per event, signed checkpoints, witness, verifier, PII guard.",
               "outOfScope": false,
               "reasonOutOfScope": "",
               "hasOpenThreats": false,
@@ -1114,8 +1142,8 @@
                   "score": "12",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Audit history altered or deleted (ADV5) (THREAT_MODEL.md element D1/P8; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C22 append-only triggers + privileges; C23 DB-verified hash chain; C24 Ed25519-signed checkpoints with app-held key + witness file (checkpoints/witness.jsonl, a local stand-in for an external witness: copy it off-host). Residual rating after controls: Low (window after last checkpoint). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Audit history altered or deleted (ADV5); or convincing events or checkpoint rows forged with the application role's credentials (ADV10, F6) (THREAT_MODEL.md element D1/P8; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C22 append-only triggers + privileges; C23 DB-verified hash chain; C24 Ed25519-signed checkpoints with app-held key + witness file (checkpoints/witness.jsonl, a local stand-in for an external witness: copy it off-host); C60 every payload carries an HMAC under the key ring (mac_invalid); C61 checkpoint rows that do not verify are ignored and reported, a forged row cannot occupy a real checkpoint's slot (0012), and no checkpoint is signed over a segment that does not verify. Residual rating after controls: Low (window after last checkpoint). Round-2 review: being revised (N1-N6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "08ead476-4bc2-5a24-bfc6-4942792cf17d",
@@ -1223,7 +1251,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Parser RCE through a malicious PDF (ADV7) (THREAT_MODEL.md element P4; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C44 separate process/container: no network, no secrets, non-root, no_new_privs, read-only rootfs, seccomp default, output treated as untrusted and schema-validated; previews and their redacted versions rendered in the sandbox and never decoded by the API, whose image contains no PDF, OCR or image library; parser-service peers checked with SO_PEERCRED. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C44 separate process/container: no network, no secrets, non-root, no_new_privs, read-only rootfs, seccomp default, output treated as untrusted and schema-validated; previews and their redacted versions rendered in the sandbox and never decoded by the API, whose image contains no PDF, OCR or image library; parser-service peers checked with SO_PEERCRED (the shipped compose file allows only the API's uid, --allowed-uid 10001). Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -1279,8 +1307,8 @@
                   "score": "15",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Payment terms changed after sign-off (ADV3/5) (THREAT_MODEL.md element D1/P6; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C19 DB-4 term freeze + approval invalidation; C20 statements bind amount, payee MAC, supplier, assessment; export re-verifies signatures and rebuilds statements. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Payment terms changed after sign-off (ADV3/5), or changed through a field correction by someone who then signs as checker (F5) (THREAT_MODEL.md element D1/P6; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C19 DB-4 term freeze + approval invalidation; C20 statements bind amount, payee MAC, supplier, assessment; export re-verifies signatures and rebuilds statements; C64 the corrector of a payee, amount or supplier field cannot give stage 2. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "74aaa43a-02b9-5780-b12a-6d5b0c276992",
@@ -1308,7 +1336,49 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Bank details from a database dump (THREAT_MODEL.md element D1; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C21 field encryption, including operator free text (migration 0004); payment CSVs deleted 90 days after export (migration 0005); C31 keyed blind indexes (HMAC) — unkeyed hashes of 10^14-space identifiers are brute-forceable. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C21 field encryption, including operator free text (migration 0004); C31 keyed blind indexes (HMAC) — unkeyed hashes of 10^14-space identifiers are brute-forceable; the payment files outside the database are T49. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "596a6b4a-c6c9-54aa-ac70-c2362e21725f",
+                  "threatId": "T44",
+                  "number": 44,
+                  "title": "T44 Mule mandate made payable with the application role's database credentials (ADV10)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "A mule mandate made payable by writing the database with the application role's credentials: one UPDATE to ACTIVE, or a forged activation record (ADV10, F1) (THREAT_MODEL.md element D1/P6; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C58 signed mandate activation: the database requires an immutable activation record by the activator at commit (0006); ingestion, the views and the export re-verify its Ed25519 signature, rebuild the statement and check its evidence; an ACTIVE mandate whose activation does not verify is no mandate (held, security.signature_invalid) and is never paid; DB-8. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "940403ac-a864-5b00-a788-c86743c158dc",
+                  "threatId": "T46",
+                  "number": 46,
+                  "title": "T46 Temporary table shadows a relation a trigger function reads (ADV10)",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "A session-local temporary table shadows a relation a trigger function reads (PostgreSQL searches pg_temp first unless it is pinned last) — for example an empty toxic_role_pair — so a guard checks the wrong table (ADV10, F7) (THREAT_MODEL.md element D1; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C65 every function of the schema pins search_path = paycheck, pg_temp; TEMPORARY revoked from PUBLIC; both re-applied by harden_database on every migration run. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "1107eaad-04bf-5eb5-bacb-882eb0a3bb4d",
+                  "threatId": "T48",
+                  "number": 48,
+                  "title": "T48 Database role password written in clear to the server log",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "A database role password written in clear to the PostgreSQL server log, statement statistics or an error report when it is set (ALTER ROLE … PASSWORD '…' with log_statement ≥ ddl) (THREAT_MODEL.md element logs; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C67 paycheck db set-role-password sends only a SCRAM-SHA-256 verifier computed on the client. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "isALog": false,
@@ -1536,13 +1606,28 @@
             "data": {
               "type": "tm.Store",
               "name": "D6 Signed payment exports",
-              "description": "<data_dir>/exports: payment CSVs named by SHA-256, Ed25519-signed manifests in the database; purged after 90 days.",
+              "description": "<data_dir>/exports: payment CSVs encrypted with AES-256-GCM (bound to the batch) and named by the ciphertext's SHA-256, Ed25519-signed manifests in the database; purged after 90 days.",
               "outOfScope": false,
               "reasonOutOfScope": "",
               "hasOpenThreats": false,
-              "threats": [],
+              "threats": [
+                {
+                  "id": "6a53e745-c4ee-5e7f-90a1-04ae7b67a59c",
+                  "threatId": "T49",
+                  "number": 49,
+                  "title": "T49 Payee bank details read from payment files on disk or in a backup",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Payee bank details read from the payment CSVs on the exports volume or in a file backup (THREAT_MODEL.md element D6; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C68 payment files AES-256-GCM encrypted at rest, AAD bound to the batch; deletion 90 days after export (C21, migration 0005); backups encrypted to an offline recipient key (OPERATIONS.md §8). Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
               "isALog": false,
-              "isEncrypted": false,
+              "isEncrypted": true,
               "isSigned": true,
               "storesCredentials": false,
               "storesInventory": false
@@ -2549,6 +2634,6 @@
     ],
     "diagramTop": 1,
     "reviewer": "Team Sentinel security architecture review",
-    "threatTop": 43
+    "threatTop": 49
   }
 }

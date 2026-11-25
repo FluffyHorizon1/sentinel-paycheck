@@ -1,6 +1,6 @@
 # ADR-004: Analyse documents in a hostile-content sandbox; serve only sandbox-rendered previews
 
-* **Status:** Accepted (amended 2026-11-25: redacted previews are painted inside the sandbox)
+* **Status:** Accepted (amended 2026-11-25: redacted previews are painted inside the sandbox; parser allow-list fixed; content drawn without a text layer is read or painted — see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-001; threats T21, T26, T28, T33; controls C32, C37, C39, C44; [`SECURITY.md`](../SECURITY.md) §7
@@ -45,8 +45,9 @@ details to staff who have not asked to see them (T21).
 * Negative: latency — a worker per document costs about 0.5–0.65 s of CPU for a text PDF and 1.4–1.6 s for a scanned
   page ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §7); concurrency is bounded (2 by default).
 * Negative: complexity — two execution modes (subprocess for development, Unix-socket service in containers), and a
-  deployment detail that matters: the shipped compose file does not pass the API's uid to the parser's `SO_PEERCRED`
-  allow-list, so the service refuses the API ([`OPERATIONS.md`](../OPERATIONS.md) §1, item 7).
+  deployment detail that matters: the parser's `SO_PEERCRED` allow-list must name the API's uid. The first compose
+  file omitted it, so the service refused the API; it is fixed (see the amendment; [`OPERATIONS.md`](../OPERATIONS.md)
+  §1, item 7).
 * Residual: a compromised worker can omit regions or return an unpainted "redacted" preview, as it could misreport
   any value; the parent cannot check pixels without decoding them. Shared-kernel escapes remain (gVisor recommended).
 
@@ -60,3 +61,29 @@ details to staff who have not asked to see them (T21).
 | A micro-VM or gVisor per document | stronger isolation (no shared kernel); recommended for production on top of this design, too heavy for the development environment |
 | WebAssembly builds of the parsers | promising memory isolation inside one process, but no mature OCR and PDF stack in WASI at the time of writing |
 | Client-side masking of previews with CSS overlays | the pixels would still reach the browser; redaction must happen before the bytes leave the server |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* **Peer allow-list (C44).** `deploy/docker-compose.yml` now starts the parser with `--allowed-uid 10001`, the API's
+  uid, so the Unix-socket service accepts the API and nothing else ([`SECURITY.md`](../SECURITY.md) §14, R13 closed).
+  The container stack itself has not been run in the project's environment (`scripts/compose-smoke.sh`).
+* **No image decoding in the API**, verified: `tests/api/test_invoices_pages.py::test_the_api_process_never_imports_an_image_decoder`
+  imports the application, serves a page and asserts that no Pillow, PDFium, pdfminer, pdfplumber, pypdf or
+  pytesseract module was loaded; `paycheck/ingest/redaction.py` was deleted ([`REUSE_DECLARATION.md`](../REUSE_DECLARATION.md) §4).
+* **Redaction coverage** was extended by the second review (next amendment).
+
+## Amendment 2026-11-25: security review round 2 (N4)
+
+* **Content drawn without a text layer** (T53, C74). On a text-layer page, bank details pasted as an image or drawn as
+  an annotation appearance were never OCR'd, extracted or redacted: legible in the "redacted" preview, and able to show
+  the human new details while the text layer kept the genuine ones. The worker now renders such pages with and
+  without image objects and annotations and diffs the two (`paycheck/document/unaccounted.py:detect`, `scan`,
+  `combine`, `merged_regions`); every region the text layer does not account for is OCR'd, merged with the text layer,
+  extracted, cross-checked (`text-layer-visual-mismatch`, rule R13) and redacted. Whatever cannot be read within the
+  bounds (48 regions, 4.2 MP each, 6 MP per document, a 2 s reserve) is painted whole, with the warning
+  `drawn-content-not-read` (`tests/document/test_document_unaccounted.py`).
+* **Still not covered** (stated, not hidden): details drawn as vector outlines or inside patterns or Type 3 glyphs;
+  content OCR neither reads nor recognises as text (isoluminant colours, handwriting, QR codes); turned text on pages
+  OCR'd as a whole; unlabelled account names; formats the sandbox does not parse; and a compromised worker could
+  return an unpainted preview. A redacted preview is therefore never presented as "fully redacted"
+  ([`SECURITY.md`](../SECURITY.md) §7, §14 R10).

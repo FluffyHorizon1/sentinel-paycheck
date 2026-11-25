@@ -1,12 +1,14 @@
 /**
  * In-memory implementation of docs/specs/API.md for development and tests. It is deliberately strict -
  * sessions and stages, CSRF on unsafe methods, roles, `state_version` conflicts, step-up with one-time
- * TOTP codes, separation of duties, reveal rate limits - so the console's security behaviour is
+ * TOTP codes (and the lockout that revokes every session), separation of duties, signed call-backs and
+ * independently verified call-back numbers, reveal rate limits - so the console's security behaviour is
  * exercised rather than assumed. Development-only: never imported by production code paths.
  */
 import { CORRECTABLE_STATES, ROLES, TOXIC_ROLE_PAIRS } from '../api/contracts';
 import type { FieldName, InvoiceState, ReasonCode, Role } from '../api/contracts';
 import type { Transport, UploadOptions } from '../api/client';
+import { CONTACT_SOURCES } from '../api/types';
 import type {
   AdminUserView,
   AllowedAction,
@@ -16,7 +18,11 @@ import type {
   BankDetailsView,
   CallbackChecklist,
   CallbackContactView,
+  ChainProblem,
+  ChainVerificationView,
+  CheckpointView,
   ClusterExplorerView,
+  ContactSource,
   ClusterPoint,
   ExportView,
   ExtractedFieldView,
@@ -33,8 +39,8 @@ import type {
   SupplierSummary,
 } from '../api/types';
 import { alignedSegments } from '../lib/diff';
-import { appendAudit, buildFields, createDatabase, HOLD_THRESHOLD, IDS, MODEL_ID, printedValues, ref, riskView } from './data';
-import type { MockDatabase, MockInvoice, MockMandate, MockSupplier, MockUser } from './data';
+import { appendAudit, buildFields, contactViewOf, createDatabase, HOLD_THRESHOLD, IDS, MODEL_ID, printedValues, ref, riskView } from './data';
+import type { MockContact, MockDatabase, MockInvoice, MockMandate, MockSupplier, MockUser } from './data';
 import { renderPageSvg, svgDataUrl } from './pageImage';
 import { mockQrSvg } from './qr';
 import type { FullBank } from './util';
@@ -47,6 +53,12 @@ export interface MockServerOptions {
   revealSeconds?: number;
   /** How far the server's clock is ahead of the browser's (ms): exercises the Date-header correction. */
   serverClockSkewMs?: number;
+  /**
+   * Independent approver verifications a call-back number needs before it is VERIFIED (round 3 moves the
+   * server to 2). With 2, the first verification leaves the number PENDING_VERIFICATION and shows nothing
+   * of itself in the view (the most conservative wire shape until the server's is known).
+   */
+  contactVerifications?: 1 | 2;
 }
 
 interface Session {
@@ -75,9 +87,31 @@ class HttpError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly headers: Record<string, string> = {},
   ) {
     super(message);
   }
+}
+
+/** Settings.temporary_credential_ttl_hours (24): administrator-issued credentials expire after this. */
+const RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+/** The network label the mock records for the browser it serves (audit records keep only a /24). */
+const CLIENT_NET = '203.0.113.0/24';
+/** As NOTICE_ACTIONS / NOTICE_WINDOW_DAYS / NOTICE_LIMIT in paycheck/auth/notifications.py. */
+const NOTICE_ACTIONS: ReadonlySet<string> = new Set([
+  'admin.mfa.reset', 'admin.password.reset', 'admin.user.unlocked', 'admin.role.granted', 'admin.role.revoked',
+  'auth.recovery_code.redeemed', 'auth.password.changed', 'auth.mfa.enrolled', 'auth.lockout', 'auth.signing_key.revoked',
+]);
+const NOTICE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const NOTICE_LIMIT = 20;
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** As paycheck.auth.recovery.canonical_code: case, separators and I/L/O look-alikes do not matter. */
+export function canonicalRecoveryCode(text: string): string | null {
+  if (text.length > 64) return null;
+  const body = text.replace(/[\s_.-]+/g, '').toUpperCase().replace(/[IL]/g, '1').replace(/O/g, '0');
+  if (!new RegExp(`^[${CROCKFORD}]{20}$`).test(body)) return null;
+  return body.replace(/(.{5})(?!$)/g, '$1-');
 }
 
 const errors = {
@@ -91,6 +125,11 @@ const errors = {
   conflict: () => new HttpError(409, 'STATE_CONFLICT', 'The invoice is no longer in a state that allows this action.'),
   invalid: (message = 'The request was not valid.') => new HttpError(422, 'VALIDATION_ERROR', message),
   locked: () => new HttpError(423, 'ACCOUNT_LOCKED', 'The account is temporarily locked. Try again later.'),
+  // POST /auth/login while sign-in is blocked: the same answer for unknown usernames, with Retry-After.
+  signInBlocked: (seconds: number) =>
+    new HttpError(423, 'ACCOUNT_LOCKED', 'Sign-in is temporarily blocked after repeated failed attempts. Try again later.', {
+      'Retry-After': String(Math.max(1, Math.ceil(seconds))),
+    }),
   rateLimited: () => new HttpError(429, 'RATE_LIMITED', 'Too many requests. Slow down and try again shortly.'),
 };
 
@@ -134,6 +173,27 @@ function str(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+const SOURCES: ReadonlySet<string> = new Set(CONTACT_SOURCES);
+
+function isSource(value: string | null): value is ContactSource {
+  return value !== null && SOURCES.has(value);
+}
+
+/** A number that may be dialled: VERIFIED with a verification attestation that verifies. */
+function dialable(contact: MockContact): boolean {
+  return contact.status === 'VERIFIED' && contact.signature_valid;
+}
+
+/** UK national or international input -> E.164, or null (as paycheck/phone.py, simplified). */
+function toE164(raw: string): string | null {
+  const digits = raw.replace(/[\s().-]/g, '');
+  if (!/^\+?\d{7,15}$/.test(digits)) return null;
+  return digits.startsWith('+') ? digits : digits.startsWith('0') ? `+44${digits.slice(1)}` : `+${digits}`;
+}
+
+/** Step-up failures share the account's lockout budget (paycheck.auth.stepup). */
+const STEP_UP_FAILURE_LIMIT = 5;
+
 function bankKey(bank: FullBank | null): string | null {
   if (!bank) return null;
   if (bank.sort_code && bank.account_number) return `GB:${bank.sort_code}:${bank.account_number}`;
@@ -148,9 +208,13 @@ export function createMockServer(options: MockServerOptions = {}) {
   let db: MockDatabase = createDatabase();
   let session: Session | null = null;
   let requestCounter = 0;
-  let tampered = false;
+  /** Audit-chain verification outcome to simulate (`setChainState`; `setTampered(true)` = integrity problem). */
+  let chainState: ChainVerificationView['status'] = 'intact';
   const latency = options.latencyMs ?? 0;
   const revealSeconds = options.revealSeconds ?? 120;
+  const contactVerifications = options.contactVerifications ?? 1;
+  /** Contact id -> the approver whose verification is the first of two (contactVerifications 2 only). */
+  const firstVerifications = new Map<string, string>();
   const random = prng(7);
 
   const skew = options.serverClockSkewMs ?? 0;
@@ -199,12 +263,14 @@ export function createMockServer(options: MockServerOptions = {}) {
     return session;
   }
 
-  function startSession(user: MockUser, stage: SessionStage, mfaCompleted = session?.mfaCompleted ?? false) {
+  function startSession(user: MockUser, stage: SessionStage, mfaCompleted = session?.mfaCompleted ?? false): Session {
     // A fresh token and CSRF secret on every privilege change (session-fixation defence).
-    session = {
+    const started: Session = {
       stage, userId: user.id, csrf: hexFrom(random, 32), lastSeen: now(), createdAt: session?.createdAt ?? now(), reveals: [],
       enrolmentSecret: session?.enrolmentSecret ?? null, mfaCompleted, revealWindows: new Map(),
     };
+    session = started;
+    return started;
   }
 
   /**
@@ -230,14 +296,39 @@ export function createMockServer(options: MockServerOptions = {}) {
     db.usedCodes.set(user.id, used);
   }
 
+  /**
+   * As paycheck.auth.stepup: a uniform 401 whichever factor failed (the code is checked only when the password
+   * is right, and a used code is refused); the failure limit locks the account and revokes all its sessions.
+   */
   function stepUp(user: MockUser, body: Record<string, unknown>): void {
-    if (body['password'] !== user.password) throw errors.invalidCredentials();
-    consumeTotp(user, body['totp_code']);
+    if (user.locked_until && Date.parse(user.locked_until) > now()) throw errors.locked();
+    let passed = body['password'] === user.password;
+    if (passed) {
+      try {
+        consumeTotp(user, body['totp_code']);
+      } catch {
+        passed = false;
+      }
+    }
+    if (passed) {
+      user.failed_logins = 0;
+      audit(user, 'auth.stepup.succeeded', 'user', user.id);
+      return;
+    }
+    user.failed_logins += 1;
+    audit(user, 'auth.stepup.failed', 'user', user.id, { failures: user.failed_logins });
+    if (user.failed_logins >= STEP_UP_FAILURE_LIMIT) {
+      user.locked_until = iso(now() + 30 * 60_000);
+      session = null;
+      audit(user, 'auth.lockout', 'user', user.id, { source: 'step_up', minutes: 30 });
+      throw errors.locked();
+    }
+    throw errors.invalidCredentials();
   }
 
   // ------------------------------------------------------------------ views --------------------
-  function contactView(contact: MockSupplier['contacts'][number]): CallbackContactView {
-    return { id: contact.id, label: contact.label, phone_masked: maskPhone(contact.phone), verified_at: contact.verified_at };
+  function contactView(contact: MockContact): CallbackContactView {
+    return contactViewOf(contact, db.users);
   }
 
   function bankChanged(invoice: MockInvoice): boolean {
@@ -283,19 +374,38 @@ export function createMockServer(options: MockServerOptions = {}) {
     return invoice.approvals.find((a) => a.stage === 1 && !a.invalidated && a.decision === 'APPROVE');
   }
 
-  /** Everyone with a live CONFIRMED call-back on this invoice. */
+  /** Everyone with a live CONFIRMED call-back on this invoice, whatever its signature (separation of duties). */
   function verifiers(invoice: MockInvoice): Set<string> {
     return new Set(invoice.callbacks.filter((c) => c.outcome === 'CONFIRMED' && !c.invalidated).map((c) => c.performed_by.id));
   }
 
-  /** Confirmations that count: one per person, never the uploader's (two-person call-back rule). */
+  /**
+   * Confirmations that count: signature verifies, one per person, never the uploader's (two-person rule).
+   * A call-back whose signed statement does not verify is never counted.
+   */
   function independentConfirmations(invoice: MockInvoice): number {
     const uploader = invoice.uploaded_by?.id;
-    return [...verifiers(invoice)].filter((id) => id !== uploader).length;
+    const people = new Set(invoice.callbacks.filter((c) => c.outcome === 'CONFIRMED' && !c.invalidated && c.signature_valid).map((c) => c.performed_by.id));
+    return [...people].filter((id) => id !== uploader).length;
   }
 
   function stage2Blocked(invoice: MockInvoice, user: MockUser): boolean {
     return liveStage1(invoice)?.approver.id === user.id || invoice.uploaded_by?.id === user.id || verifiers(invoice).has(user.id);
+  }
+
+  /**
+   * Why `user` may not CONFIRM a call-back through `contact`, in the server's order (API.md: the uploader, the
+   * supplier's creator, the proposer or verifier of the number dialled, the proposer of the payee mandate, or a
+   * second confirmation of the same payee by the same person).
+   */
+  function confirmRefusal(invoice: MockInvoice, supplier: MockSupplier, contact: MockContact, user: MockUser): { reason: string; message: string } | null {
+    if (invoice.uploaded_by?.id === user.id) return { reason: 'uploader', message: 'You uploaded this invoice; someone else must make the call-back.' };
+    if (supplier.created_by_id === user.id) return { reason: 'supplier_creator', message: 'You created this supplier record; someone else must make the call-back.' };
+    if (contact.proposed_by_id === user.id) return { reason: 'number_proposer', message: 'You added this call-back number to the supplier record; someone else must make the call-back.' };
+    if (contact.verified_by_id === user.id) return { reason: 'number_verifier', message: 'You verified this call-back number; someone else must make the call-back.' };
+    if (invoice.payee_proposed_by_id === user.id) return { reason: 'payee_proposer', message: 'You proposed these bank details; someone else must make the call-back.' };
+    if (verifiers(invoice).has(user.id)) return { reason: 'repeat_confirmer', message: 'You already confirmed these details; the second call-back must be made by someone else.' };
+    return null;
   }
 
   function allowedActions(invoice: MockInvoice, user: MockUser): AllowedAction[] {
@@ -305,7 +415,8 @@ export function createMockServer(options: MockServerOptions = {}) {
     const actions: AllowedAction[] = [];
     if ((clerk || approver) && s !== 'RECEIVED' && s !== 'ANALYSIS_FAILED' && invoice.incoming) actions.push('reveal');
     if (clerk && CORRECTABLE_STATES.has(s)) actions.push('correct_fields');
-    if ((clerk || approver) && s === 'HELD') actions.push('record_callback');
+    // As paycheck.policy.actions: never offered to the uploader or to someone who already confirmed this payee.
+    if ((clerk || approver) && s === 'HELD' && invoice.uploaded_by?.id !== user.id && !verifiers(invoice).has(user.id)) actions.push('record_callback');
     if ((clerk || approver) && (s === 'READY' || s === 'VERIFIED')) actions.push('approve_stage1');
     if (approver && s === 'STAGE1_APPROVED' && !stage2Blocked(invoice, user)) actions.push('approve_stage2');
     if ((clerk || approver) && ['ANALYSIS_FAILED', 'READY', 'HELD', 'VERIFIED', 'STAGE1_APPROVED', 'AUTHORISED'].includes(s)) actions.push('reject');
@@ -345,8 +456,13 @@ export function createMockServer(options: MockServerOptions = {}) {
       email: invoice.email,
       risk: invoice.risk,
       mandate_diff: diffView(invoice, false),
+      // Every number on file, whatever its status: the console itself offers only verified ones.
       callback_contacts: (supplier?.contacts ?? []).map(contactView),
-      callbacks: invoice.callbacks,
+      // The number called, as it stands now (it may since have been retired).
+      callbacks: invoice.callbacks.map((c) => {
+        const current = supplier?.contacts.find((k) => k.id === c.contact.id);
+        return current ? { ...c, contact: contactView(current) } : c;
+      }),
       approvals: invoice.approvals,
       allowed_actions: allowedActions(invoice, user),
       callbacks_required: invoice.callbacks_required,
@@ -463,12 +579,23 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok(sessionInfo());
   });
 
+  /**
+   * As Authenticator.login with a recovery code: only for an account whose password an administrator replaced,
+   * before it expires, and only once - the first sign-in redeems it for that session alone.
+   */
+  function redeemableCode(user: MockUser, typed: string): boolean {
+    const recovery = user.recovery;
+    if (!user.must_change_password || !recovery) return false;
+    return recovery.redeemedBy === null && now() < recovery.expiresAt && canonicalRecoveryCode(typed) === recovery.code;
+  }
+
   on('POST', '/api/auth/login', 'public', ({ body }) => {
     const username = (str(body['username']) ?? '').trim().toLowerCase();
     const password = str(body['password']) ?? '';
     const user = db.users.find((u) => u.username === username);
-    if (user?.locked_until && Date.parse(user.locked_until) > now()) throw errors.locked();
-    if (!user || !user.is_active || user.password !== password) {
+    if (user?.locked_until && Date.parse(user.locked_until) > now()) throw errors.signInBlocked((Date.parse(user.locked_until) - now()) / 1000);
+    const viaRecoveryCode = user ? redeemableCode(user, password) : false;
+    if (!user || !user.is_active || (user.password !== password && !viaRecoveryCode)) {
       if (user) {
         user.failed_logins += 1;
         if (user.failed_logins >= 5) {
@@ -482,8 +609,13 @@ export function createMockServer(options: MockServerOptions = {}) {
     user.failed_logins = 0;
     session = null;
     const stage = loginStage(user);
-    startSession(user, stage);
+    const started = startSession(user, stage);
     audit(user, 'auth.login.succeeded', 'session', null, { next: stage });
+    if (viaRecoveryCode && user.recovery) {
+      // Redeemed: from now on only this session, presenting the code again, can complete the change.
+      user.recovery.redeemedBy = started.createdAt;
+      audit(user, 'auth.recovery_code.redeemed', 'user', user.id, { client_net: CLIENT_NET });
+    }
     return ok(sessionInfo());
   });
 
@@ -522,7 +654,24 @@ export function createMockServer(options: MockServerOptions = {}) {
   on('POST', '/api/auth/logout', 'session', ({ user }) => {
     if (user) audit(user, 'auth.logout', 'session', null);
     session = null;
-    return { status: 204 };
+    // As the server: cache and storage only - the device cookie survives sign-out (it is not a credential).
+    return { status: 204, headers: { 'Clear-Site-Data': '"cache", "storage"' } };
+  });
+
+  on('GET', '/api/auth/notices', 'any', ({ user, session: s }) => {
+    if (!user || !s) throw errors.unauthenticated();
+    const since = now() - NOTICE_WINDOW_MS;
+    const notices = db.audit
+      .filter((e) => e.object_type === 'user' && e.object_id === user.id && NOTICE_ACTIONS.has(e.action) && Date.parse(e.occurred_at) >= since)
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, NOTICE_LIMIT)
+      .map((e) => ({ action: e.action, occurred_at: e.occurred_at, client_net: typeof e.details['client_net'] === 'string' ? e.details['client_net'] : null }));
+    // As previous_sign_in: the last completed sign-in (second factor or enrolment) before this session began.
+    const completed = db.audit
+      .filter((e) => (e.action === 'auth.mfa.verified' && e.actor?.id === user.id) || (e.action === 'auth.mfa.enrolled' && e.object_id === user.id))
+      .map((e) => Date.parse(e.occurred_at))
+      .filter((at) => at < s.createdAt);
+    return ok({ notices, previous_sign_in_at: completed.length > 0 ? iso(Math.max(...completed)) : null });
   });
 
   on('POST', '/api/auth/password', 'account', ({ user, session: s, body }) => {
@@ -539,17 +688,22 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (next.normalize('NFKC') === current.normalize('NFKC')) throw errors.invalid('The new password must differ from the current password.');
     // A forced change before the second factor is allowed only for an account with no authenticator yet.
     if (!s.mfaCompleted && user.mfa_enrolled) throw errors.mfaRequired();
-    if (current !== user.password) {
+    // After an authenticator reset the current credential is the recovery code - accepted only from the
+    // session that redeemed it at sign-in.
+    const recovery = user.recovery;
+    const viaRecoveryCode = recovery?.redeemedBy === s.createdAt && canonicalRecoveryCode(current) === recovery.code;
+    if (!viaRecoveryCode && current !== user.password) {
       audit(user, 'auth.password.change_failed', 'user', user.id, { reason: 'bad_password' });
       throw errors.invalidCredentials();
     }
     user.password = next;
+    user.recovery = null;
     const forced = user.must_change_password;
     user.must_change_password = false;
     // The server rotates the session (new token and CSRF secret): fully verified once the second factor
     // is done, otherwise on to enrolment. The client must re-read GET /auth/session for the CSRF token.
     startSession(user, s.mfaCompleted ? 'mfa_verified' : 'mfa_enrolment');
-    audit(user, 'auth.password.changed', 'user', user.id, { forced });
+    audit(user, 'auth.password.changed', 'user', user.id, { forced, client_net: CLIENT_NET });
     return { status: 204 };
   });
 
@@ -626,8 +780,10 @@ export function createMockServer(options: MockServerOptions = {}) {
     audit(user, 'bank_details.revealed', 'invoice', invoice.id, { purpose });
     s.revealWindows.set(invoice.id, now() + revealSeconds * 1000);
     const diff = diffView(invoice, true);
-    // On-file numbers are unmasked only for a callback, and only the supplier record's own numbers.
-    const contacts = purpose === 'callback' ? (findSupplier(invoice.supplierId)?.contacts ?? []).map((c) => ({ id: c.id, label: c.label, phone: c.phone })) : [];
+    // On-file numbers are unmasked only for a callback, and only the supplier record's own verified numbers.
+    const contacts = purpose === 'callback'
+      ? (findSupplier(invoice.supplierId)?.contacts ?? []).filter(dialable).map((c) => ({ id: c.id, label: c.label, phone: c.phone }))
+      : [];
     const response: RevealResponse = {
       incoming: diff.incoming, ledger: diff.ledger, mandate_diff: diff, fields: fieldViews(invoice, true), expires_in_seconds: revealSeconds, callback_contacts: contacts,
     };
@@ -653,6 +809,8 @@ export function createMockServer(options: MockServerOptions = {}) {
     field.visual_check = 'not-applicable';
     if (invoice.incoming && ['sort_code', 'account_number', 'iban', 'account_name'].includes(name)) {
       invoice.incoming = { ...invoice.incoming, [name]: value };
+      // A mandate proposed by a correction is the corrector's, who therefore may not confirm it by call-back.
+      invoice.payee_proposed_by_id = user.id;
     }
     if (name === 'total_amount' && /^\d+$/.test(value)) invoice.amount_pence = Number(value);
     if (name === 'invoice_number') invoice.invoice_number = value;
@@ -671,23 +829,26 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (invoice.state !== 'HELD') throw errors.conflict();
     const supplier = findSupplier(invoice.supplierId);
     const contact = supplier?.contacts.find((c) => c.id === body['contact_id']);
-    if (!contact) throw errors.invalid('contact_id must be a number on file.');
+    // Only a verified number on file whose verification attestation verifies - never a pending or retired one.
+    if (!supplier || !contact || !dialable(contact)) throw errors.invalid('The call-back must use a verified number on file for this supplier.');
     const outcome = str(body['outcome']);
     const spokeTo = (str(body['spoke_to']) ?? '').trim();
     const checklist = (body['checklist'] ?? {}) as Partial<CallbackChecklist>;
     const keys: (keyof CallbackChecklist)[] = ['used_number_on_file', 'ignored_invoice_contact_details', 'confirmed_sort_code', 'confirmed_account_number', 'confirmed_account_name', 'confirmed_amount'];
     if (!outcome || !['CONFIRMED', 'DENIED', 'NO_ANSWER'].includes(outcome) || spokeTo.length < 1 || spokeTo.length > 200) throw errors.invalid();
     if (outcome === 'CONFIRMED' && !keys.every((k) => checklist[k] === true)) throw errors.invalid('A confirmed callback needs every checklist item.');
-    // Independent call-backs: never the uploader, and one confirmation per person.
-    if (invoice.callbacks_required > 0 && invoice.uploaded_by?.id === user.id) {
-      throw errors.sod('You uploaded this invoice; a colleague must make the call-back.');
+    // Independent confirmation (refused before step-up, so no code is consumed).
+    const refusal = outcome === 'CONFIRMED' ? confirmRefusal(invoice, supplier, contact, user) : null;
+    if (refusal) {
+      audit(user, 'callback.denied', 'invoice', invoice.id, { reason: refusal.reason });
+      throw errors.sod(refusal.message);
     }
-    if (outcome === 'CONFIRMED' && verifiers(invoice).has(user.id)) {
-      throw errors.sod('You have already confirmed a call-back for this invoice; a different colleague must make the next one.');
-    }
+    // Every outcome is the performer's signed statement (PAYCHECK-CALLBACK-V1).
+    stepUp(user, body);
     invoice.callbacks.push({
       id: uuidFrom(random), outcome: outcome as 'CONFIRMED' | 'DENIED' | 'NO_ANSWER', performed_by: ref(user), performed_at: iso(),
       contact: contactView(contact), checks: Object.fromEntries(keys.map((k) => [k, checklist[k] === true])), invalidated: false,
+      signature_valid: true, key_fingerprint: user.key_fingerprint,
     });
     audit(user, 'callback.recorded', 'invoice', invoice.id, { outcome, contact_id: contact.id });
     if (outcome === 'CONFIRMED') {
@@ -721,6 +882,8 @@ export function createMockServer(options: MockServerOptions = {}) {
       );
     }
     if (!allowed.includes(stage === 1 ? 'approve_stage1' : 'approve_stage2')) throw stage === 2 && !user.roles.includes(A) ? errors.forbidden() : errors.conflict();
+    // 409 while the required call-backs whose signatures verify are missing.
+    if (decision === 'APPROVE' && independentConfirmations(invoice) < invoice.callbacks_required) throw errors.conflict();
     stepUp(user, body);
     const acknowledged = Array.isArray(body['acknowledged_reasons']) ? (body['acknowledged_reasons'] as ReasonCode[]) : [];
     if (stage === 2 && decision === 'APPROVE' && !invoice.required_acknowledgements.every((code) => acknowledged.includes(code))) {
@@ -790,21 +953,106 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok(supplierDetail(supplier));
   });
 
+  /** A proposed number: PENDING_VERIFICATION until an approver other than the proposer verifies it. */
+  function proposedContact(user: MockUser, label: string, phone: string, source: ContactSource, note: string): MockContact {
+    return {
+      id: uuidFrom(random), label, phone, status: 'PENDING_VERIFICATION', source, source_note: note, proposed_by_id: user.id, proposed_at: iso(),
+      verified_by_id: null, verified_at: null, verification_source: null, verification_note: null, signature_valid: false, retired_at: null, retire_reason: null,
+    };
+  }
+
+  function contactOr404(params: Record<string, string>): { supplier: MockSupplier; contact: MockContact } {
+    const supplier = findSupplier(params['id'] ?? null);
+    const contact = supplier?.contacts.find((c) => c.id === params['contact']);
+    if (!supplier || !contact) throw errors.notFound();
+    return { supplier, contact };
+  }
+
+  const noLongerPending = () => new HttpError(409, 'STATE_CONFLICT', 'This call-back number is no longer awaiting verification.');
+
   on('POST', '/api/suppliers', [C, A], ({ user, body }) => {
     if (!user) throw errors.unauthenticated();
     const legal = (str(body['legal_name']) ?? '').trim();
     const label = (str(body['callback_label']) ?? '').trim();
-    const phone = (str(body['callback_phone']) ?? '').replace(/[\s().-]/g, '');
-    if (!legal || !label || phone.length < 7) throw errors.invalid();
-    const e164 = phone.startsWith('+') ? phone : phone.startsWith('0') ? `+44${phone.slice(1)}` : `+${phone}`;
+    const phone = toE164(str(body['callback_phone']) ?? '');
+    const source = str(body['callback_source']);
+    const note = (str(body['callback_source_note']) ?? '').trim();
+    if (!legal || !label || !phone) throw errors.invalid();
+    if (!isSource(source) || note.length < 1 || note.length > 500) {
+      throw errors.invalid('callback_source and callback_source_note (1 to 500 characters) are required.');
+    }
+    // The first number is the creator's proposal: no call-back can use it until someone else verifies it.
+    const contact = proposedContact(user, label, phone, source, note);
     const supplier: MockSupplier = {
       id: uuidFrom(random), legal_name: legal, trading_name: str(body['trading_name']), domains: Array.isArray(body['domains']) ? (body['domains'] as string[]) : [],
       vat_number: str(body['vat_number']), companies_house_number: str(body['companies_house_number']), is_sole_trader: body['is_sole_trader'] === true, status: 'ACTIVE',
-      contacts: [{ id: uuidFrom(random), label, phone: e164, verified_at: iso() }], mandates: [],
+      created_by_id: user.id, contacts: [contact], mandates: [],
     };
     db.suppliers.push(supplier);
-    audit(user, 'supplier.created', 'supplier', supplier.id);
+    audit(user, 'supplier.created', 'supplier', supplier.id, { contact_id: contact.id, source });
     return ok(supplierDetail(supplier), 201);
+  });
+
+  on('POST', '/api/suppliers/:id/contacts', [C, A], ({ params, user, body }) => {
+    const supplier = findSupplier(params['id'] ?? null);
+    if (!supplier || !user) throw errors.notFound();
+    const label = (str(body['label']) ?? '').trim();
+    const phone = toE164(str(body['phone']) ?? '');
+    const source = str(body['source']);
+    const note = (str(body['source_note']) ?? '').trim();
+    if (label.length < 1 || label.length > 200 || !phone) throw errors.invalid('label (1 to 200 characters) and a valid phone number are required.');
+    if (!isSource(source) || note.length < 1 || note.length > 500) throw errors.invalid('source and source_note (1 to 500 characters) are required.');
+    const contact = proposedContact(user, label, phone, source, note);
+    supplier.contacts.push(contact);
+    audit(user, 'supplier.contact.proposed', 'supplier', supplier.id, { contact_id: contact.id, source });
+    return ok(supplierDetail(supplier));
+  });
+
+  on('POST', '/api/suppliers/:id/contacts/:contact/verify', [A], ({ params, user, body }) => {
+    const { supplier, contact } = contactOr404(params);
+    if (!user) throw errors.unauthenticated();
+    const source = str(body['source']);
+    const note = (str(body['source_note']) ?? '').trim();
+    if (!isSource(source) || note.length < 1 || note.length > 500) throw errors.invalid('source and source_note (1 to 500 characters) are required.');
+    if (contact.status !== 'PENDING_VERIFICATION') throw noLongerPending();
+    // Refused before step-up, so no code is consumed.
+    if (contact.proposed_by_id === user.id) {
+      audit(user, 'supplier.contact.verification_denied', 'supplier', supplier.id, { contact_id: contact.id, reason: 'proposer' });
+      throw errors.sod('You proposed this call-back number; a different approver must verify it.');
+    }
+    if (firstVerifications.get(contact.id) === user.id) {
+      audit(user, 'supplier.contact.verification_denied', 'supplier', supplier.id, { contact_id: contact.id, reason: 'same_verifier' });
+      throw errors.sod('You have already verified this call-back number; a second approver must verify it independently.');
+    }
+    // The verifier signs PAYCHECK-CONTACT-VERIFICATION-V1 with their own key.
+    stepUp(user, body);
+    if (contactVerifications === 2 && !firstVerifications.has(contact.id)) {
+      firstVerifications.set(contact.id, user.id);
+      audit(user, 'supplier.contact.verified', 'supplier', supplier.id, { contact_id: contact.id, source, verification: 1 });
+      return ok(supplierDetail(supplier));
+    }
+    firstVerifications.delete(contact.id);
+    contact.status = 'VERIFIED';
+    contact.verified_by_id = user.id;
+    contact.verified_at = iso();
+    contact.verification_source = source;
+    contact.verification_note = note;
+    contact.signature_valid = true;
+    audit(user, 'supplier.contact.verified', 'supplier', supplier.id, { contact_id: contact.id, source });
+    return ok(supplierDetail(supplier));
+  });
+
+  on('POST', '/api/suppliers/:id/contacts/:contact/retire', [C, A], ({ params, user, body }) => {
+    const { supplier, contact } = contactOr404(params);
+    if (!user) throw errors.unauthenticated();
+    const reason = (str(body['reason']) ?? '').trim();
+    if (reason.length < 3 || reason.length > 500) throw errors.invalid('reason must be 3 to 500 characters.');
+    if (contact.status === 'RETIRED') throw new HttpError(409, 'STATE_CONFLICT', 'This call-back number is already retired.');
+    contact.status = 'RETIRED';
+    contact.retired_at = iso();
+    contact.retire_reason = reason;
+    audit(user, 'supplier.contact.retired', 'supplier', supplier.id, { contact_id: contact.id });
+    return ok(supplierDetail(supplier));
   });
 
   on('POST', '/api/suppliers/:id/mandates', [C, A], ({ params, user, body }) => {
@@ -912,29 +1160,76 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok(page<AuditEventView>(list, query, 50));
   });
 
+  /**
+   * In the known-anomalies state: the newest version-2 checkpoint recorded (and alerted on) one forged event at
+   * the start of its segment.
+   */
+  function recordedForgery(): { checkpoint: CheckpointView; seq: number } | null {
+    const checkpoint = [...db.checkpoints].reverse().find((c) => c.signature_valid && c.version >= 2 && c.since !== null && c.seq > c.since);
+    return checkpoint && checkpoint.since !== null ? { checkpoint, seq: checkpoint.since + 1 } : null;
+  }
+
+  /** Checkpoint rows as the API returns them: anomaly runs only on authentic v2 rows; forged rows are listed too. */
+  function checkpointViews(): CheckpointView[] {
+    const forged = chainState === 'known_anomalies' ? recordedForgery() : null;
+    const rows = db.checkpoints.map((c) =>
+      c === forged?.checkpoint ? { ...c, anomalies: [{ first_seq: forged.seq, last_seq: forged.seq, kind: 'mac_invalid' as const }] } : c,
+    );
+    if (chainState === 'integrity_problem') {
+      // Inserted with the application's credentials alone: no valid signature, so it is not trusted.
+      rows.push({
+        seq: db.checkpoints[db.checkpoints.length - 1]?.seq ?? 0, head_hash: '0'.repeat(64), created_at: iso(), key_fingerprint: `SHA256:${'0f'.repeat(32)}`,
+        signature_valid: false, version: 2, since: null, anomalies: [],
+      });
+    }
+    return rows;
+  }
+
   on('GET', '/api/audit/verify', [S], ({ user }) => {
     const head = db.audit[db.audit.length - 1];
     audit(user, 'audit.verified', 'audit', null, { events: db.audit.length });
-    return ok({
-      ok: !tampered, events_checked: db.audit.length, head_seq: head?.seq ?? 0, head_hash: head?.hash ?? '0'.repeat(64), checkpoints_checked: db.checkpoints.length,
-      last_checkpoint_seq: db.checkpoints[db.checkpoints.length - 1]?.seq ?? null,
-      problems: tampered
-        ? [
-            { seq: 17, kind: 'hash_mismatch', message: 'Stored hash does not match the recomputed hash.' },
-            { seq: 18, kind: 'link_broken', message: 'prev_hash does not equal the hash of event 17.' },
-            { seq: 21, kind: 'mac_invalid', message: 'The event MAC does not verify: it was not written by the application.' },
-          ]
-        : [],
-      verified_at: iso(),
-    });
+    const checkpoints = checkpointViews();
+    const authentic = checkpoints.filter((c) => c.signature_valid).sort((a, b) => b.seq - a.seq);
+    let problems: ChainProblem[] = [];
+    if (chainState === 'integrity_problem') {
+      problems = [
+        { seq: 17, kind: 'hash_mismatch', message: 'Stored hash does not match the recomputed hash.', category: 'structural', recorded_by: null },
+        { seq: 18, kind: 'link_broken', message: 'prev_hash does not equal the hash of event 17.', category: 'structural', recorded_by: null },
+        { seq: 21, kind: 'mac_invalid', message: 'The event MAC does not verify: it was not written by the application.', category: 'authenticity', recorded_by: null },
+        { seq: authentic[0]?.seq ?? null, kind: 'checkpoint_invalid', message: 'An audit_checkpoint row does not carry a valid signature.', category: 'authenticity', recorded_by: null },
+      ];
+    } else if (chainState === 'known_anomalies') {
+      const forged = recordedForgery();
+      if (forged) {
+        problems = [{
+          seq: forged.seq, kind: 'mac_invalid', category: 'authenticity', recorded_by: forged.checkpoint.seq,
+          message: `The event MAC does not verify: it was not written by the application (recorded by checkpoint ${String(forged.checkpoint.seq)}).`,
+        }];
+      }
+    }
+    const structural = problems.filter((p) => p.category === 'structural').length;
+    const unrecorded = problems.filter((p) => p.recorded_by === null).length;
+    const view: ChainVerificationView = {
+      ok: problems.length === 0, events_checked: db.audit.length, head_seq: head?.seq ?? 0, head_hash: head?.hash ?? '0'.repeat(64),
+      checkpoints_checked: checkpoints.length, last_checkpoint_seq: authentic[0]?.seq ?? null, problems, verified_at: iso(),
+      status: problems.length === 0 ? 'intact' : unrecorded === 0 ? 'known_anomalies' : 'integrity_problem',
+      problems_total: problems.length, structural_total: structural, unrecorded_total: unrecorded,
+    };
+    return ok(view);
   });
 
-  on('GET', '/api/audit/checkpoints', [S], () => ok([...db.checkpoints].sort((a, b) => b.seq - a.seq)));
+  on('GET', '/api/audit/checkpoints', [S], () => ok(checkpointViews().sort((a, b) => b.seq - a.seq)));
 
   on('POST', '/api/audit/checkpoints', [S], ({ user }) => {
+    // Structural damage refuses signing (paycheck.audit.chain); forged events alone never do.
+    if (chainState === 'integrity_problem') throw new HttpError(500, 'INTEGRITY_FAILURE', 'Checkpoint refused: the audit chain is structurally damaged.');
     audit(user, 'audit.checkpoint.created', 'audit', null);
     const head = db.audit[db.audit.length - 1];
-    const checkpoint = { seq: head?.seq ?? 0, head_hash: head?.hash ?? '0'.repeat(64), created_at: iso(), key_fingerprint: `SHA256:${hexFrom(random, 64)}`, signature_valid: true };
+    const previous = [...db.checkpoints].filter((c) => c.signature_valid).sort((a, b) => b.seq - a.seq)[0];
+    const checkpoint: CheckpointView = {
+      seq: head?.seq ?? 0, head_hash: head?.hash ?? '0'.repeat(64), created_at: iso(), key_fingerprint: `SHA256:${hexFrom(random, 64)}`, signature_valid: true,
+      version: 2, since: previous?.seq ?? 0, anomalies: [],
+    };
     db.checkpoints.push(checkpoint);
     return ok(checkpoint, 201);
   });
@@ -1034,11 +1329,29 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok(adminView(found));
   });
 
+  /** 20 symbols of Crockford's base32 in four groups, as paycheck.auth.recovery.new_code. */
+  function newRecoveryCode(): string {
+    const body = Array.from({ length: 20 }, () => CROCKFORD[Math.floor(random() * CROCKFORD.length)] ?? '0').join('');
+    return body.replace(/(.{5})(?!$)/g, '$1-');
+  }
+
   on('POST', '/api/admin/users/:id/reset-mfa', [X], ({ params, user }) => {
     const found = target(params['id'], user);
+    // As UserAdministration.reset_mfa: the authenticator is deleted and the password is replaced by a
+    // one-time recovery code (so whoever knew the old password - perhaps the person who asked for the
+    // reset - learns nothing useful), sessions are revoked and failure budgets cleared.
+    const code = newRecoveryCode();
+    const expiresAt = now() + RECOVERY_TTL_MS;
     found.mfa_enrolled = false;
-    audit(user, 'admin.mfa.reset', 'user', found.id);
-    return ok(adminView(found));
+    found.must_change_password = true;
+    found.password = `\u0000replaced-${hexFrom(random, 16)}`; // nothing typed can match: the old password is gone
+    found.recovery = { code, expiresAt, redeemedBy: null };
+    found.locked_until = null;
+    found.failed_logins = 0;
+    if (session?.userId === found.id) session = null;
+    audit(user, 'admin.mfa.reset', 'user', found.id, { method: 'recovery_code', expires_at: iso(expiresAt), client_net: CLIENT_NET });
+    audit(null, 'auth.signing_key.revoked', 'user', found.id, { reason: 'mfa_reset' });
+    return ok({ ...adminView(found), recovery_code: code, recovery_code_expires_at: iso(expiresAt) });
   });
 
   on('POST', '/api/admin/users/:id/unlock', [X], ({ params, user }) => {
@@ -1065,7 +1378,7 @@ export function createMockServer(options: MockServerOptions = {}) {
   }
 
   function fail(error: HttpError): Response {
-    return respond({ status: error.status, body: { error: { code: error.code, message: error.message, request_id: `mock-${requestCounter + 1}` } } });
+    return respond({ status: error.status, headers: error.headers, body: { error: { code: error.code, message: error.message, request_id: `mock-${requestCounter + 1}` } } });
   }
 
   async function dispatch(method: string, rawUrl: string, headers: Headers, body: unknown, form: FormData | null): Promise<Response> {
@@ -1166,7 +1479,7 @@ export function createMockServer(options: MockServerOptions = {}) {
     reset() {
       db = createDatabase();
       session = null;
-      tampered = false;
+      chainState = 'intact';
       requestCounter = 0;
     },
     /**
@@ -1186,7 +1499,11 @@ export function createMockServer(options: MockServerOptions = {}) {
     },
     /** Make chain verification report problems (auditor view). */
     setTampered(value: boolean) {
-      tampered = value;
+      chainState = value ? 'integrity_problem' : 'intact';
+    },
+    /** Simulate a verification outcome: forged events recorded by a signed checkpoint, or new / structural damage. */
+    setChainState(state: ChainVerificationView['status']) {
+      chainState = state;
     },
     get csrfToken() {
       return session?.csrf ?? null;

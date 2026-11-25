@@ -2,10 +2,13 @@
  * Split-screen extraction review.
  *
  * Left: the sandbox-rendered page image (`/api/invoices/{id}/pages/{n}` - the raw PDF never reaches the
- * browser) with an SVG overlay marking where each field was read. The server blacks out the regions of
- * bank and contact details (the fields encrypted at rest) in that image; the unredacted variant (`?view=revealed`) is requested only while an audited
- * reveal is counting down, and dropped the moment it ends. The overlay also covers those regions while
- * nothing is revealed - defence in depth should a redacted image ever arrive unredacted.
+ * browser) with an SVG overlay marking where each field was read. The sandbox blacks out the regions of
+ * bank and contact details (the fields encrypted at rest) that it *located* in that image; the unredacted
+ * variant (`?view=revealed`) is requested only while an audited reveal is counting down, and dropped the
+ * moment it ends. The overlay also covers those regions while nothing is revealed - defence in depth should
+ * a redacted image ever arrive unredacted. Masking can only cover what was located (review finding N4: a
+ * pasted image of a bank-details box once went unread), so the console never calls the preview "fully
+ * redacted": it says what was masked and points to the audited reveal for the original.
  * Right: extracted values with confidence meters; low-confidence fields and easily-confused characters
  * are marked with an icon and text as well as colour. Clerks can correct a field, giving a reason.
  */
@@ -74,9 +77,11 @@ function PageViewer({
           <img
             className="page-viewer__image"
             src={src}
-            alt={`Page ${page + 1} of ${count} of invoice ${invoice.invoice_number ?? ''}, as rendered by the analysis sandbox, with bank and contact details ${
-              revealed ? 'visible' : 'blacked out'
-            }. The extracted values are listed beside it.`}
+            alt={
+              revealed
+                ? `Unredacted preview of page ${page + 1} of ${count} of invoice ${invoice.invoice_number ?? ''}, as rendered by the analysis sandbox, with bank and contact details visible. The extracted values are listed beside it.`
+                : `Redacted preview of page ${page + 1} of ${count} of invoice ${invoice.invoice_number ?? ''}, as rendered by the analysis sandbox: the bank and contact details that the sandbox located are blacked out. The extracted values are listed beside it.`
+            }
             onError={() => {
               if (revealed) setRefusedReveal(revealUntil);
               else setFailedSrc(src);
@@ -108,9 +113,24 @@ function PageViewer({
         </svg>
       </div>
       <figcaption className="page-viewer__caption">
-        <Icon name="info" /> Outlined boxes show where each value was read; dashed outlines mark low confidence and heavy broken
-        outlines mark values where the page and the PDF text disagree. Bank and contact details on the page are{' '}
-        {revealed ? 'visible until the reveal period ends' : 'blacked out until you reveal them'}.
+        <p>
+          <Icon name={revealed ? 'eye' : 'lock'} />{' '}
+          {revealed ? (
+            <>
+              <strong>Unredacted preview:</strong> bank and contact details are visible until the reveal period ends.
+            </>
+          ) : (
+            <>
+              <strong>Redacted preview:</strong> bank and contact details that the analysis sandbox located on the page are blacked
+              out. Masking covers only what was located, so do not treat the page as fully redacted; review the original only through
+              an audited reveal.
+            </>
+          )}
+        </p>
+        <p>
+          <Icon name="info" /> Outlined boxes show where each value was read; dashed outlines mark low confidence and heavy broken
+          outlines mark values where the page and the PDF text disagree.
+        </p>
       </figcaption>
     </figure>
   );
@@ -341,7 +361,7 @@ export function ExtractionReviewPage() {
       <RevealBanner controller={reveal} />
       {!reveal.revealed && invoice.allowed_actions.includes('reveal') ? (
         <div className="reveal-cta">
-          <p>Bank and contact details are masked in the list and blacked out on the page image.</p>
+          <p>Bank and contact details are masked in the list, and those the sandbox located are blacked out on the page image.</p>
           <button
             type="button"
             className="button button--secondary"

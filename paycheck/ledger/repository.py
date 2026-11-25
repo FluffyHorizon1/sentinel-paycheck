@@ -194,9 +194,10 @@ def all_sender_addresses(conn: psycopg.Connection[Any], *, as_of: datetime | Non
 
 
 # =============================================================================================== contacts
-# Call-back number life cycle (security review round 2, N3; migration 0014): proposed PENDING_VERIFICATION (its
-# proposer, time, stated source and encrypted note), VERIFIED once its signed verification record exists
-# (paycheck.policy.contact_statement - another user, or the owner-run ledger import), RETIRED once retired (final).
+# Call-back number life cycle (security review round 2, N3; round 3, R3-1; migrations 0014, 0016): proposed
+# PENDING_VERIFICATION (its proposer, time, stated source and encrypted note, and how many independent verifiers it
+# needs), VERIFIED once the last of those signed verifications exists (paycheck.policy.contact_statement - distinct
+# approvers other than the proposer, or the owner-run ledger import), RETIRED once retired (final).
 # Only a VERIFIED number whose attestation verifies may be dialled; ``supplier_contact_guard`` keeps the rest
 # immutable.
 CONTACT_SOURCES = frozenset({"SIGNED_CONTRACT", "OFFICIAL_WEBSITE", "PUBLIC_DIRECTORY", "PRIOR_VERIFIED_CORRESPONDENCE",
@@ -221,6 +222,7 @@ class ContactRow:
     proposed_at: datetime | None = None
     verified_by: int | None = None
     retired_by: int | None = None
+    verifications_required: int = 2  # distinct approver verifications the proposal needs (fixed at proposal)
 
     @property
     def status(self) -> str:
@@ -234,7 +236,7 @@ class ContactRow:
 _CONTACT_COLUMNS = sql.SQL(
     "c.contact_id, c.public_id::text AS public_id, c.supplier_id, c.label, c.phone_ct, c.phone_bidx, "
     "c.is_callback_number, c.verified_at, c.retired_at, c.source, c.source_note_ct, c.proposed_by, c.proposed_at, "
-    "c.verified_by, c.retired_by"
+    "c.verified_by, c.retired_by, c.verifications_required"
 )
 _CONTACTS_FOR = sql.SQL(
     "SELECT {c} FROM supplier_contact c WHERE c.supplier_id = %(s)s AND (NOT %(cb)s OR c.is_callback_number) "
@@ -275,6 +277,7 @@ def _contact(row: dict[str, Any] | None) -> ContactRow | None:
         proposed_at=row["proposed_at"],
         verified_by=row["verified_by"],
         retired_by=row["retired_by"],
+        verifications_required=int(row["verifications_required"]),
     )
 
 
@@ -291,6 +294,7 @@ def insert_contact(
     proposed_by: int | None,
     proposed_at: datetime,
     is_callback_number: bool = True,
+    verifications_required: int = 2,
 ) -> ContactRow:
     """Insert a call-back number PENDING_VERIFICATION. The number is stored only as ciphertext + blind index (never
     plaintext); the proposer's note of where it was found is encrypted too (AAD bound to the row). Source
@@ -311,11 +315,11 @@ def insert_contact(
         conn,
         sql.SQL(
             "INSERT INTO supplier_contact AS c (public_id, supplier_id, label, contact_name_ct, phone_ct, phone_bidx, "
-            "is_callback_number, source, source_note_ct, proposed_by, proposed_at) "
-            "VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {c}"
+            "is_callback_number, source, source_note_ct, proposed_by, proposed_at, verifications_required) "
+            "VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {c}"
         ).format(c=_CONTACT_COLUMNS),
         (public_id, supplier_id, label, name_ct, phone_ct, bidx, is_callback_number, source, note_ct, proposed_by,
-         proposed_at),
+         proposed_at, verifications_required),
     )
     contact = _contact(row)
     if contact is None:  # pragma: no cover
@@ -353,6 +357,33 @@ def all_contacts(conn: psycopg.Connection[Any], supplier_id: int, *, callback_on
     """Every number of the supplier, whatever its status, oldest first (the views show each with its status)."""
     rows = fetch_all(conn, _ALL_CONTACTS, {"s": supplier_id, "cb": callback_only})
     return [c for c in (_contact(r) for r in rows) if c is not None]
+
+
+def contact_verifiers(conn: psycopg.Connection[Any], contact_ids: Iterable[int]) -> dict[int, list[int]]:
+    """Every user who recorded a verification of each number, oldest first (imports have none)."""
+    ids = sorted(set(contact_ids))
+    found: dict[int, list[int]] = {i: [] for i in ids}
+    if ids:
+        for row in fetch_all(conn, "SELECT contact_id, verifier_id FROM contact_verification WHERE contact_id = ANY(%s) "
+                                   "AND verifier_id IS NOT NULL ORDER BY verified_at, verification_id", (ids,)):
+            found[int(row["contact_id"])].append(int(row["verifier_id"]))
+    return found
+
+
+def callback_numbers_changed(conn: psycopg.Connection[Any], supplier_id: int, *, since: datetime,
+                             until: datetime) -> bool:
+    """Was any call-back number of the supplier proposed, verified (by any one verifier) or retired in
+    ``[since, until]``? - the e-mail compromise sequence "call our new number" of round 3 (R3-1)."""
+    row = fetch_one(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM supplier_contact c WHERE c.supplier_id = %(s)s AND c.is_callback_number AND "
+        "  (c.proposed_at BETWEEN %(a)s AND %(b)s OR c.verified_at BETWEEN %(a)s AND %(b)s "
+        "   OR c.retired_at BETWEEN %(a)s AND %(b)s)) "
+        "OR EXISTS (SELECT 1 FROM contact_verification v JOIN supplier_contact c ON c.contact_id = v.contact_id "
+        "  WHERE c.supplier_id = %(s)s AND c.is_callback_number AND v.verified_at BETWEEN %(a)s AND %(b)s) AS changed",
+        {"s": supplier_id, "a": since, "b": until},
+    )
+    return bool(row and row["changed"])
 
 
 def contacts_with_phone(conn: psycopg.Connection[Any], phone_bidx: bytes) -> list[ContactRow]:

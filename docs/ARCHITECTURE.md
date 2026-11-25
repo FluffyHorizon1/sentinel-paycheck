@@ -4,7 +4,8 @@
 flowcharts so that they render anywhere. Every component is named by its package or file; the security mechanisms are
 specified in [`SECURITY.md`](SECURITY.md), the schema in [`DATA_MODEL.md`](DATA_MODEL.md), the decisions in
 [`adr/`](adr/README.md) and the threats in [`THREAT_MODEL.md`](THREAT_MODEL.md). Behaviour described here is taken
-from the code on 25 November 2026.*
+from the code on 25 November 2026, after the fixes F1–F9 of the first security review (commit `fb6a7a9`) and the
+round-2 and stream-B fixes of the second ([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)).*
 
 ## 1. Purpose and quality goals
 
@@ -14,11 +15,11 @@ call-back to the number on file, and releases money only through two signed appr
 
 | Quality goal | Measure (proposal §5) | Architectural answer |
 |---|---|---|
-| Payment integrity | no path to payment without dual control; every payee change verified by call-back | database-enforced workflow (ADR-002), signed statements re-verified at export (ADR-005), mandatory call-back (ADR-009) |
-| Detection | ≥ 95 % of simulated mandate/spoofing attacks held, < 5 % false holds | monotone rule floors + calibrated ML (ADR-008); results in `reports/EVALUATION.md` |
+| Payment integrity | no path to payment without dual control; every payee change verified by call-back | database-enforced workflow (ADR-002), signed statements and signed mandate activations re-verified at export (ADR-005), mandatory call-back (ADR-009) |
+| Detection | ≥ 95 % of simulated mandate/spoofing attacks held, < 5 % false holds | monotone rule floors + calibrated ML (ADR-008); results in `README.md` (Evaluation) and `reports/EVALUATION.md` |
 | Latency | < 3 s from upload to decision | synchronous pipeline with a bounded sandbox and a native scorer (§7) |
-| Confidentiality of bank data | encrypted at rest, masked by default, audited reveals | field-level AEAD (ADR-003), previews redacted in the sandbox (§6) |
-| Evidence | tamper-evident history admissible in a dispute | hash-chained audit with signed checkpoints (ADR-006) |
+| Confidentiality of bank data | encrypted at rest, masked by default, audited reveals | field-level AEAD and encrypted payment files (ADR-003), previews redacted in the sandbox (§6) |
+| Evidence | tamper-evident history admissible in a dispute | hash-chained audit with a MAC per event and signed checkpoints (ADR-006) |
 
 ## 2. System context (C4 level 1)
 
@@ -98,18 +99,18 @@ uvicorn.
 | Component | Package / path | Responsibility |
 |---|---|---|
 | Application shell | `paycheck/api/app.py:create_app`, `middleware.py`, `deps.py`, `errors.py`, `routes/` | ASGI app, security middleware (request id, body limits, Origin/Fetch-Metadata/CSRF, headers), guards, start-up route audit, uniform errors, SPA serving |
-| Security core | `paycheck/auth/` (`core.py:SecurityCore.build`) | passwords, TOTP, staged sessions, lockout, rate limits, RBAC, step-up, approval signing keys, user provisioning |
+| Security core | `paycheck/auth/` (`core.py:SecurityCore.build`) | passwords, TOTP, staged sessions, the in-session budget and the anonymous login throttle with device cookies (`lockout.py`, `devices.py`), rate limits, the process-wide Argon2 memory gate (`argon2gate.py`), RBAC, step-up, approval signing keys and their revocation hook (`hooks.py`), user provisioning with single-use recovery codes (`recovery.py`), security notices (`notifications.py`) |
 | Audit | `paycheck/audit/` | hash-chained append (`chain.py`), checkpoints and witness (`checkpoints.py`), verifier (`verify.py`), PII guard (`pii.py`), queries |
 | Cryptography | `paycheck/crypto/`, `paycheck/canonical.py` | key ring and HKDF purposes, field AEAD, blind indexes, Ed25519 with domains, canonical JSON |
-| Database access | `paycheck/db/` | connection pool bound to schema `paycheck`, migrations and reference-data sync, security-core repositories |
-| Document pipeline | `paycheck/document/` (parent side: `sandbox.py`, `validate.py`, `sniff.py`; service: `service.py`; sandboxed: `worker.py`, `triage.py`, `textlayer.py`, `ocr.py`, `render.py`, `extract.py`, `visual.py`, `regions.py`, `redact.py`) | hostile-document analysis: triage, visible-text extraction, OCR, field extraction, visual cross-check, sensitive regions, PNG previews and their redacted twins; runs in the sandbox zone |
-| Provenance | `paycheck/provenance/` (`analyse_message`) | boundary trust, ARC, SPF, DKIM, DMARC, header and language findings, lookalike detection, domain age, supplier match |
+| Database access | `paycheck/db/` | connection pool bound to schema `paycheck`, migrations, reference-data sync and database hardening (`migrate.py:harden_database`), SCRAM verifiers for role passwords (`set_role_password`), security-core repositories |
+| Document pipeline | `paycheck/document/` (parent side: `sandbox.py`, `validate.py`, `sniff.py`; service: `service.py`; sandboxed: `worker.py`, `triage.py`, `textlayer.py`, `ocr.py`, `render.py`, `extract.py`, `visual.py`, `regions.py`, `unaccounted.py`, `redact.py`) | hostile-document analysis: triage, visible-text extraction, OCR, field extraction, visual cross-check, sensitive regions, PNG previews and their redacted twins; runs in the sandbox zone |
+| Provenance | `paycheck/provenance/` (`analyse_message`) | boundary walk (`received.py:find_boundary`, `internal_mta_hosts`), boundary trust, ARC, SPF, DKIM, DMARC, header and language findings, lookalike detection with the full UTS #39 skeleton (`confusables.py`), domain age, supplier match |
 | Ingestion | `paycheck/ingest/` | upload validation, quarantine and page stores, the two-transaction upload, field encryption, payee resolution, assessment persistence |
 | Ledger | `paycheck/ledger/` | suppliers, domains, contacts, mandates (encrypted, blind-indexed), supplier matching, leakage-free history, owner connection |
 | Features and ML | `paycheck/features/`, `paycheck/ml/` | 49-feature schema `fs-2`; training and evaluation (offline); signed bundle loading (`serving.py`), Python and native scorers, explanations |
 | Risk engine | `paycheck/risk/` | hard rules R1–R13 and the combination with the model (`engine.py:assess`) |
-| Workflow policy | `paycheck/policy/` | state machine, call-backs, approvals, corrections, reveals, page previews, supplier onboarding and mandates, statements and their re-verification, masked views |
-| Export | `paycheck/export/` | payment batches, UK bulk CSV with formula neutralisation, signed manifests, verified download |
+| Workflow policy | `paycheck/policy/` | state machine, signed call-backs (`callback_statement.py`), independently verified call-back numbers (`contacts.py`, `contact_statement.py`), approvals, corrections, invalidation and restatement (`invalidation.py`), the key-revocation listener (`revocation.py`), reveals, page previews, supplier onboarding and mandates, signed mandate activations (`activation.py`), user signatures (`signatures.py`), statements and their re-verification, masked views |
+| Export | `paycheck/export/` | payment batches, UK bulk CSV with formula neutralisation, encryption of the file at rest, signed manifests, verified download |
 | Retention, analytics, replay, CLI | `paycheck/retention/`, `paycheck/analytics/`, `paycheck/replay/`, `paycheck/cli.py` | retention schedule; dashboard, clusters and model card; seed and corpus replay; `paycheck` command |
 | Native scorer | `native/` | header-only C++17 PCTREE/1 parser and scorer behind a C ABI (`pc_*`) |
 | Web console | `frontend/` | React SPA; masked-by-default views, reveal countdown, call-back and approval dialogs, analytics |
@@ -118,11 +119,11 @@ uvicorn.
 
 | Boundary | Between | What crosses | Controls at the boundary | Assumption |
 |---|---|---|---|---|
-| **TB1** | Internet ↔ proxy | HTTPS requests from browsers | TLS 1.2/1.3, Host allow-list, `limit_req`, body limits, method allow-list | anything on the Internet side is hostile |
-| **TB2** | proxy ↔ API | HTTP on the internal `proxy_net` | `X-Forwarded-*` trusted only from the proxy's fixed address (`FORWARDED_ALLOW_IPS` / `Settings.trusted_proxies`); CSRF, Origin, session and RBAC checks in the API | the proxy is trusted for client addresses, nothing else |
+| **TB1** | Internet ↔ proxy | HTTPS requests from browsers | TLS 1.2/1.3, Host allow-list on `$host` and the forwarded `$http_host`, `limit_req` and `limit_conn`, body limits (JSON ≤ 128 KiB, kept in memory; uploads streamed with `Content-Length` required), method allow-list | anything on the Internet side is hostile |
+| **TB2** | proxy ↔ API | HTTP on the internal `proxy_net` | `X-Forwarded-*` trusted only from the proxy's fixed address (`FORWARDED_ALLOW_IPS` / `Settings.trusted_proxies`); CSRF, Origin, session and RBAC checks in the API — for unsafe requests the session and stored CSRF MAC before a body byte is read, upload slots and a total body deadline (B6) | the proxy is trusted for client addresses, nothing else |
 | **TB3** | API ↔ document sandbox | document bytes in; JSON and PNG previews out | process + container isolation; strict validation of everything that comes back (`validate_worker_output`, `check_png`); no secrets, no network in the sandbox | **the sandbox's output is untrusted** — it may be compromised by the document |
-| **TB4** | API ↔ database | SQL as `paycheck_app` | least-privilege grants, column grants, triggers DB-1–DB-10, TLS `verify-full` + SCRAM channel binding | a DBA (ADV5) may act outside the application; terms are re-verified cryptographically at export |
-| **TB5** | API ↔ key material | root key ring, model public key | `*_FILE` secrets, purpose-separated HKDF keys, no core dumps, no swap | the application process is trusted with the ring (no HSM) |
+| **TB4** | API ↔ database | SQL as `paycheck_app` | least-privilege grants, column grants, triggers DB-1–DB-12, functions pinned to `search_path = paycheck, pg_temp` and no `TEMPORARY` (`harden_database`), TLS `verify-full` + SCRAM channel binding | a DBA (ADV5) may act outside the application, and whoever holds the application's credentials (ADV10) can write within its grants; the database cannot verify signatures or MACs, so approvals, mandate activations, call-backs, call-back number verifications, signing keys, audit events and session tokens are signed or MAC'd with the ring or the signer's key and re-verified in Python (C20, C58–C60, C69, C80, C12) |
+| **TB5** | API ↔ key material | root key ring, model public key | `*_FILE` secrets, purpose-separated HKDF keys, no core dumps, no swap | the application process is trusted with the ring (no HSM); the ring is also what makes key certificates, import activations, audit MACs and session MACs unforgeable |
 | **TB6** | build/CI ↔ runtime | images, dependency locks, model bundles | hash-pinned locks, SBOMs, scans; models signed with an offline key and verified before parsing; rollback allow-list | CI and the registry can be attacked (ADV8) |
 | **TB7** | PayCheck ↔ bank | the signed CSV, by hand | SHA-256 + Ed25519 manifest re-verified on download; public verification document | the bank portal does not check PayCheck's signature (reconcile totals) |
 
@@ -172,50 +173,80 @@ Steps in code (`paycheck/ingest/service.py:ingest_invoice`):
 5. Provenance — `paycheck/provenance/__init__.py:analyse_message` with the directory from
    `paycheck/ledger/history.py:supplier_directory(as_of=submission)` and a per-message DNS budget.
 6. Transaction 2 — `paycheck/ingest/analysis.py`: `insert_document_analysis` (evidence without field values),
-   `insert_email_authentication` (evidence without the sender identity), supplier match
-   (`paycheck/ledger/matching.py:match_supplier`: verified address → domain → VAT → company number → conservative name;
-   a lookalike never matches), `resolve_payee` (same account as the ACTIVE mandate, an existing PROPOSED one, or a new
-   PROPOSED mandate from the invoice), `replace_fields` (confidential fields encrypted), `history_for`, `build_features`,
-   `assess`, `apply_outcome` (HELD if the assessment holds **or** the payee is PROPOSED — policy P-1).
+   `insert_email_authentication` (evidence without the sender identity); the e-mail is ignored for matching and
+   features, with reason `DOCUMENT_NOT_IN_EMAIL`, when its attachment digests do not include the uploaded document
+   (`assess_invoice`, F9); supplier match (`paycheck/ledger/matching.py:match_supplier`: verified address → domain →
+   VAT → company number → conservative name; a lookalike never matches), `resolve_payee` (same account as the
+   supplier's *verified* ACTIVE mandate — one whose signed activation does not verify counts as no mandate and raises
+   `security.signature_invalid`, F1 — an existing PROPOSED one, or a new PROPOSED mandate from the invoice),
+   `replace_fields` (confidential fields encrypted), `history_for`, `build_features`, `assess`, `apply_outcome` (HELD if
+   the assessment holds **or** the payee is PROPOSED — policy P-1 — **or** the payee is an ACTIVE mandate that has
+   never been paid — policy P-2, reason `UNPROVEN_MANDATE`, F3; "paid" only through a BATCHED historical import or an
+   item of a payment batch whose manifest signature verifies, `paycheck/ledger/repository.py:mandate_paid_before`,
+   variant A).
 7. Failure — any exception after transaction 1 moves the invoice to ANALYSIS_FAILED with a `FailureReason`
    (`timeout`, `resource_limit`, `schema_violation`, `bad_preview`, `model_integrity`, `internal_error`, …); only the
    exception type and SQLSTATE are logged.
 
 ### 5.2 Held-invoice resolution
 
+Since round 2 every call-back outcome is its performer's signed attestation, made after step-up (N1, C69), and only
+authentic call-backs count; the sign-offs commit to the call-backs they relied on (approval statement v2, C70). The
+number dialled is one that a FINANCE_APPROVER other than its proposer verified from an independent source and signed
+for (N3, C80), re-verified before each call-back; the supplier's creator, the number's proposer and verifier and the
+payee mandate's proposer never confirm (C81). Until an invoice is paid, a sign-off by a key revoked since does not
+count, and the revocation itself restates the invoice (round 2, C; C83).
+
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Clerk (maker)
+    actor U as Uploader (clerk)
+    actor C1 as First caller
+    actor C2 as Second caller
     actor A as Approver (checker)
     participant API
-    participant DB as PostgreSQL (DB-1 to DB-10)
-    C->>API: POST /reveal purpose callback
+    participant DB as PostgreSQL (DB-1 to DB-12)
+    C1->>API: POST /reveal purpose callback
     API->>DB: per-user advisory lock, count reveals in the window, decrypt, bank_details.revealed
-    API-->>C: details and the verified numbers on file, never the invoice's numbers
-    C->>C: telephone the supplier on the number on file
-    C->>API: POST /callback with contact_id, outcome, six checks, spoke_to, state_version
-    API->>DB: lock invoice, contact belongs to the supplier, bind payee mandate and amount, encrypt notes
-    alt CONFIRMED
-        API->>DB: HELD to VERIFIED (DB-3 re-checked by the trigger)
+    API-->>C1: details and the verified numbers on file (attestations re-verified), never the invoice's numbers
+    C1->>C1: telephone the supplier on a verified number on file
+    C1->>API: POST /callback with contact_id, outcome, six checks, spoke_to, state_version, password and TOTP
+    API->>API: pre-check, then step-up on an idle connection
+    API->>DB: lock invoice, number VERIFIED for the supplier and its attestation valid, caller none of uploader, creator, number proposer or verifier, payee proposer or earlier confirmer, bind payee mandate and amount, encrypt notes
+    API->>DB: sign the call-back statement (Ed25519, caller's certified key, PAYCHECK-CALLBACK-V1); callback_statement_guard binds it to the row
+    alt CONFIRMED, payee change (P-1/P-2) and first confirmation
+        API->>DB: HELD to HELD (one of two; callback_sod_guard, invoice_callback_guard)
+        C2->>API: POST /callback CONFIRMED (a different user, not the uploader)
+        API->>DB: HELD to VERIFIED (DB-3 re-checked by the triggers)
+    else CONFIRMED, any other hold
+        API->>DB: HELD to VERIFIED (DB-3 re-checked by the triggers)
     else DENIED
-        API->>DB: PROPOSED mandate REJECTED, invoice REJECTED, security.callback_denied
+        API->>DB: never-paid payee mandate REJECTED (PROPOSED, or ACTIVE unproven), its other unpaid invoices pulled back, invoice REJECTED, security.callback_denied
     else NO_ANSWER
         API->>DB: HELD to HELD (state_version bump)
     end
-    C->>API: POST /approvals stage 1 with password and TOTP
+    U->>API: POST /approvals stage 1 with password and TOTP
     API->>API: pre-check state, version and SoD, then step-up on an idle connection
-    API->>DB: lock, re-check, sign the canonical statement (Ed25519), VERIFIED to STAGE1_APPROVED
+    API->>DB: lock, re-check (authentic call-backs only), sign the statement v2 committing to them (Ed25519, certified key), VERIFIED to STAGE1_APPROVED
     A->>API: POST /approvals stage 2 with acknowledged_reasons, password and TOTP
-    API->>API: SoD pre-check (not maker, uploader or call-back performer), else 403 and approval.denied
-    API->>DB: lock invoice, supplier, mandates, acknowledgement coverage (DB-10), sign
-    API->>DB: STAGE1_APPROVED to AUTHORISED (DB-2), supersede ACTIVE, activate PROPOSED (DB-8)
+    API->>API: SoD pre-check (not maker, uploader, call-back confirmer or corrector of the terms), else 403 and approval.denied
+    API->>DB: lock invoice, supplier, mandates, acknowledgement coverage (DB-10), sign (approval_sod_guard re-checks)
+    API->>DB: STAGE1_APPROVED to AUTHORISED (DB-2), sign the activation statement, supersede ACTIVE, activate PROPOSED (DB-8, record required at commit)
 ```
 
-Code: `paycheck/policy/reveal.py:reveal`, `paycheck/policy/callbacks.py:record_callback`,
-`paycheck/policy/approvals.py:approve` → `_sign_and_apply` → `_activate_payee_mandate`. A field correction before
+Code: `paycheck/policy/reveal.py:reveal`, `paycheck/policy/contact_statement.py:contact_dialable`,
+`paycheck/policy/callbacks.py:record_callback`,
+`paycheck/policy/approvals.py:approve` → `_sign_and_apply` → `_activate_payee_mandate` →
+`paycheck/policy/activation.py:sign_user_activation`. The stage-1 approver may be the uploader or one of the callers;
+the checker may be none of them, so a payee change involves at least four distinct people (the minimum is pinned by
+`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_stays_four`). Before any of this the supplier's
+number was proposed and then verified by an approver other than its proposer (`paycheck/policy/contacts.py:verify_contact`,
+step-up, `PAYCHECK-CONTACT-VERIFICATION-V1`). Stage 1 of a VERIFIED and stage 2 of a STAGE1_APPROVED invoice re-derive
+the evidence the state claims; a forced state is refused and raises a critical `security.signature_invalid` (C84).
+The export pays a never-paid mandate only `new_payee_cooling_off_hours` (24) after its activation (C85). A field correction before
 AUTHORISED (`paycheck/policy/corrections.py:correct_field`) first invalidates live approvals and call-backs in the same
-transaction (DB-4), then re-runs the sandbox outside the transaction and re-scores as of the submission time. Lock order
+transaction (DB-4), then re-runs the sandbox outside the transaction and re-scores as of the submission time; a
+mandate it proposes is attributed to the corrector, who can then give neither its activation nor stage 2 (F5). Lock order
 is invoice → supplier → mandates everywhere, so concurrent analyses and activations cannot deadlock; two checkers
 racing are serialised by the row lock and the loser receives `409`.
 
@@ -232,25 +263,26 @@ sequenceDiagram
     API->>API: step-up on an idle connection
     API->>DB: Tx: AUTHORISED invoices FOR UPDATE in id order
     loop every invoice
-        API->>DB: payment_problems: both signatures, statements rebuilt and byte-compared, SoD, call-back, mandate ACTIVE
+        API->>DB: payment_problems: both signatures by certified keys, statements rebuilt and byte-compared, SoD, committed call-backs authentic and sufficient, payee's signed activation
     end
     alt any problem
         API->>DB: roll back, then a separate Tx appends security.signature_invalid per invoice
         API-->>A: 500 INTEGRITY_FAILURE, the whole batch is refused
     else all valid
         API->>API: decrypt payees in memory, render UK bulk CSV (QUOTE_ALL, CRLF, formulas neutralised)
-        API->>FS: write the file named by its SHA-256 (O_EXCL, 0600)
-        API->>API: sign the canonical manifest (PAYCHECK-PAYMENT-BATCH-V1)
+        API->>API: encrypt the CSV (AES-256-GCM, AAD bound to the batch)
+        API->>FS: write the ciphertext named by its SHA-256 (O_EXCL, 0600)
+        API->>API: sign the canonical manifest binding the plaintext's SHA-256 (PAYCHECK-PAYMENT-BATCH-V1)
         API->>DB: payment_batch and items (DB-5), AUTHORISED to BATCHED, export.created, commit
         API-->>A: 201 ExportView
     end
     A->>API: GET /exports/id/file
-    API->>FS: bounded O_NOFOLLOW read, SHA-256 equals manifest, signature verified
+    API->>FS: bounded O_NOFOLLOW read, ciphertext matches its name, decrypt, plaintext SHA-256 equals the batch, signature verified
     API->>DB: export.downloaded (or security.signature_invalid and 500)
     API-->>A: text/csv attachment
 ```
 
-Code: `paycheck/export/service.py:create_batch` → `_create`, `download`; `paycheck/export/csvfile.py:render_csv`,
+Code: `paycheck/export/service.py:create_batch` → `_create`, `download` (`_read_file`, `file_context`); `paycheck/export/csvfile.py:render_csv`,
 `neutralise` (CWE-1236: leading `= + - @`, tab, CR, full-width `=`, bidi controls); `paycheck/export/manifest.py`. The
 signature document `GET /api/exports/{id}/signature` lets anyone verify the manifest independently. A concurrent second
 export waits on the row locks and then finds nothing payable (`409`).
@@ -272,9 +304,15 @@ flowchart LR
   reveal --> client
   pages -->|"default: n.redacted.png only"| client
   pages -->|"n.png: view=revealed, within the audited window"| client
-  dec --> csv["render_csv<br/>(payment CSV, plaintext at rest, 0600)"]
-  csv --> client
+  dec --> csv["render_csv<br/>(payment CSV in API memory)"]
+  csv --> sealed["exports/: AES-256-GCM ciphertext,<br/>AAD bound to the batch (0600)"]
+  sealed -->|"download: decrypt, verify digest and manifest"| client
 ```
+
+Since round 2 the sandbox also reads and paints content drawn without a text layer — images and annotation
+appearances on text-layer pages, found by a render diff — and paints whole whatever it cannot read
+(`drawn-content-not-read`; N4, C74, `paycheck/document/unaccounted.py`); what redaction still does not cover is listed
+in [`SECURITY.md`](SECURITY.md) §7. The flow of bytes is unchanged: painted in the sandbox, never decoded by the API.
 
 **Plaintext in memory.** Bank details exist in clear only inside these code paths:
 
@@ -287,23 +325,25 @@ flowchart LR
 | Read views | `paycheck/policy/views.py:invoice_detail`, `supplier_summary`, `supplier_detail`, `contact_view` (decrypt, then `paycheck/policy/masking.py`) | masked display and the character-level mandate diff |
 | Audited reveal | `paycheck/policy/reveal.py:reveal` → `paycheck/policy/views.py:reveal_view` | the only JSON response that carries unmasked values |
 | Operator input | `paycheck/policy/suppliers.py:create_supplier`, `propose_mandate` (request body → `insert_mandate` / `add_contact`); `paycheck/policy/corrections.py:correct_field` → `normalise_correction` | new or corrected details, encrypted before the insert |
-| Payment export | `paycheck/export/service.py:_payable` (`decrypt_mandate`) → `paycheck/export/csvfile.py:render_csv` | the file the bank needs |
+| Payment export | `paycheck/export/service.py:_payable` (`decrypt_mandate`) → `paycheck/export/csvfile.py:render_csv` → `encrypt_field`; on download `_read_file` (`decrypt_field_bytes`) | the file the bank needs |
 | Development seed | `paycheck/replay/seed.py:seed_ledger` | synthetic fixtures only |
 
 `BankDetails.__repr__` is redacted (`paycheck/banking.py`), the audit PII guard refuses bank details, evidence JSON is
 stripped of field values (`paycheck/ingest/analysis.py:document_evidence`), and logs carry ids, exception types and
 SQLSTATEs only. Python cannot reliably zero these values after use (ASVS 8.3.6, [`SECURITY.md`](SECURITY.md) §13).
 
-**Plaintext at rest — the exceptions.** Three file stores hold bank details in clear, protected by file-system
+**Plaintext at rest — the exceptions.** Two file stores hold bank details in clear, protected by file-system
 permissions (0600 files, 0700 directories owned by the service uid) and container isolation, not by encryption:
 (1) the quarantined original documents and `.eml` files (`<data_dir>/quarantine`, kept six years and 90 days
 respectively); (2) the unredacted PNG previews (`<data_dir>/pages/<sha256>/<n>.png`, stored beside the sandbox-painted
-`<n>.redacted.png`);
-(3) the payment CSVs (`<data_dir>/exports`), which must contain sort codes and account numbers for the bank. The
-retention job deletes `.eml` files and payment CSVs after 90 days (`payment_batch.file_purged_at`, migration `0005`;
-a later download is refused with `404` and audited) and originals and previews after six years
-([`OPERATIONS.md`](OPERATIONS.md) §7). Encrypted volumes or per-file AEAD are the recommended mitigation
-([`SECURITY.md`](SECURITY.md) §14, R5).
+`<n>.redacted.png`). The payment CSVs (`<data_dir>/exports`), which must contain sort codes and account numbers for
+the bank, are AES-256-GCM ciphertext at rest since the security review (C68): the file is named by the ciphertext's
+SHA-256, its AAD binds it to the batch's public id, and it exists in clear only in API memory while it is rendered or
+downloaded. The retention job deletes `.eml` files and payment CSVs after 90 days (`payment_batch.file_purged_at`,
+migration `0005`; a later download is refused with `404` and audited) and originals and previews after six years
+([`OPERATIONS.md`](OPERATIONS.md) §7). Encrypted volumes or per-file AEAD for the two plaintext stores are the
+recommended mitigation ([`SECURITY.md`](SECURITY.md) §14, R5). Backups are signed and then encrypted to an offline
+recipient key ([`OPERATIONS.md`](OPERATIONS.md) §8).
 
 ## 7. Performance design
 
@@ -323,6 +363,10 @@ that the clerk sees the outcome at once and no queue or worker fleet has to be s
 
 **Design decisions behind the budget.**
 
+* *Bounded credential checks.* Every Argon2id computation passes one process-wide memory gate (256 MiB = four
+  64 MiB computations, 16 waiters, 2 s), so a flood of logins or step-ups gets `503 SERVICE_BUSY` at once instead of
+  exhausting memory; one production verification takes about 0.26 s on the 2-vCPU host, so an instance with
+  `cpus: 1.0` sustains roughly 2–4 credential checks per second (`docs/handoff/auth-round2.md` §1, B3).
 * *Nothing slow inside a transaction.* The sandbox, the step-up Argon2 and DNS run with no transaction open; the
   database terminates sessions idle in a transaction after 30 s (`paycheck/db/__init__.py:Database`). The two-transaction
   upload makes the upload durable first, so a timeout or crash leaves a re-analysable RECEIVED/ANALYSIS_FAILED invoice.
@@ -334,7 +378,8 @@ that the clerk sees the outcome at once and no queue or worker fleet has to be s
 * *Native scorer.* The header-only C++17 scorer (`native/include/paycheck/pctree.hpp`) is allocation-free and
   `noexcept` on the hot path; the ctypes binding copies one row into a fixed-size buffer and rounds it to float32 once
   per call. It is 10–18× faster per classifier call than the Python scorer and bit-identical to it, and it is used only
-  after a parity check on adversarial probes (CITY2160 hot path; [`adr/ADR-007-signed-pctree-native-scorer.md`](adr/ADR-007-signed-pctree-native-scorer.md)).
+  if its library passes the descriptor-based loading policy (B9) and after a parity check on adversarial probes (NaN or
+  infinity counts as an infinite gap; every accepted model's outputs are bounded, B8) (CITY2160 hot path; [`adr/ADR-007-signed-pctree-native-scorer.md`](adr/ADR-007-signed-pctree-native-scorer.md)).
 * *Bounded DNS.* At most `dns_max_queries_per_message` (40) queries with per-stage reservations and time budgets. With
   live DNS the SPF stage may take up to max(20 s, 4 × `dns_timeout_s`) — the floor RFC 7208 §4.6.4 asks for — so the 3 s
   target depends on resolver latency in production; use a local caching, validating resolver.
@@ -359,6 +404,7 @@ the shared rate-limit store noted in [`SECURITY.md`](SECURITY.md) §3.5.
 | [ADR-008](adr/ADR-008-hybrid-risk-engine.md) | Hybrid risk engine: monotone rule floors + calibrated ML |
 | [ADR-009](adr/ADR-009-mandatory-callback.md) | Mandatory out-of-band call-back to the number on file for every mandate change |
 | [ADR-010](adr/ADR-010-independent-email-authentication-arc.md) | Independent e-mail authentication with ARC trust modes |
+| [ADR-011](adr/ADR-011-signed-callbacks-and-verified-numbers.md) | Call-backs are signed attestations, sign-offs commit to them, numbers are verified independently, and only provable payments count |
 
 ## References
 

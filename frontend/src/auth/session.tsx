@@ -100,6 +100,13 @@ export interface SessionContextValue {
   /** One-off message for the sign-in page ("You were signed out…"). */
   notice: string | null;
   clearNotice: () => void;
+  /**
+   * True when this tab has just completed a sign-in (a pre-MFA stage became `mfa_verified` here), not when
+   * an existing session was picked up by a reload - the cue for the security notices after sign-in. Kept in
+   * memory only; cleared by {@link SessionContextValue.dismissSignInNotices} and when the session ends.
+   */
+  signInCompleted: boolean;
+  dismissSignInNotices: () => void;
   login: (username: string, password: string) => Promise<SessionInfo>;
   verifyMfa: (code: string) => Promise<SessionInfo>;
   confirmEnrolment: (code: string) => Promise<SessionInfo>;
@@ -121,6 +128,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [idleDeadline, setIdleDeadline] = useState<number | null>(null);
   const [absoluteDeadline, setAbsoluteDeadline] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [signInCompleted, setSignInCompleted] = useState(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const stageRef = useRef<SessionStage>('anonymous');
   const endingRef = useRef(false);
@@ -135,9 +143,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const apply = useCallback((info: SessionInfo) => {
     const parsed = parseSession(info);
+    const before = stageRef.current;
     setCsrfToken(parsed.stage === 'anonymous' ? null : parsed.csrf_token);
     stageRef.current = parsed.stage;
     setSession(parsed);
+    if (parsed.stage === 'anonymous') setSignInCompleted(false);
+    else if (parsed.stage === 'mfa_verified' && before !== 'mfa_verified' && before !== 'anonymous') setSignInCompleted(true);
     if (parsed.stage === 'anonymous') {
       setIdleDeadline(null);
       setAbsoluteDeadline(null);
@@ -164,8 +175,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (reason === 'user' || reason === 'idle' || reason === 'absolute' || reason === 'signin-timeout') {
           // Revoke server-side too; failure (e.g. already expired) still ends the local session.
           await api.logout().catch(() => undefined);
-          // The logout response carries Clear-Site-Data: "storage", which also wipes the (non-sensitive)
-          // display preferences - a high-contrast user would lose their theme at every sign-out.
+          // The logout response carries Clear-Site-Data: "cache", "storage" - not "cookies", so the device
+          // cookie that protects this browser's sign-ins survives; the session cookie is expired by the
+          // server itself, and nothing here relies on cookies being cleared (the console never reads them).
+          // "storage" also wipes the (non-sensitive) display preferences - a high-contrast user would lose
+          // their theme at every sign-out - so they are written back.
           restorePreferences();
         }
       } finally {
@@ -271,6 +285,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const clearNotice = useCallback(() => {
     setNotice(null);
   }, []);
+  const dismissSignInNotices = useCallback(() => {
+    setSignInCompleted(false);
+  }, []);
 
   const value = useMemo<SessionContextValue>(() => {
     const roles: ReadonlySet<Role> = new Set(session.user?.roles ?? []);
@@ -284,6 +301,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       absoluteDeadline,
       notice,
       clearNotice,
+      signInCompleted,
+      dismissSignInNotices,
       login,
       verifyMfa,
       confirmEnrolment,
@@ -291,7 +310,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       changePassword,
       refresh,
     };
-  }, [ready, session, idleDeadline, absoluteDeadline, notice, clearNotice, login, verifyMfa, confirmEnrolment, logout, changePassword, refresh]);
+  }, [ready, session, idleDeadline, absoluteDeadline, notice, clearNotice, signInCompleted, dismissSignInNotices, login, verifyMfa, confirmEnrolment, logout, changePassword, refresh]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

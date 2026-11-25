@@ -59,9 +59,10 @@ from paycheck.errors import SeparationOfDutiesViolation, StateConflict, Validati
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.ledger.repository import new_public_id
+from paycheck.policy.acknowledgements import stage2_acknowledgements
 from paycheck.policy.actions import stage2_blocker
 from paycheck.policy.activation import sign_user_activation
-from paycheck.policy.assessment import assessment_reason_codes, required_acknowledgements
+from paycheck.policy.assessment import assessment_reason_codes
 from paycheck.policy.audit_events import AuditEvents
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import (
@@ -155,12 +156,13 @@ def _check(
             if problems:
                 raise EvidenceMissing("The stage-1 approval no longer verifies (or its signer's key was revoked); the "
                                       "invoice cannot be authorised.", problems=problems)
-    allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {
-        c.value for c in required_acknowledgements(conn, invoice.current_assessment_id)}
+    # Re-derived now (R3-1): a call-back number changed after the analysis must be acknowledged too.
+    required = stage2_acknowledgements(conn, context, invoice)
+    allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {c.value for c in required}
     if any(code.value not in allowed for code in acknowledged):
         raise ValidationFailed("Only reasons listed on the current risk assessment can be acknowledged.")
     if stage == 2 and decision is ApprovalDecision.APPROVE:
-        missing = [c for c in required_acknowledgements(conn, invoice.current_assessment_id) if c not in set(acknowledged)]
+        missing = [c for c in required if c not in set(acknowledged)]
         if missing:
             raise ValidationFailed("Every required risk must be acknowledged before stage-2 approval.")
         if invoice.amount_pence is None or invoice.supplier_id is None or invoice.payee_mandate_id is None:

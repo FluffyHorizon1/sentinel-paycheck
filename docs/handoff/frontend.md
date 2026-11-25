@@ -58,7 +58,16 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 - Idle timeout mirrors the server's 15 minutes from the last API activity, with an `alertdialog` 2 minutes before
   ("Stay signed in" calls `GET /auth/session`, which slides the server timer); the 8-hour absolute limit is
   announced 10 minutes ahead. Sign-out in one tab signs out all tabs (BroadcastChannel carries only event names
-  and timestamps). Display preferences survive the logout's `Clear-Site-Data: "storage"`.
+  and timestamps). Logout answers `Clear-Site-Data: "cache", "storage"` - not `"cookies"`, so the device cookie
+  survives; the server expires the session cookie itself, and nothing in the console relies on cookies being
+  cleared (it never reads them). Display preferences are written back after the `"storage"` wipe.
+- After an authenticator reset the user signs in with the one-time recovery code as the password (case, spaces
+  and dashes ignored), lands on `password_change_required`, enters the code again as the current credential,
+  then enrols; an account that kept its authenticator does the TOTP first. The session does not say which kind
+  of administrator-issued credential was used, so the change page names both ("Temporary password or recovery
+  code"). A used or expired code is the plain 401, worded so it covers both cases without saying which.
+- After a sign-in completed in this tab (not after a reload), `SignInNotices` shows `GET /auth/notices`: the
+  previous sign-in and every change since it; the Account page lists the last 30 days (section 12, batch 3).
 - Sign-in steps before MFA completes (`password_change_required`, `mfa_enrolment`, `password_verified`) have the
   server's fixed pre-MFA lifetime (`session_pre_mfa_minutes`, 15 by default, not extended by activity).
   `SignInTimeLimit` (src/auth/) takes the deadline from `idle_expires_at`/`absolute_expires_at`, states it as a clock
@@ -75,10 +84,15 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 | Strict CSP + Trusted Types | Build injects a `default-src 'self'` CSP meta tag (no `unsafe-inline`); no inline scripts or style attributes | `tests/dist`; e2e loads the production build under the CSP **and** `require-trusted-types-for 'script'` with zero violations |
 | Server SVG never parsed into the DOM | MFA QR shown only as `<img src="data:image/svg+xml;base64,…">` after a bounded shape check | test with a script-bearing QR |
 | Bank details masked by default | Reveal needs a stated purpose (audited server-side), re-masks at `expires_in_seconds` (capped at 300 s) against the wall clock, "Mask now", cleared on invoice change | mandate tests with fake timers |
-| Page previews redacted | Default `GET …/pages/{n}` is the server-redacted image; `?view=revealed` is requested only while the reveal countdown runs and dropped when it ends (a refused/403 revealed image falls back to the redacted one); the on-screen covers over bank and contact regions stay as defence in depth | page-preview tests (URL switching, fallback, no account digits in the default image) |
-| Callback integrity | Callback dialog lists only `callback_contacts`; full numbers only from a `purpose="callback"` reveal and only for ids already on file in E.164 form; the invoice's own phone is never shown | callback tests |
+| Page previews redacted | Default `GET …/pages/{n}` is the server-redacted image; `?view=revealed` is requested only while the reveal countdown runs and dropped when it ends (a refused/403 revealed image falls back to the redacted one); the on-screen covers over bank and contact regions stay as defence in depth. The preview is never called fully redacted (N4): "Redacted preview: bank and contact details that the analysis sandbox located on the page are blacked out. Masking covers only what was located, so do not treat the page as fully redacted; review the original only through an audited reveal." | page-preview tests (URL switching, fallback, no account digits in the default image, wording) |
+| One-time recovery code (auth round 2) | `reset-mfa` answers the user view plus `recovery_code`: shown once in `RecoveryCodeDialog` (hand-over steps, expiry time, "old password no longer works", copy on request); the code lives only in the dialog's state and is dropped on close and unmount; the list stores `withoutRecoveryCode()` (an allow-list); never in a URL, router state, notice, announcement or log; Escape cannot discard it | admin tests (shown once, copy, not in DOM/live regions/history after close, focus return, allow-list), axe |
+| Security notices (auth round 2) | `GET /auth/notices` after each sign-in in this tab: previous sign-in, every change since, time and network; dismissible (memory only); full list on the Account page with "New since your previous sign-in" | notices tests, axe |
+| Callback integrity | Callback dialog lists only `callback_contacts` that are `VERIFIED` with a verification signature that verifies (never pending or retired numbers, whatever the server includes); full numbers only from a `purpose="callback"` reveal and only for ids among those verified numbers, in E.164 form; the invoice's own phone is never shown; with no verified number the action is unavailable and links to the supplier record | callback tests |
+| Signed call-backs (round 2) | Every outcome needs step-up (password + fresh TOTP, cleared before the request is sent; uniform wording for wrong password / reused code, lockout says the account was signed out everywhere); the dialog says in one sentence what is being signed; the history shows each record's signature status and key fingerprint, and a record whose signature does not verify (or was never signed) is marked "Not counted", explained in a danger alert and listed as not counted in the progress panel | callback tests (step-up, error mapping, cleared secrets, invalid and unsigned records) |
+| Verified call-back numbers (round 2) | Supplier page lists every number (status, masked number, source, proposer, verifier, verification signature); add (independent source + note), verify (approvers only, own source + note + step-up, never one's own proposal - `aria-disabled` with the reason), retire (reason); source notes and reasons are write-only | supplier contact tests (role gating, proposer cannot verify, validation, step-up, 409 reload, API refusals) |
+| Audit integrity view (round 2) | Verification status `intact` / `known_anomalies` (amber, never an all-clear: forged events exist but signed checkpoints recorded them) / `integrity_problem`; per-class totals; each problem's class and "Recorded by checkpoint #N"; each checkpoint's version, re-verified segment and signed anomaly runs - shown only when its own signature verifies | audit tests, axe on both non-intact states |
 | Dual control UX | Only `allowed_actions` are offered; `state_version` on every mutation; 409 reloads and explains; step-up secrets cleared after every attempt | approval/conflict tests |
-| Independent call-backs | Progress from `callbacks_required`/`callbacks_confirmed` ("1 of 2 independent call-backs confirmed – a different colleague must make the second call", with who confirmed each); call-back greyed out (`aria-disabled` + reason) for the uploader and anyone who already confirmed; the stage-2 signature greyed out, with the server's wording, for the stage-1 maker, the uploader and any confirmer (a confirmer may sign stage 1); the server enforces the same rules | call-back tests (UI and API refusals) |
+| Independent call-backs | Progress from `callbacks_required`/`callbacks_confirmed` ("1 of 2 independent call-backs confirmed – a different colleague must make the second call", naming only confirmers whose signature verifies); call-back greyed out (`aria-disabled` + reason) for the uploader and anyone with a confirmation in their name, also when the server left the action out; a number the user added or verified is flagged in the dialog and a confirmation through it is not sent; rules the console cannot see (the supplier's creator, the payee mandate's proposer) show the server's 403 message; the stage-2 signature greyed out, with the server's wording, for the stage-1 maker, the uploader and any confirmer (a confirmer may sign stage 1); the server enforces the same rules | call-back tests (UI and API refusals) |
 | Document tampering visible | `visual_check` override/hidden-candidate → danger alert naming fields, header flag, broken outline on the page image; `unconfirmed` → eyes-on prompt | evidence tests |
 | Supply chain | 3 runtime dependencies; exact versions; lockfile; `.npmrc` `ignore-scripts`, `engine-strict`, `save-exact` | `npm audit`: 0 vulnerabilities |
 | No source maps or mock code shipped | `sourcemap: false`; mock behind compile-time constant | `tests/dist` (also with `VITE_USE_MOCKS=1` forced on) |
@@ -86,8 +100,8 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 
 ## 6. Accessibility (summary)
 
-Target WCAG 2.2 AA; see `frontend/ACCESSIBILITY.md`. axe-core: 0 serious/critical violations on 32 views and
-dialogs; design-token contrast proven for 51 pairs in both themes; reflow at 320 px and visible focus checked in
+Target WCAG 2.2 AA; see `frontend/ACCESSIBILITY.md`. axe-core: 0 serious/critical violations on 45 views and
+dialogs (46 states); design-token contrast proven for 55 pairs in both themes; reflow at 320 px and visible focus checked in
 Chrome. Key features: skip link, landmarks, focus management on navigation and in dialogs, error summaries,
 live-region announcements, idle warning with extension, scoped/disableable shortcuts, consistent help, paste
 and password managers everywhere, high-contrast theme, reduced motion, charts with text equivalents and tables.
@@ -95,23 +109,25 @@ and password managers everywhere, high-contrast theme, reduced motion, charts wi
 ## 7. Contract mirroring (drift tests)
 
 `tests/contract` parses the Python source and fails when the mirrors drift: enums and `REASON_CATALOG`
-(`contracts.py`), every schema class and field and every `Literal` (`api/schemas.py`), `FEATURE_SPECS`, status →
-error-code fallbacks and a message for every server error code, a label for every `DOCUMENT_RISK_FLAGS` value
-and for every audit action the server appends. These tests turn red when the back end adds vocabulary; the fix
+(`contracts.py`), every schema class and field and every `Literal` (`api/schemas.py` and `api/schemas_auth.py`,
+inheritance resolved across both), `FEATURE_SPECS`, status → error-code fallbacks and a message for every server
+error code (including those the request middleware writes directly, e.g. `REQUEST_TIMEOUT`, and the edge
+proxy's JSON bodies), a label for every `DOCUMENT_RISK_FLAGS` value and for every audit action the server
+appends, and a sentence for every `NOTICE_ACTIONS` entry (`auth/notifications.py`). These tests turn red when the back end adds vocabulary; the fix
 is to add the mirror or label. At run time unknown reason codes, flags, actions and enum values still render
 safely (shown as their identifier, with a generic explanation where an acknowledgement is required).
 
-## 8. Results (this checkout, 2026-11-25)
+## 8. Results (this checkout, 2026-11-25, after round 2 batch 3)
 
 | Command | Result |
 |---|---|
 | `npm run lint` | 0 problems (`--max-warnings=0`; typescript-eslint strict-type-checked, jsx-a11y strict, react-hooks) |
 | `npm run typecheck` | 0 errors (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) |
-| `npm test` | 350 tests in 23 files passed (includes 32 axe checks, 92 contract-drift checks, 102 token-contrast checks) |
+| `npm test` | 443 tests in 27 files passed (includes 45 axe tests covering 46 states, 110 contract-drift checks, 112 token-contrast checks) |
 | `npm run build` | passes; then `tests/dist` 7/7 (no mock code or source maps, CSP present, no eval, forced-mocks build clean) |
-| `npm run test:e2e` | 7/7 in Chrome 153 (main journeys, forced password change, tampered PDF, 320 px reflow, focus, CSP + Trusted Types) |
-| `npm audit --audit-level=high` | 0 vulnerabilities |
-| Bundle | 25 JS chunks, 511.5 KiB raw / 168.9 KiB gzip in total; first load (entry + React + router) about 103 KiB gzip; CSS about 40 KiB / 8 KiB gzip |
+| `npm run test:e2e` | 7/7 in Chrome 153 (main journeys - now with the security notices after sign-in - forced password change, tampered PDF, 320 px reflow, focus, CSP + Trusted Types) |
+| `npm audit --audit-level=high` | 0 vulnerabilities (not re-run in round 2: no dependency changed) |
+| Bundle | 26 JS chunks, 559.7 KiB raw / 183.3 KiB gzip in total; first load (entry + React + router) about 110 KiB gzip; CSS about 43 KiB / 9 KiB gzip |
 
 ## 9. Back-end must-match items and requests
 
@@ -121,6 +137,23 @@ is a 403; `POST /auth/password` rotates the session (the console re-reads it); `
 `ExtractedFieldView.page` and `bbox` is normalised with a top-left origin; `mandate_history` carries `id`,
 `version`, `status`, `source`, `proposed_at`, `proposed_by(_id)`, `activated_at/by`, `superseded_at`;
 `RevealResponse.callback_contacts` is empty unless the purpose is `callback`.
+
+Round 2, relied on (all present in `schemas.py` now): `CallbackContactView.proposed_by`/`verified_by` are `UserRef | null`
+(their ids drive "you added/verified this number" and "the proposer cannot verify"); an imported number is `VERIFIED`
+with `verified_by: null` and `source: "HISTORICAL_IMPORT"`; `CallbackView.key_fingerprint` is `"unsigned"` or
+`"uncertified"` when there is no certified key (worded, not shown as a hash); `InvoiceDetail.callback_contacts` may
+contain any status (the console filters); verify/retire of a number that is no longer pending / already retired is a
+409 (reload + explain); separation-of-duties refusals carry a specific, PII-free message (shown as sent);
+`SERVICE_BUSY` (503 + `Retry-After`) is worded with the wait.
+
+Authentication round 2, relied on: `POST /admin/users/{id}/reset-mfa` returns `AdminRecoveryView` (the only
+console path that returns a code; the break-glass `paycheck user reset-password` prints its code in the terminal);
+the code is accepted at login whatever its case and separators, once, until `recovery_code_expires_at`, and again
+as `current_password` only from the session that redeemed it; an expired or used code is the plain 401;
+`GET /auth/notices` is available to every fully signed-in user and `previous_sign_in_at` is the completed sign-in
+before the current session; a login `423` carries `Retry-After` (the console words the wait from it); `408
+REQUEST_TIMEOUT` and the edge's `411` carry the JSON error body (a body-less 408 or 411 still maps to the same
+code); `locked_until` covers every sign-in block of the account and `unlock` clears them all.
 
 Also relied on: page previews are redacted by default (`paycheck.policy.pages`: every `ENCRYPTED_FIELDS` region
 blacked out) and `?view=revealed` is served only within the user's audited reveal window (else 403, audited as
@@ -143,6 +176,11 @@ Requests:
   to the browser); the server's answer is authoritative.
 - ESLint is pinned to 9.39 (eslint-plugin-react-hooks 5.2 and jsx-a11y peer ranges); plan the move to ESLint 10.
 - The idle timer is driven by API activity in this tab and others (not by key presses), matching the server.
+- `SessionInfo` does not say whether the forced password change follows a recovery code or a temporary password,
+  so the copy covers both; a field such as `credential: "recovery_code" | "temporary_password"` would let the page
+  tailor it. Security notices are dismissed per tab, in memory; a reload of a running session does not show them
+  again (the Account page always does). The console has one polite live region, so the notices announcement waits
+  1.2 s for the page's own "loaded" announcement instead of replacing it.
 
 ## 11. Changes for the lead's additive API round
 
@@ -177,3 +215,133 @@ applied; (c) `ChainProblem.kind` `mac_invalid` labelled as tampering, with an ex
 (d) account holder names are shown exactly as sent (masked by default; the mock masks them as `A*** O*****`). The
 contract parser now reads Python annotations that wrap over several lines. The mock implements the two-person rule,
 the uploader/confirmer refusals and the stage-2 confirmer exclusion (with the server's messages).
+
+## 12. Round 2 (security review round 2)
+
+Contract: `docs/specs/API.md` ("Step-up", the call-back, approvals, supplier-contact and export rows, the reveal
+section, "Call-back and call-back number models"), the audit models in `paycheck/api/schemas.py` and the
+authentication round-2 models in `paycheck/api/schemas_auth.py`. All mirrors
+are in `src/api/types.ts` / `schemaManifest.ts`; the drift tests are green against the current `schemas.py` and `schemas_auth.py`.
+
+**Batch 1 - signed call-backs and verified call-back numbers**
+
+- *Call-back dialog* (`features/invoice/CallbackDialog.tsx`): step-up for every outcome (the approval dialog's
+  `StepUpFields`; secrets copied into the request and cleared before it is sent; focus back on the password after a
+  failure; other inputs kept). One sentence says what is signed. Shared step-up wording (`STEP_UP_ERRORS` in
+  `components/StepUp.tsx`, now used by every step-up dialog): a wrong password and a reused code get the same message
+  (the server does not say which failed); a lockout says the account was signed out everywhere. Only verified
+  numbers are offered (`isDialable`: `VERIFIED` and `signature_valid`); each option names its verifier and source.
+- *Separation of duties* (`callbackRules.ts`, UX only): the uploader and anyone with a confirmation in their name
+  see "Record callback" greyed out with the reason (also when the server omitted the action); a number the user
+  added or verified is flagged on its option and a CONFIRMED through it is refused before sending (no code used);
+  the supplier's creator and the payee mandate's proposer are not in any view, so the server's 403 message is shown
+  as sent ("A colleague must make this call-back"). The console is never stricter than the server for an offered
+  action: per-invoice rules for CONFIRMED are checked inside the dialog.
+- *Records*: the callback history is a table like the approvals (signature badge, key fingerprint); a record whose
+  signature does not verify is red, "Not counted", explained in a danger alert, and listed as not counted in the
+  progress panel, which names only verified confirmations. `"unsigned"` reads "Not signed" / "it was never signed".
+- *No verified number*: "Record callback" is unavailable with a warning note (pending count) and a link to the
+  supplier's call-back numbers.
+- *Supplier page* (`features/suppliers/CallbackNumbers.tsx`, `contactInput.ts`): table of every number with status,
+  masked number, source, proposed/verified by and at (imports read "by the ledger import"), verification signature
+  ("Signature INVALID - Cannot be used for call-backs"); Add (label, phone, source select, note; the independence
+  rule is stated), Verify (approvers; own source + note + step-up; `aria-disabled` with the reason for the
+  proposer), Retire (reason; warns when it is the last verified number). Focus moves to the section heading when
+  the opener disappears; outcomes are announced; a 409 reloads and explains.
+- *Supplier creation*: source and note for the first number; afterwards the supplier page explains (and announces)
+  that an approver who did not add the number must verify it before any call-back can use it.
+- *Also*: approval dialog says the signature covers the signed call-backs it relies on (and, at stage 2, activates a
+  proposed payee); batch creation words `INTEGRITY_FAILURE` as a refused batch; labels for the new audit actions.
+
+**Batch 2 - audit integrity view** (`features/audit/AuditPage.tsx`)
+
+- Verification status is the banner: `intact` (green), `known_anomalies` (amber, never an all-clear: "the chain's
+  structure is intact, but it contains forged or altered events (N in total): a signed checkpoint recorded each of
+  them, and raised a security alert, when it was found, so none is new - but none of them can be trusted"),
+  `integrity_problem` (red: structural count and "PayCheck refuses to sign new checkpoints until the chain is
+  restored", count of anomalies no checkpoint recorded yet, the MAC sentence). An unknown status falls back to `ok`.
+- Totals: problems, structural, authenticity (`problems_total - structural_total`), not recorded by any checkpoint;
+  a short definition of both classes; the problems table adds Class and "Recorded by checkpoint #N" and says when
+  the server capped the list.
+- Checkpoints table (now full width): version ("1 (legacy)"), re-verified segment (`#since+1–#seq`), recorded anomaly
+  runs; for a row whose signature fails both read "Not trusted" / "Not shown: anomalies are listed only when the
+  checkpoint's own signature verifies". Rows are keyed by position (a forged row may share a seq).
+- Labels: `security.audit_event_forged`, `audit.witness.rotated`; also `auth.recovery_code.redeemed` (it appeared
+  in the back end during this batch) and a message for `SERVICE_BUSY` (503 + `Retry-After`, Argon2 gate).
+
+**Mock** (`npm run dev:mock`): Kestrel IT shows every number state (verified, pending by Amy - Ben can verify,
+pending by Ben - greyed out for him, retired, invalid verification signature); Acme has imported, verified, pending
+and retired numbers; HCC-554 and BWC-0309 carry signed call-backs; NWL-2291 carries a confirmation whose signature
+does not verify; signed in as `approver.ben`, confirming NWL-2291 through "Credit control" gets the server-only
+refusal (he created the supplier). The mock enforces step-up lockout (5 failures lock the account and end its
+sessions), verified-number dialling, every CONFIRMED rule, and refuses approvals while verified call-backs are
+missing. The banner has an "Audit chain demo" selector (intact / known anomalies / integrity problem; in the last,
+signing a checkpoint is refused as on the server); tests use `server.setChainState(...)`.
+
+**Tests**: `features/invoice/callback.test.tsx` (step-up, error mapping, cleared secrets, SoD hints and refusals,
+invalid/unsigned records, no verified number), `features/suppliers/contacts.test.tsx` (role gating, proposer
+cannot verify, validation, step-up, conflict, API refusals, creation), `features/audit/audit.test.tsx` (three
+statuses, totals, classes, recorded-by, checkpoint formats, refused signing), axe on 11 new states, 5 new contrast
+pairs. `ACCESSIBILITY.md` updated (1.4.1, 2.4.3, 3.3.4, 3.3.7, 4.1.2, 4.1.3).
+
+**Batch 3 - authentication round 2** (wire: `paycheck/api/schemas_auth.py`, `routes/auth.py`, `routes/admin.py`)
+
+- *Recovery code* (`features/admin/RecoveryCodeDialog.tsx`, `AdminUsersPage.tsx`): the reset confirmation says the
+  password is replaced by a one-time code shown once; the code then replaces the confirmation in a dialog built
+  for out-of-band hand-over - large monospaced code (`translate="no"`, breaks only at dashes), "Copy code" (the
+  announcement never contains the code; a hint says the clipboard keeps it), expiry as a clock time plus "in about
+  24 hours", one sign-in only, three hand-over steps (confirm identity on a known number or in person; capitals and
+  dashes do not matter; username + code, new password, new authenticator), what changed (old password void,
+  authenticator removed, signed out everywhere, signing key revoked) and what to do if it is lost or expires. Not
+  dismissible by Escape; "Done - hide the code" drops it and returns focus to the row's button; the page notice
+  and announcement say "Authenticator reset for X. The recovery code is no longer shown anywhere." The list stores
+  only `withoutRecoveryCode(response)` (an explicit allow-list of `AdminUserView` fields).
+- *Sign-in copy*: the password field's hint says a recovery code goes there; the 401 text adds that a code works
+  once and until it expires (same for every 401, so nothing is revealed); the forced-change page names "Temporary
+  password or recovery code" with a hint, tells the user to finish now (a code cannot be used again), and words a
+  wrong code and a lockout (which voids a redeemed code) for both cases. `features/help` explains the reset.
+- *Errors*: login `423` reads "Try again later - in about N minutes - or ask your administrator to lift the
+  block" from `Retry-After` (or "Try again later" without it; no fixed wait); `Retry-After` is now kept up to
+  24 h (was capped at 1 h) and worded "N seconds" / "about N minutes" / "about N hours" (also for 429 and 503).
+  `REQUEST_TIMEOUT` (408) has a message ("not processed and nothing was changed"); a body-less 408 maps to it via
+  `EDGE_ERRORS` (kept apart from the `_HTTP_CODES` mirror); a `411` from the edge always shows a generic message,
+  never the proxy's text. Admin: `locked_until` reads "Sign-in blocked until ..." with "After repeated failed
+  attempts, perhaps by someone else"; "Unlock sign-in" explains the block may come from someone else.
+- *Security notices* (`features/account/SecurityNotices.tsx`): after a sign-in completed in this tab
+  (`signInCompleted` in the session provider; not after a reload), a labelled region before the page heading:
+  "Your previous sign-in was on ...", then each change since then (icon + sentence per `NOTICE_ACTIONS` entry, time,
+  network) and "If you do not recognise one of these, tell ..."; announced once (politely, after the page's own
+  announcement); "Dismiss" moves focus to the page heading. The Account page has a "Security events" table
+  (last 30 days, new ones marked in words).
+- *Clear-Site-Data*: the console never relied on cookies being cleared (the session cookie is HttpOnly and expired
+  by the server; script never reads cookies); the comment and section 4 now say `"cache", "storage"`.
+- *Fixes from the docs audit*: the mock's `PHONE_MISMATCH` (and `DMARC_WEAK_POLICY`, `PDF_INCREMENTAL_UPDATE`,
+  `RECENT_MANDATE_CHANGE`) are model explanations with model-shaped details (`phone_mismatch=1 (+0.2)`), not
+  rules. That exposed a real reflow bug: a long unbroken detail token widened the reason list past 320 px; the list
+  now wraps it. N4: the page preview never claims full redaction (section 5). `DMARC_TEMPERROR` renders with its
+  catalogue title and severity like every other finding (test).
+- *Round 3 (coordinator addendum)*: `CALLBACK_NUMBER_RECENTLY_CHANGED` mirrored verbatim after `UNPROVEN_MANDATE`
+  (critical); like every reason the stage-2 acknowledgement list comes from `required_acknowledgements`, so it is
+  offered with its catalogue description (test). Call-back numbers will need two independent approver
+  verifications: until the view carries a count, a verification that leaves the number `PENDING_VERIFICATION`
+  says "1 of 2 verifications recorded - a second approver must verify independently. X cannot be used for
+  call-backs until then.", the row shows that sentence and "Second signature needed", and that approver's
+  "Verify number" becomes `aria-disabled` with the reason (kept in page memory; the server refuses a repeat with
+  its SoD message, shown as sent). Should the view later fill `verified_at`/`verified_by` on a pending number, the
+  same wording is shown from it. The mock has `contactVerifications: 2` for this (default 1).
+- *Drift*: `schemas_auth.py` is parsed with `schemas.py` (`AdminRecoveryView`, `SecurityNoticeView`,
+  `SecurityNoticesView` mirrored and compile-checked); middleware/edge error codes and `NOTICE_ACTIONS` are
+  covered too.
+- *Mock*: reset-mfa issues a Crockford code (24 h, single use, bound to the redeeming session), replaces the
+  password and revokes the target's session; login accepts it in any case/format once; the password change
+  accepts it only from that session; `GET /api/auth/notices` derives notices and the previous sign-in from the
+  mock audit log; login `423` sends `Retry-After`; logout sends `Clear-Site-Data`. `reset.rita` has a seeded
+  password reset, so signing in as her shows notices with changes.
+
+**Tests**: `features/admin/admin.test.tsx` (code shown once, copy, nothing left after close, allow-list, refused
+reset, sign-in block wording), `features/suppliers/contacts.test.tsx` (number pending after one verification),
+`features/auth/auth.test.tsx` (recovery sign-in end to end, old password void, used
+and expired codes, wrong code at the change, 423 wording), `features/account/notices.test.tsx` (panel, dismissal,
+not after reload, changes with network, Account page), `api/client.test.ts` (408, 411, long Retry-After), evidence
+(`DMARC_TEMPERROR`, `CALLBACK_NUMBER_RECENTLY_CHANGED`), page previews (wording), drift as above, axe on 3 new
+states.

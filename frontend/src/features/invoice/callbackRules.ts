@@ -5,19 +5,43 @@
  * call-backs by two different people, neither of them the uploader, and the stage-2 checker may be neither
  * confirmer - so such a payment involves at least four distinct people, and one insider can neither
  * "verify" fraudulent details alone nor verify and release the same payment. (A confirmer may give the
- * stage-1 signature: with the checker rule that adds no protection.) The server enforces all of this; the
- * console reads the same rules so that it can explain them and grey out actions that would be refused.
+ * stage-1 signature: with the checker rule that adds no protection.)
+ *
+ * Security review round 2: every call-back is a signed attestation by the person who made it, and only
+ * call-backs whose signature verifies are counted. Only a VERIFIED number whose verification attestation
+ * verifies may be dialled. A CONFIRMED outcome is refused (403 SEPARATION_OF_DUTIES) for the uploader, the
+ * supplier's creator, the proposer or verifier of the number dialled, the proposer of the payee mandate and
+ * anyone who already confirmed this payee. InvoiceDetail shows the uploader, the earlier confirmations and
+ * who proposed and verified each number, so those cases are explained up front; the supplier's creator and
+ * the payee mandate's proposer are not in InvoiceDetail or SupplierDetail, so for them the console shows
+ * the server's own refusal. The server enforces all of this; these rules only explain it and grey out
+ * actions that would be refused.
  */
-import type { CallbackView, InvoiceDetail } from '../../api/types';
+import type { CallbackContactView, CallbackView, InvoiceDetail } from '../../api/types';
 
-export type CallbackBlock = 'uploader' | 'already-confirmed';
+export type CallbackBlock = 'uploader' | 'already-confirmed' | 'unverified-confirmation';
+/** Why a CONFIRMED call-back to one particular number would be refused for this user (other outcomes are allowed). */
+export type ContactBlock = 'number-proposer' | 'number-verifier';
 /** paycheck.policy.actions.stage2_blocker reasons the console can see in InvoiceDetail. */
 export type Stage2Block = 'same_approver' | 'uploader' | 'callback_verifier';
 
 export const CALLBACK_BLOCK_MESSAGES: Readonly<Record<CallbackBlock, string>> = {
   uploader: 'You uploaded this invoice, so a colleague must make the call-back.',
   'already-confirmed': 'You have already confirmed a call-back for this invoice. A different colleague must make the next call.',
+  'unverified-confirmation':
+    'A confirmed call-back is recorded in your name, but its signature does not verify, so it is not counted (see the callback history). ' +
+    'A different colleague must make the next call; report the record to the security team.',
 };
+
+export const CONTACT_BLOCK_MESSAGES: Readonly<Record<ContactBlock, string>> = {
+  'number-proposer': 'You added this number to the supplier record, so you cannot confirm a call-back made to it.',
+  'number-verifier': 'You verified this number, so you cannot confirm a call-back made to it.',
+};
+
+/** Who may not confirm, in plain words (the server checks each rule). */
+export const CONFIRMER_RULES =
+  "A confirmation counts only if you did not upload this invoice, create this supplier's record, add or verify the number you call, " +
+  "or propose the payee's bank details, and have not already confirmed this payee.";
 
 /** The server's own wording (paycheck.policy.approvals.SOD_MESSAGES). */
 export const STAGE2_BLOCK_MESSAGES: Readonly<Record<Stage2Block, string>> = {
@@ -26,20 +50,75 @@ export const STAGE2_BLOCK_MESSAGES: Readonly<Record<Stage2Block, string>> = {
   callback_verifier: 'You confirmed a call-back for this invoice; a different approver must give the stage-2 approval.',
 };
 
-/** Live CONFIRMED call-backs (an amount or payee change invalidates earlier ones). */
+/**
+ * `CallbackView.key_fingerprint` when there is no certified key to name (paycheck/api/schemas.py): a record
+ * made before call-backs were signed, or signed with a key that was never certified.
+ */
+export const UNSIGNED_FINGERPRINT = 'unsigned';
+export const UNCERTIFIED_FINGERPRINT = 'uncertified';
+
+/** Why a live call-back is not counted, in a few words: never signed, or its signature does not verify. */
+export function notCountedReason(callback: Pick<CallbackView, 'key_fingerprint'>): string {
+  return callback.key_fingerprint === UNSIGNED_FINGERPRINT ? 'it was never signed' : 'its signature does not verify';
+}
+
+/** "by Amy Clerk", or "by the ledger import" for an imported number (`proposed_by` is then null). */
+export function proposedByText(contact: Pick<CallbackContactView, 'proposed_by' | 'source'>): string {
+  if (contact.proposed_by) return `by ${contact.proposed_by.display_name}`;
+  return contact.source === 'HISTORICAL_IMPORT' ? 'by the ledger import' : '';
+}
+
+/** "by Cara Singh", or "by the ledger import" for an imported number (attested by the import key, `verified_by` null). */
+export function verifiedByText(contact: Pick<CallbackContactView, 'verified_by' | 'verified_at' | 'source'>): string {
+  if (contact.verified_by) return `by ${contact.verified_by.display_name}`;
+  return contact.verified_at !== null && contact.source === 'HISTORICAL_IMPORT' ? 'by the ledger import' : '';
+}
+
+/** A number that may be dialled: VERIFIED, and its independent verification attestation verifies. */
+export function isDialable(contact: CallbackContactView): boolean {
+  return contact.status === 'VERIFIED' && contact.signature_valid;
+}
+
+export function dialableContacts(contacts: readonly CallbackContactView[]): CallbackContactView[] {
+  return contacts.filter(isDialable);
+}
+
+/** Why `userId` may not CONFIRM a call-back made to `contact`, or null. */
+export function contactBlocker(contact: CallbackContactView, userId: string | null | undefined): ContactBlock | null {
+  if (!userId) return null;
+  if (contact.proposed_by?.id === userId) return 'number-proposer';
+  if (contact.verified_by?.id === userId) return 'number-verifier';
+  return null;
+}
+
+/**
+ * Live CONFIRMED call-backs (an amount or payee change invalidates earlier ones), whatever their signature:
+ * separation of duties looks at every confirmation recorded in someone's name.
+ */
 export function confirmedCallbacks(invoice: Pick<InvoiceDetail, 'callbacks'>): CallbackView[] {
   return invoice.callbacks.filter((callback) => callback.outcome === 'CONFIRMED' && !callback.invalidated);
 }
 
-function confirmedBy(invoice: Pick<InvoiceDetail, 'callbacks'>, userId: string): boolean {
-  return confirmedCallbacks(invoice).some((callback) => callback.performed_by.id === userId);
+/** Live CONFIRMED call-backs whose signature verifies - the only ones that can count. */
+export function verifiedConfirmations(invoice: Pick<InvoiceDetail, 'callbacks'>): CallbackView[] {
+  return confirmedCallbacks(invoice).filter((callback) => callback.signature_valid);
 }
 
-/** Why `userId` should not record a call-back on this invoice, or null. */
+/** Live call-backs (any outcome) whose signature does not verify: never counted, and a sign of tampering. */
+export function unverifiedCallbacks(invoice: Pick<InvoiceDetail, 'callbacks'>): CallbackView[] {
+  return invoice.callbacks.filter((callback) => !callback.invalidated && !callback.signature_valid);
+}
+
+function confirmedBy(invoice: Pick<InvoiceDetail, 'callbacks'>, userId: string): CallbackView[] {
+  return confirmedCallbacks(invoice).filter((callback) => callback.performed_by.id === userId);
+}
+
+/** Why `userId` should not record a call-back on this invoice at all, or null. */
 export function callbackBlocker(invoice: InvoiceDetail, userId: string | null | undefined): CallbackBlock | null {
   if (!userId) return null;
   if (invoice.callbacks_required > 0 && invoice.uploaded_by?.id === userId) return 'uploader';
-  if (confirmedBy(invoice, userId)) return 'already-confirmed';
+  const mine = confirmedBy(invoice, userId);
+  if (mine.length > 0) return mine.some((callback) => callback.signature_valid) ? 'already-confirmed' : 'unverified-confirmation';
   return null;
 }
 
@@ -53,7 +132,7 @@ export function stage2Blocker(invoice: InvoiceDetail, userId: string | null | un
   const stage1 = invoice.approvals.find((approval) => approval.stage === 1 && approval.decision === 'APPROVE' && !approval.invalidated);
   if (stage1?.approver.id === userId) return 'same_approver';
   if (invoice.uploaded_by?.id === userId) return 'uploader';
-  if (confirmedBy(invoice, userId)) return 'callback_verifier';
+  if (confirmedBy(invoice, userId).length > 0) return 'callback_verifier';
   return null;
 }
 
@@ -75,7 +154,7 @@ export function callbackProgress(invoice: Pick<InvoiceDetail, 'callbacks_require
       required,
       confirmed,
       complete,
-      text: complete ? 'The call-back is confirmed.' : 'A call-back to a number on file is needed before anyone can sign.',
+      text: complete ? 'The call-back is confirmed.' : 'A call-back to a verified number on file is needed before anyone can sign.',
     };
   }
   const counted = `${confirmed} of ${required} independent call-backs confirmed`;

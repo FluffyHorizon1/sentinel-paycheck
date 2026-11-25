@@ -59,10 +59,10 @@ Combining the three is justified because PayCheck's ethical questions are *desig
 **Conceptual.** A hold delays payment until a call-back succeeds. For a sole trader, a few days' delay may mean missing rent or payroll. *Non-maleficence* towards genuine suppliers therefore competes with *beneficence*: protecting the same suppliers' money from being diverted to a fraudster. That second good is real: a supplier whose invoice is paid to a fraudster may still not have been paid. *Justice* asks who carries the burden. Every supplier who genuinely changes bank details is held by design: R1 and policy floor P-1 hold every bank change (`paycheck/risk/rules.py`; `docs/handoff/workflow.md` §4). The corpus deliberately includes 25 such genuine changes (`CORPUS_CARD.md` §2.1).
 
 **Empirical.**
-- In the synthetic fs-1 demonstration, the deployed engine held **9.1 %** of benign test invoices with the model, against the proposal's **< 5 %** target. Rules alone held 7.3 % (`docs/handoff/ml.md` §5).
-- Most of these were *policy-mandated* call-backs (genuine bank changes, no mandate, duplicates) rather than model errors.
-- The 40-invoice corpus replay produced one false hold (TP 2, FN 0, FP 1, TN 37; `docs/handoff/workflow.md` §7).
-- At the corpus volume of about 55 invoices a month, 9 % would be about four or five extra call-backs a month. That is cheap for Harbourside, but not for the supplier waiting on one of them.
+- On the independent synthetic corpus B (1,000 invoices, replayed end to end with the model frozen), the deployed system held **4.9 % (42/850)** of benign invoices, against the proposal's **< 5 %** target; 2.4 % on the corpus-A temporal test block (`README.md` §Evaluation; `reports/confirmation_corpus_b.md`).
+- **29 of those 42** were *mandatory* verification holds (genuine bank changes, first payments to new mandates); discretionary false alarms were **1.5 %**. The burden therefore falls mostly on suppliers who change their bank details or are paid for the first time, by design.
+- At the corpus volume of about 55 invoices a month, 5 % would be two or three extra call-backs a month. That is cheap for Harbourside, but not for the supplier waiting on one of them.
+- Since the first security review a payee change, or a first payment, needs **two** call-backs by different people (F4). That makes each such hold slower to clear, which is why the service level below matters.
 
 **Decision (built).** A hold **never rejects**. Rejection always needs a human act (`INVOICE_TRANSITIONS`; `DPIA.md` §4.3). A NO_ANSWER call-back keeps the invoice HELD rather than failing it.
 
@@ -80,7 +80,7 @@ Combining the three is justified because PayCheck's ethical questions are *desig
 
 | Explanation type | In PayCheck |
 |---|---|
-| **Rationale** | 44 PII-free reason codes with plain-English titles and descriptions (`REASON_CATALOG`, `paycheck/contracts.py`). Rule hits shown before model reasons. Saabas feature contributions with a **polarity guard** so that, for example, "DKIM missing" is never shown for signed mail (`paycheck/ml/explain.py`; `tests/ml_serving/test_explain.py::test_polarity_guard_suppresses_contradictory_reasons`) |
+| **Rationale** | 47 PII-free reason codes with plain-English titles and descriptions (`REASON_CATALOG`, `paycheck/contracts.py`). Rule hits shown before model reasons. Saabas feature contributions with a **polarity guard** so that, for example, "DKIM missing" is never shown for signed mail (`paycheck/ml/explain.py`; `tests/ml_serving/test_explain.py::test_polarity_guard_suppresses_contradictory_reasons`) |
 | **Responsibility** | Who signed what: Ed25519 statements and the audit trail |
 | **Data** | 49 documented features (`FEATURE_SPECS`) |
 | **Safety and performance** | Model card (`GET /api/analytics/model`); `reports/EVALUATION.md`, labelled as synthetic |
@@ -150,7 +150,7 @@ This is a *justice* concern and engages ACM 1.4 and BCS 1(c). The Equality Act's
 - Only the Security Auditor role reads the audit log (`docs/specs/API.md`).
 
 **Gaps.**
-- The proxy access log does keep full IPs and User-Agents (`deploy/nginx/nginx.conf`).
+- The proxy access log records the client network and the User-Agent (`deploy/nginx/nginx.conf`, `log_format paycheck_json`), unbounded once shipped to a SIEM.
 - There is no staff privacy notice yet.
 
 **Recommended.**
@@ -172,7 +172,7 @@ This is a *justice* concern and engages ACM 1.4 and BCS 1(c). The Equality Act's
 **Built and decided.**
 - Every synthetic report carries a warning banner (`reports/EVALUATION.md`).
 - Precision is re-weighted to realistic prevalence (`docs/handoff/ml.md` §3.7).
-- This pack states targets as *not yet demonstrated on real data* (`docs/REQUIREMENTS.md` §5).
+- This pack states targets as met *on synthetic data only*, not demonstrated on real data (`docs/REQUIREMENTS.md` §5).
 - The threat model's residual-risk table requires retraining on consented, de-identified real data before production (`THREAT_MODEL.md` §8).
 
 ### 4.7 Dual use of the red-team work

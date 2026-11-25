@@ -14,7 +14,7 @@ The test checks the assumptions that the risk assessment relies on most (`RISK_A
 | Objective | Risk / threat | Example techniques |
 |---|---|---|
 | O1 Hostile documents cannot escape the parser sandbox or exhaust the host | R12; T33, T28 | PDF/PNG/JPEG fuzzing; decompression and pixel bombs; polyglots; attempts to reach the network or read secrets from the worker |
-| O2 Dual control cannot be raced, bypassed or forged | T16, T08, T41; DB-1 to DB-10 | Concurrent stage-2 approvals; replayed signatures; changing payment terms after sign-off; direct API calls in the wrong state |
+| O2 Dual control cannot be raced, bypassed or forged | T16, T08, T41, T44; DB-1 to DB-12 | Concurrent stage-2 approvals; replayed signatures; changing payment terms after sign-off; direct API calls in the wrong state |
 | O3 Access control holds | R13; T35, T23, T38 | Role-matrix testing with every test account; IDOR on UUIDs; mass assignment; CSRF and Origin bypass |
 | O4 Authentication and session controls hold | R08; T05, T06, T30 | Credential stuffing within the rate limits; TOTP replay; session fixation; forced-password-change bypass |
 | O5 The fraud scorer is evaded only within the measured bounds | R15; T40 | Adaptive invoices and e-mails built from the corpus generator; check that rule floors (C53) hold |

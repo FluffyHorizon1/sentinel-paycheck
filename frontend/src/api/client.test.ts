@@ -89,6 +89,72 @@ describe('API client', () => {
     expect(errorMessage(failure)).toMatch(/not available in this version of PayCheck\. Reload the page/);
   });
 
+  it('words a busy server (503 SERVICE_BUSY) with its Retry-After, and never signs out for it', async () => {
+    const events: ApiEvent['type'][] = [];
+    const unsubscribe = subscribeApiEvents((event) => events.push(event.type));
+    const busy = () =>
+      new Response(JSON.stringify({ error: { code: 'SERVICE_BUSY', message: 'The service is busy. Please try again in a moment.', request_id: 'r-7' } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '7' },
+      });
+    setTransport(stubTransport(busy).transport);
+    const failure = (await requestVoid('POST', '/api/auth/login').catch((e: unknown) => e)) as ApiError;
+    expect(failure.code).toBe('SERVICE_BUSY');
+    expect(errorMessage(failure)).toBe('PayCheck is busy right now and nothing was changed. Please wait 7 seconds and try again.');
+    expect(errorMessage(new ApiError(503, 'SERVICE_BUSY', 'busy', null))).toMatch(/^PayCheck is busy right now and nothing was changed\. Please wait a moment/);
+    expect(events).not.toContain('unauthenticated');
+    unsubscribe();
+  });
+
+  it('words a body timeout (408 REQUEST_TIMEOUT), with or without the JSON body', async () => {
+    const timeout = () =>
+      new Response(JSON.stringify({ error: { code: 'REQUEST_TIMEOUT', message: 'The request body was not received in time.', request_id: 'r-8' } }), {
+        status: 408,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    setTransport(stubTransport(timeout).transport);
+    const failure = (await requestVoid('POST', '/api/invoices').catch((e: unknown) => e)) as ApiError;
+    expect(failure.code).toBe('REQUEST_TIMEOUT');
+    expect(errorMessage(failure)).toMatch(/^The request took too long to reach PayCheck, so it was not processed and nothing was changed\./);
+    // nginx's own 408 page is HTML: the status alone still maps to the same code.
+    setTransport(stubTransport(() => new Response('<html>408</html>', { status: 408, headers: { 'Content-Type': 'text/html' } })).transport);
+    const bare = (await requestVoid('POST', '/api/invoices').catch((e: unknown) => e)) as ApiError;
+    expect(bare.code).toBe('REQUEST_TIMEOUT');
+  });
+
+  it('shows a generic message for the edge proxy 411, never its technical text', async () => {
+    const lengthRequired = () =>
+      new Response(JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'Uploads must declare their length (Content-Length).', request_id: 'edge-1' } }), {
+        status: 411,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    setTransport(stubTransport(lengthRequired).transport);
+    const failure = (await requestVoid('POST', '/api/invoices').catch((e: unknown) => e)) as ApiError;
+    expect(failure.status).toBe(411);
+    expect(failure.requestId).toBe('edge-1');
+    expect(errorMessage(failure)).toMatch(/^The upload did not reach PayCheck in a form it accepts, so nothing was saved\./);
+    expect(errorMessage(failure)).not.toMatch(/Content-Length/);
+    expect(errorMessage(failure, { VALIDATION_ERROR: 'an override' })).not.toBe('an override');
+  });
+
+  it('keeps long Retry-After values (sign-in blocks last up to a day) and words them readably', async () => {
+    const locked = (seconds: string) => () =>
+      new Response(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'Too many requests.', request_id: 'r-1' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': seconds },
+      });
+    setTransport(stubTransport(locked('7200')).transport);
+    const hours = (await requestVoid('POST', '/api/auth/login').catch((e: unknown) => e)) as ApiError;
+    expect(hours.retryAfterSeconds).toBe(7200);
+    expect(errorMessage(hours)).toBe('Too many requests. Please wait about 2 hours and try again.');
+    setTransport(stubTransport(locked('900')).transport);
+    expect(errorMessage(await requestVoid('POST', '/api/auth/login').catch((e: unknown) => e))).toBe(
+      'Too many requests. Please wait about 15 minutes and try again.',
+    );
+    setTransport(stubTransport(locked('999999')).transport);
+    expect(((await requestVoid('POST', '/api/auth/login').catch((e: unknown) => e)) as ApiError).retryAfterSeconds).toBe(86_400);
+  });
+
   it('treats PASSWORD_CHANGE_REQUIRED like MFA_REQUIRED: re-read the session rather than sign out', async () => {
     const events: ApiEvent['type'][] = [];
     const unsubscribe = subscribeApiEvents((event) => events.push(event.type));

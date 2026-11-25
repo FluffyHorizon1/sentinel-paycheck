@@ -1,11 +1,21 @@
+/**
+ * Security audit: chain verification, signed checkpoints and the event browser.
+ *
+ * Verification has three outcomes (paycheck/audit/verify.py): `intact`; `known_anomalies` - forged or altered
+ * events exist in the chain but every one was recorded (and alerted on) by an authentic version-2 checkpoint, so
+ * nothing is new, which is shown in amber and never as an all-clear; `integrity_problem` - structural damage to
+ * the hash chain or any anomaly no checkpoint recorded. Each problem is classed (structural / authenticity) and
+ * says which checkpoint recorded it; each checkpoint shows its format, the segment it re-verified and the
+ * anomaly runs it signed, which are trusted only when its own signature verifies.
+ */
 import { useCallback, useMemo, useState } from 'react';
 import type { SubmitEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { api } from '../../api/endpoints';
 import type { AuditQuery } from '../../api/endpoints';
-import type { ChainVerificationView } from '../../api/types';
+import type { ChainProblemCategory, ChainVerificationStatus, ChainVerificationView, CheckpointView } from '../../api/types';
 import { useAnnounce } from '../../components/Announcer';
-import { SignatureBadge } from '../../components/Badges';
+import { FlagBadge, SignatureBadge } from '../../components/Badges';
 import { Alert, EmptyState, ErrorAlert, Loading } from '../../components/Feedback';
 import { SelectField, TextField } from '../../components/Form';
 import { Icon } from '../../components/Icon';
@@ -13,7 +23,14 @@ import { DefinitionList, Hash, PageHeader, Section, TableRegion } from '../../co
 import { Pagination } from '../../components/Pagination';
 import { formatDateTime, formatInteger, pluralise } from '../../lib/format';
 import { useApi, usePageTitle } from '../../lib/hooks';
-import { AUDIT_ACTION_LABELS, CHAIN_PROBLEM_LABELS, lookup } from '../../lib/labels';
+import {
+  AUDIT_ACTION_LABELS,
+  CHAIN_PROBLEM_CATEGORY_DESCRIPTIONS,
+  CHAIN_PROBLEM_CATEGORY_LABELS,
+  CHAIN_PROBLEM_LABELS,
+  CHECKPOINT_ANOMALY_LABELS,
+  lookup,
+} from '../../lib/labels';
 import { AuditEventsTable } from './AuditEventsTable';
 
 const PAGE_SIZE = 50;
@@ -28,6 +45,86 @@ export function localToIso(value: string): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
+const STATUSES: ReadonlySet<string> = new Set<ChainVerificationStatus>(['intact', 'known_anomalies', 'integrity_problem']);
+
+/** The server's verdict; a value this console does not know yet is read conservatively from `ok`. */
+export function chainStatus(result: Pick<ChainVerificationView, 'status' | 'ok'>): ChainVerificationStatus {
+  if (STATUSES.has(result.status)) return result.status;
+  return result.ok ? 'intact' : 'integrity_problem';
+}
+
+/** Caption of the problems table; the server lists at most 100 per class, structural problems first. */
+export function problemsCaption(listed: number, total: number): string {
+  return listed < total
+    ? `Problems found: the first ${formatInteger(listed)} of ${formatInteger(total)}, structural problems first`
+    : 'Problems found';
+}
+
+function StatusBadge({ status }: { status: ChainVerificationStatus }) {
+  switch (status) {
+    case 'intact':
+      return <FlagBadge icon="shield-check" label="Intact" tone="success" />;
+    case 'known_anomalies':
+      return <FlagBadge icon="warning" label="Known anomalies" tone="warning" />;
+    case 'integrity_problem':
+      return <FlagBadge icon="octagon" label="Integrity problem" tone="danger" />;
+  }
+}
+
+function CategoryBadge({ category }: { category: ChainProblemCategory }) {
+  const label = lookup(CHAIN_PROBLEM_CATEGORY_LABELS, category);
+  if (label === undefined) return <>{category}</>;
+  return category === 'structural' ? <FlagBadge icon="octagon" label={label} tone="danger" /> : <FlagBadge icon="warning" label={label} tone="warning" />;
+}
+
+function ChainStatusAlert({ result }: { result: ChainVerificationView }) {
+  const authenticity = Math.max(0, result.problems_total - result.structural_total);
+  // Structural problems are never recorded by a checkpoint, so the rest of the unrecorded ones are new anomalies.
+  const newAnomalies = Math.max(0, result.unrecorded_total - result.structural_total);
+  const status = chainStatus(result);
+  switch (status) {
+    case 'intact':
+      return (
+        <Alert tone="success" title="The audit chain is intact">
+          <p>Every event&apos;s hash, link and authentication code, and every checkpoint signature, verified.</p>
+        </Alert>
+      );
+    case 'known_anomalies':
+      return (
+        <Alert tone="warning" title="Known anomalies: the chain contains forged or altered events">
+          <p>
+            The chain&apos;s structure is intact, but it contains forged or altered events ({formatInteger(authenticity)} in total): a
+            signed checkpoint recorded each of them, and raised a security alert, when it was found, so none is new - but none of them
+            can be trusted.
+          </p>
+        </Alert>
+      );
+    case 'integrity_problem':
+      return (
+        <Alert tone="danger" title="Integrity problem: treat this as a security incident">
+          {result.structural_total > 0 ? (
+            <p>
+              {pluralise(result.structural_total, 'structural problem')}: the hash chain itself was altered. PayCheck refuses to sign
+              new checkpoints until the chain is restored from a backup.
+            </p>
+          ) : null}
+          {newAnomalies > 0 ? (
+            <p>
+              {pluralise(newAnomalies, 'anomaly', 'anomalies')} not recorded by any signed checkpoint yet - new since the last
+              checkpoint, so investigate {newAnomalies === 1 ? 'it' : 'them'} first.
+            </p>
+          ) : null}
+          {result.problems.some((problem) => problem.kind === 'mac_invalid') ? (
+            <p>
+              At least one event was not written by PayCheck: someone with direct database access inserted or rewrote it, so the
+              chain&apos;s hashes alone cannot be trusted for those events.
+            </p>
+          ) : null}
+        </Alert>
+      );
+  }
+}
+
 function ChainPanel() {
   const announce = useAnnounce();
   const [result, setResult] = useState<ChainVerificationView | null>(null);
@@ -40,13 +137,21 @@ function ChainPanel() {
     try {
       const view = await api.verifyChain();
       setResult(view);
-      announce(view.ok ? `Audit chain intact: ${view.events_checked} events checked.` : `Audit chain verification found ${pluralise(view.problems.length, 'problem')}.`, view.ok ? 'polite' : 'assertive');
+      const status = chainStatus(view);
+      if (status === 'intact') announce(`Audit chain intact: ${view.events_checked} events checked.`);
+      else if (status === 'known_anomalies') {
+        announce(`Audit chain verified with known anomalies: ${pluralise(view.problems_total, 'forged or altered event')}, already recorded by signed checkpoints.`);
+      } else {
+        announce(`Audit chain integrity problem: ${pluralise(view.problems_total, 'problem')} found, ${formatInteger(view.unrecorded_total)} not recorded by any checkpoint.`, 'assertive');
+      }
     } catch (error) {
       setFailure(error);
     } finally {
       setBusy(false);
     }
   };
+
+  const authenticity = result ? Math.max(0, result.problems_total - result.structural_total) : 0;
 
   return (
     <div className="panel">
@@ -62,21 +167,14 @@ function ChainPanel() {
       {failure ? <ErrorAlert error={failure} title="Verification could not run" /> : null}
       {result ? (
         <div className="chain-result">
-          {result.ok ? (
-            <Alert tone="success" title="The audit chain is intact" />
-          ) : (
-            <Alert tone="danger" title={`Integrity problems found: ${result.problems.length}`}>
-              <p>Treat this as a security incident. Do not create a new checkpoint until it has been investigated.</p>
-              {result.problems.some((problem) => problem.kind === 'mac_invalid') ? (
-                <p>
-                  At least one event was not written by PayCheck: someone with direct database access inserted or rewrote it, so the
-                  chain&apos;s hashes alone cannot be trusted for those events.
-                </p>
-              ) : null}
-            </Alert>
-          )}
+          <ChainStatusAlert result={result} />
           <DefinitionList
             items={[
+              ['Result', <StatusBadge key="s" status={chainStatus(result)} />],
+              ['Problems found', formatInteger(result.problems_total)],
+              ['Structural (hash chain altered)', formatInteger(result.structural_total)],
+              ['Authenticity (not written by PayCheck)', formatInteger(authenticity)],
+              ['Not recorded by any checkpoint', formatInteger(result.unrecorded_total)],
               ['Events checked', formatInteger(result.events_checked)],
               ['Head', <span key="h">#{result.head_seq} <Hash value={result.head_hash} keep={12} /></span>],
               ['Checkpoints checked', formatInteger(result.checkpoints_checked)],
@@ -85,33 +183,82 @@ function ChainPanel() {
             ]}
           />
           {result.problems.length > 0 ? (
-            <TableRegion label="Chain problems">
-              <table className="table table--compact">
-                <caption className="table__caption">Problems found</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Event</th>
-                    <th scope="col">Problem</th>
-                    <th scope="col">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.problems.map((problem, index) => (
-                    <tr key={`${problem.kind}-${problem.seq ?? 'none'}-${index}`}>
-                      <td>{problem.seq === null ? '–' : `#${problem.seq}`}</td>
-                      <td>
-                        <Icon name="octagon" /> {lookup(CHAIN_PROBLEM_LABELS, problem.kind) ?? problem.kind}
-                      </td>
-                      <td>{problem.message}</td>
+            <>
+              <p className="chain-classes__title">What the problem classes mean</p>
+              <DefinitionList
+                className="chain-classes"
+                items={(['structural', 'authenticity'] as const).map((category) => [
+                  CHAIN_PROBLEM_CATEGORY_LABELS[category],
+                  CHAIN_PROBLEM_CATEGORY_DESCRIPTIONS[category],
+                ])}
+              />
+              <TableRegion label="Chain problems">
+                <table className="table table--compact">
+                  <caption className="table__caption">{problemsCaption(result.problems.length, result.problems_total)}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Event</th>
+                      <th scope="col">Problem</th>
+                      <th scope="col">Class</th>
+                      <th scope="col">Recorded</th>
+                      <th scope="col">Detail</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableRegion>
+                  </thead>
+                  <tbody>
+                    {result.problems.map((problem, index) => (
+                      <tr key={`${problem.kind}-${problem.seq ?? 'none'}-${index}`}>
+                        <td>{problem.seq === null ? '–' : `#${problem.seq}`}</td>
+                        <td>
+                          <Icon name="octagon" /> {lookup(CHAIN_PROBLEM_LABELS, problem.kind) ?? problem.kind}
+                        </td>
+                        <td>
+                          <CategoryBadge category={problem.category} />
+                        </td>
+                        <td>{problem.recorded_by === null ? 'Not recorded by any checkpoint' : `Recorded by checkpoint #${problem.recorded_by}`}</td>
+                        <td>{problem.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableRegion>
+            </>
           ) : null}
         </div>
       ) : null}
     </div>
+  );
+}
+
+function CheckpointSegment({ checkpoint }: { checkpoint: CheckpointView }) {
+  if (!checkpoint.signature_valid) return <span className="text-muted">Not trusted: the signature does not verify</span>;
+  if (checkpoint.version < 2 || checkpoint.since === null) return <span className="text-muted">Not recorded by version 1</span>;
+  if (checkpoint.since >= checkpoint.seq) return <>No new events</>;
+  return (
+    <>
+      #{checkpoint.since + 1}–#{checkpoint.seq}
+    </>
+  );
+}
+
+/** The anomaly runs a checkpoint signed: present only when its own signature verifies. */
+function CheckpointAnomalies({ checkpoint }: { checkpoint: CheckpointView }) {
+  if (!checkpoint.signature_valid) {
+    return <span className="text-muted">Not shown: anomalies are listed only when the checkpoint&apos;s own signature verifies</span>;
+  }
+  if (checkpoint.version < 2) return <span className="text-muted">Not recorded by version 1</span>;
+  if (checkpoint.anomalies.length === 0) return <>None found</>;
+  return (
+    <ul className="cell-list">
+      {checkpoint.anomalies.map((anomaly) => (
+        <li key={`${anomaly.first_seq}-${anomaly.last_seq}-${anomaly.kind}`}>
+          <Icon name="warning" />{' '}
+          <span>
+            {anomaly.first_seq === anomaly.last_seq ? `Event #${anomaly.first_seq}` : `Events #${anomaly.first_seq}–#${anomaly.last_seq}`}:{' '}
+            {lookup(CHECKPOINT_ANOMALY_LABELS, anomaly.kind) ?? anomaly.kind}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -128,7 +275,8 @@ function Checkpoints() {
     try {
       const checkpoint = await api.createCheckpoint();
       list.setData([checkpoint, ...(list.data ?? [])]);
-      announce(`Checkpoint signed at event ${checkpoint.seq}.`);
+      const recorded = checkpoint.anomalies.length;
+      announce(`Checkpoint signed at event ${checkpoint.seq}.${recorded > 0 ? ` It recorded ${pluralise(recorded, 'run')} of forged or altered events.` : ''}`);
     } catch (error) {
       setFailure(error);
     } finally {
@@ -138,7 +286,11 @@ function Checkpoints() {
 
   return (
     <div className="panel">
-      <p>A checkpoint signs the current head of the chain, so later truncation or rewriting can be detected.</p>
+      <p>
+        A checkpoint signs the current head of the chain, so later truncation or rewriting can be detected. A version 2 checkpoint
+        also re-verifies the events since the previous one and signs a record of any forged or altered events it found; that record
+        is shown only when the checkpoint&apos;s own signature verifies.
+      </p>
       <button type="button" className="button button--secondary" disabled={busy} onClick={() => void create()}>
         <Icon name="signature" />
         <span>{busy ? 'Signing…' : 'Sign a checkpoint now'}</span>
@@ -155,6 +307,9 @@ function Checkpoints() {
               <tr>
                 <th scope="col">Event</th>
                 <th scope="col">Created</th>
+                <th scope="col">Version</th>
+                <th scope="col">Re-verified events</th>
+                <th scope="col">Recorded anomalies</th>
                 <th scope="col">Head hash</th>
                 <th scope="col">Signing key</th>
                 <th scope="col">Signature</th>
@@ -163,10 +318,18 @@ function Checkpoints() {
             <tbody>
               {[...list.data]
                 .sort((a, b) => b.seq - a.seq)
-                .map((checkpoint) => (
-                  <tr key={checkpoint.seq}>
+                .map((checkpoint, index) => (
+                  // A forged row may share an authentic checkpoint's seq, so the seq alone is not a key.
+                  <tr key={`${checkpoint.seq}-${index}`} className={checkpoint.signature_valid ? undefined : 'row--invalid'}>
                     <th scope="row">#{checkpoint.seq}</th>
                     <td>{formatDateTime(checkpoint.created_at)}</td>
+                    <td>{checkpoint.version < 2 ? `${checkpoint.version} (legacy)` : checkpoint.version}</td>
+                    <td>
+                      <CheckpointSegment checkpoint={checkpoint} />
+                    </td>
+                    <td>
+                      <CheckpointAnomalies checkpoint={checkpoint} />
+                    </td>
                     <td>
                       <Hash value={checkpoint.head_hash} keep={10} />
                     </td>
@@ -303,14 +466,12 @@ export function AuditPage() {
         title="Security audit"
         lede="The tamper-evident audit log: every sign-in, reveal, callback, signature and payment batch, hash-linked and checkpointed."
       />
-      <div className="grid-2">
-        <Section title="Chain verification" id="audit-verify">
-          <ChainPanel />
-        </Section>
-        <Section title="Checkpoints" id="audit-checkpoints">
-          <Checkpoints />
-        </Section>
-      </div>
+      <Section title="Chain verification" id="audit-verify">
+        <ChainPanel />
+      </Section>
+      <Section title="Checkpoints" id="audit-checkpoints">
+        <Checkpoints />
+      </Section>
       <Section title="Event browser" id="audit-events">
         <EventBrowser />
       </Section>

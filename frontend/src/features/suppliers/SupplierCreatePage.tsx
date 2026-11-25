@@ -1,3 +1,7 @@
+/**
+ * New supplier. The first call-back number is stored PENDING_VERIFICATION with the creator's stated source:
+ * no call-back can use it until a finance approver who did not add it verifies it independently.
+ */
 import { useState } from 'react';
 import type { SubmitEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -5,8 +9,12 @@ import { api } from '../../api/endpoints';
 import { Alert, ErrorAlert } from '../../components/Feedback';
 import { Checkbox, ErrorSummary, TextArea, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
+import { Icon } from '../../components/Icon';
 import { PageHeader } from '../../components/Misc';
 import { usePageTitle } from '../../lib/hooks';
+import { ContactSourceField } from './CallbackNumbers';
+import { isContactSource, labelError, phoneError, sourceError, sourceNoteError } from './contactInput';
+import type { SupplierLocationState } from './SupplierDetailPage';
 
 interface Draft {
   legalName: string;
@@ -17,6 +25,8 @@ interface Draft {
   domains: string;
   callbackLabel: string;
   callbackPhone: string;
+  callbackSource: string;
+  callbackSourceNote: string;
 }
 
 type Errors = Partial<Record<keyof Draft, string>>;
@@ -30,6 +40,8 @@ const EMPTY: Draft = {
   domains: '',
   callbackLabel: '',
   callbackPhone: '',
+  callbackSource: '',
+  callbackSourceNote: '',
 };
 
 const DOMAIN = /^(?=.{3,253}$)(?!-)[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+$/;
@@ -49,9 +61,14 @@ export function validateSupplier(draft: Draft): Errors {
   const domains = parseDomains(draft.domains);
   if (domains.length > 10) errors.domains = 'Enter at most 10 domains';
   else if (domains.some((d) => !DOMAIN.test(d))) errors.domains = 'Enter domains like acme-supplies.co.uk (no @ or https://)';
-  if (draft.callbackLabel.trim().length < 1 || draft.callbackLabel.trim().length > 200) errors.callbackLabel = 'Describe who this number reaches, for example "Accounts office"';
-  const phone = draft.callbackPhone.trim();
-  if (phone.length < 7 || phone.length > 32 || !/^\+?[\d\s().-]+$/.test(phone)) errors.callbackPhone = 'Enter a phone number, like 01752 000101 or +44 1752 000101';
+  const label = labelError(draft.callbackLabel);
+  if (label) errors.callbackLabel = label;
+  const phone = phoneError(draft.callbackPhone);
+  if (phone) errors.callbackPhone = phone;
+  const source = sourceError(draft.callbackSource);
+  if (source) errors.callbackSource = source;
+  const note = sourceNoteError(draft.callbackSourceNote);
+  if (note) errors.callbackSourceNote = note;
   return errors;
 }
 
@@ -64,6 +81,8 @@ const FIELD_IDS: Readonly<Record<keyof Draft, string>> = {
   domains: 'supplier-domains',
   callbackLabel: 'supplier-callback-label',
   callbackPhone: 'supplier-callback-phone',
+  callbackSource: 'supplier-callback-source',
+  callbackSourceNote: 'supplier-callback-source-note',
 };
 
 export function SupplierCreatePage() {
@@ -83,7 +102,8 @@ export function SupplierCreatePage() {
     setFailure(null);
     const next = validateSupplier(draft);
     setErrors(next);
-    if (Object.keys(next).length > 0) return;
+    const source = draft.callbackSource;
+    if (Object.keys(next).length > 0 || !isContactSource(source)) return;
     setBusy(true);
     try {
       const created = await api.createSupplier({
@@ -95,8 +115,11 @@ export function SupplierCreatePage() {
         domains: parseDomains(draft.domains),
         callback_label: draft.callbackLabel.trim(),
         callback_phone: draft.callbackPhone.trim(),
+        callback_source: source,
+        callback_source_note: draft.callbackSourceNote.trim(),
       });
-      void navigate(`/suppliers/${created.id}`);
+      const state: SupplierLocationState = { supplierCreated: true };
+      void navigate(`/suppliers/${created.id}`, { state });
     } catch (reason) {
       setFailure(reason);
     } finally {
@@ -130,10 +153,25 @@ export function SupplierCreatePage() {
         </div>
         <Checkbox id={FIELD_IDS.soleTrader} label="This supplier is a sole trader" hint="Their bank and contact details are personal data." checked={draft.soleTrader} onChange={(e) => { set('soleTrader', e.target.checked); }} />
         <TextArea id={FIELD_IDS.domains} label="Email domains" optional hint="The domains this supplier really sends email from, one per line. Used to spot lookalike domains." rows={3} value={draft.domains} error={errors.domains} onChange={(e) => { set('domains', e.target.value); }} />
-        <fieldset className="fieldset">
+        <fieldset className="fieldset" aria-describedby="supplier-callback-pending">
           <legend className="fieldset__legend">Callback number on file</legend>
+          <p className="field__hint" id="supplier-callback-pending">
+            <Icon name="clock" /> This number will be awaiting verification. Before any call-back can use it, a finance approver who did
+            not add it must find the same number in an independent source and verify it.
+          </p>
           <TextField id={FIELD_IDS.callbackLabel} label="Who it reaches" maxLength={200} value={draft.callbackLabel} error={errors.callbackLabel} onChange={(e) => { set('callbackLabel', e.target.value); }} />
           <TextField id={FIELD_IDS.callbackPhone} label="Phone number" type="tel" autoComplete="off" maxLength={32} value={draft.callbackPhone} error={errors.callbackPhone} onChange={(e) => { set('callbackPhone', e.target.value); }} />
+          <ContactSourceField id={FIELD_IDS.callbackSource} label="Where you found this number" value={draft.callbackSource} error={errors.callbackSource} onChange={(value) => { set('callbackSource', value); }} />
+          <TextArea
+            id={FIELD_IDS.callbackSourceNote}
+            label="Exactly where you found it"
+            hint='For example "Signed contract dated 3 March 2025, page 4". Stored encrypted; it is never shown in the audit log.'
+            rows={2}
+            maxLength={500}
+            value={draft.callbackSourceNote}
+            error={errors.callbackSourceNote}
+            onChange={(e) => { set('callbackSourceNote', e.target.value); }}
+          />
         </fieldset>
         <div className="button-row">
           <button type="submit" className="button button--primary" disabled={busy}>

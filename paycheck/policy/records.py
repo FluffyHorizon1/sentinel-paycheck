@@ -14,7 +14,8 @@ Independent numbers and confirmers (round 2, N3; migration 0014): a call-back co
 call-back number of the supplier that had been independently **verified** before the call (its signed verification
 attestation re-verifies: :mod:`paycheck.policy.contact_statement`) and was not yet retired when the call was made -
 a number retired since does not undo a confirmation made through it. Its confirmer must be none of: the uploader,
-the supplier's creator, the proposer or the verifier of the number dialled, the proposer of the payee mandate.
+the supplier's creator, the proposer or any verifier of the number dialled (round 3: a number needs two verifiers),
+the proposer of the payee mandate.
 
 Revoked signing keys (round 2, C): until an invoice is BATCHED, a call-back whose performer's signing key has been
 revoked since counts for nothing in a *current* evaluation (recording, stage 1, stage 2, export, views); evaluating
@@ -119,6 +120,7 @@ class CallbackRow:
     contact_verified_at: datetime | None = None
     contact_proposed_by: int | None = None
     contact_verified_by: int | None = None
+    contact_verifier_ids: frozenset[int] = frozenset()  # every user who verified the number (round 3: two)
     supplier_created_by: int | None = None
     mandate_proposed_by: int | None = None
     # C: when the performer's signing key was revoked (None: live); whether the invoice has been paid (BATCHED).
@@ -162,10 +164,11 @@ class CallbackRow:
         return self.trusted_at(None)
 
     def excluded_confirmers(self, uploader: int | None) -> frozenset[int]:
-        """Who can never confirm through this call-back (N3): the uploader, the supplier's creator, the proposer and
-        the verifier of the number dialled, the proposer of the payee mandate."""
+        """Who can never confirm through this call-back (N3, R3-1): the uploader, the supplier's creator, the proposer
+        and every verifier of the number dialled, the proposer of the payee mandate."""
         return frozenset(u for u in (uploader, self.supplier_created_by, self.contact_proposed_by,
-                                     self.contact_verified_by, self.mandate_proposed_by) if u is not None)
+                                     self.contact_verified_by, self.mandate_proposed_by) if u is not None
+                         ) | self.contact_verifier_ids
 
 
 def approvals_for(conn: psycopg.Connection[Any], invoice_id: int, *, for_update: bool = False) -> list[ApprovalRow]:
@@ -225,6 +228,8 @@ _CALLBACKS: LiteralString = (
     "coalesce(sc.supplier_id = i.supplier_id AND sc.is_callback_number, false) AS contact_on_file, "
     "sc.retired_at AS contact_retired_at, sc.verified_at AS contact_verified_at, sc.proposed_by AS contact_proposed_by, "
     "sc.verified_by AS contact_verified_by, s.created_by AS supplier_created_by, m.proposed_by AS mandate_proposed_by, "
+    "ARRAY(SELECT v.verifier_id FROM contact_verification v WHERE v.contact_id = sc.contact_id "
+    "      AND v.verifier_id IS NOT NULL) AS contact_verifiers, "
     "k.revoked_at AS key_revoked_at, i.state = 'BATCHED' AS invoice_batched "
     "FROM callback_verification cv JOIN invoice i ON i.invoice_id = cv.invoice_id "
     "JOIN bank_mandate m ON m.mandate_id = cv.mandate_id JOIN supplier s ON s.supplier_id = m.supplier_id "
@@ -307,6 +312,7 @@ def _load_callbacks(conn: psycopg.Connection[Any], context: WorkflowContext, que
             contact_verified_at=r["contact_verified_at"],
             contact_proposed_by=r["contact_proposed_by"],
             contact_verified_by=r["contact_verified_by"],
+            contact_verifier_ids=frozenset(int(v) for v in (r["contact_verifiers"] or ())),
             supplier_created_by=r["supplier_created_by"],
             mandate_proposed_by=r["mandate_proposed_by"],
             key_revoked_at=r["key_revoked_at"],

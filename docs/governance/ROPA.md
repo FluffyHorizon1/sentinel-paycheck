@@ -22,11 +22,11 @@ Abbreviations used in the tables:
 | Purpose (b) | Keep an accurate, verified register of suppliers: legal identity, verified domains and sender addresses, call-back numbers and the active bank mandate. This register is the baseline for payment verification |
 | Lawful basis | Sole traders: Art. 6(1)(b). Contacts at corporate suppliers: Art. 6(1)(f). Mandate changes: also fraud prevention, Art. 6(1)(f) (`DPIA.md` Annex A) |
 | Data subjects (c) | Sole-trader suppliers. Supplier contacts. Bank account holders |
-| Personal data (c) | Legal and trading name (plaintext); Companies House number and VAT number (plaintext); verified domains and sender addresses (plaintext); contact name and phone (**encrypted**, phone HMAC blind index); sort code, account number, IBAN and account name (**encrypted**, account HMAC blind index); verification evidence for a mandate proposal (**encrypted**, `evidence_ct`) |
-| Source | Supplier onboarding by staff (`POST /api/suppliers`, `/mandates`). Owner-run historical import (`paycheck seed`, DB-9) |
+| Personal data (c) | Legal and trading name (plaintext); Companies House number and VAT number (plaintext); verified domains and sender addresses (plaintext); contact name and phone (**encrypted**, phone HMAC blind index); for each call-back number its stated source, the proposer's and the verifier's notes on where it was found and the reason it was retired (**encrypted**), who proposed, verified and retired it, and the verifier's signed attestation (identifiers and the phone's blind index only; migration 0014); sort code, account number, IBAN and account name (**encrypted**, account HMAC blind index); verification evidence for a mandate proposal (**encrypted**, `evidence_ct`) |
+| Source | Supplier onboarding by staff (`POST /api/suppliers`, `/mandates`, `/contacts`; a second user verifies each call-back number from a source of their own, `/contacts/{id}/verify`). Owner-run historical import (`paycheck seed`, DB-9) |
 | Recipients (d) | C, A, S (masked views); reveals are audited. None external |
-| Retention (f) | No rule yet for active or superseded ledger rows: **gap, see R-7**. REJECTED mandates: plaintext removed after 730 days (R-5) |
-| Systems | Tables `supplier`, `supplier_domain`, `supplier_sender_address`, `supplier_contact`, `bank_mandate` (`db/migrations/0001_core.sql`, `0003_workflow.sql`). Code: `paycheck/ledger/`, `paycheck/policy/suppliers.py` |
+| Retention (f) | No rule yet for active or superseded ledger rows: **gap, see R-12** (call-back numbers cannot be deleted at all since migration 0014). REJECTED mandates: plaintext removed after 730 days (R-5) |
+| Systems | Tables `supplier`, `supplier_domain`, `supplier_sender_address`, `supplier_contact`, `contact_verification`, `bank_mandate` (`db/migrations/0001_core.sql`, `0003_workflow.sql`, `0014_verified_callback_numbers.sql`). Code: `paycheck/ledger/`, `paycheck/policy/suppliers.py`, `paycheck/policy/contacts.py` |
 
 ### PA2: Invoice ingestion, extraction and storage of VAT records
 
@@ -73,10 +73,10 @@ Abbreviations used in the tables:
 
 | Field | Record |
 |---|---|
-| Purpose | Confirm changed or new bank details with the supplier using a **verified number already on file**, never one printed on the invoice |
+| Purpose | Confirm changed or new bank details with the supplier using a number already on file that **another user verified independently**, never one printed on the invoice |
 | Lawful basis | Art. 6(1)(f) |
 | Data subjects | The supplier employee or sole trader who answers the call |
-| Personal data | The contact called (a reference to `supplier_contact`). Outcome. Six checklist results. Amount confirmed. **Encrypted** name of the person spoken to and notes. The clerk's identity |
+| Personal data | The contact called (a reference to `supplier_contact`). Outcome. Six checklist results. Amount confirmed. **Encrypted** name of the person spoken to and notes. The clerk's identity and their signed attestation of the outcome (identifiers, blind indexes and the SHA-256 of the encrypted text only; migration 0013) |
 | Recipients | C, A, S. The full number is shown only after a `callback`-purpose reveal |
 | Retention | The person's name and notes are removed after 2190 days. The verification record is kept (R-3) |
 | Systems | `callback_verification`, `callback_check` (`callback_guard`, DB-3). Code: `paycheck/policy/callbacks.py` |
@@ -88,10 +88,10 @@ Abbreviations used in the tables:
 | Purpose | Two different authorised people approve each payment with step-up authentication. The system produces a signed payment file for upload to the bank |
 | Lawful basis | Art. 6(1)(b)/(f). Accountability for payments |
 | Data subjects | Approvers (staff). Payees |
-| Personal data | Ed25519-signed approval statements (approver id, terms, `payee_mac`). **Encrypted** approval comments and rejection reasons. Payment CSV with payee name, sort code / account / IBAN and amount (plaintext file, 0600, SHA-256 named). The signed manifest carries only ids, amounts and payee MACs |
+| Personal data | Ed25519-signed approval statements (approver id, terms, `payee_mac`) and signed mandate-activation statements (activator and proposer ids, account MAC). **Encrypted** approval comments and rejection reasons. Payment CSV with payee name, sort code / account / IBAN and amount: stored **encrypted** (AES-256-GCM, bound to its batch; file 0600, named by the ciphertext's SHA-256) and decrypted only for an authorised download. The signed manifest carries only ids, amounts and payee MACs |
 | Recipients | A (download). **External: the bank** (independent controller), by manual upload |
-| Retention | Approvals: with the invoice. Export files: **no rule yet; gap, see R-8** |
-| Systems | `approval`, `approval_acknowledgement`, `invoice_rejection`, `payment_batch`, `payment_batch_item`; exports directory. Code: `paycheck/policy/approvals.py`, `paycheck/export/` |
+| Retention | Approvals: with the invoice. Export files: 90 days after the batch was created (R-8, migration 0005); the batch row, manifest and signature remain |
+| Systems | `approval`, `approval_acknowledgement`, `invoice_rejection`, `mandate_activation`, `payment_batch`, `payment_batch_item`; exports directory. Code: `paycheck/policy/approvals.py`, `paycheck/policy/activation.py`, `paycheck/export/` |
 
 ### PA7: Staff identity, authentication and access control
 
@@ -100,9 +100,9 @@ Abbreviations used in the tables:
 | Purpose | Authenticate staff (password + TOTP), enforce roles and separation of duties, and hold each user's approval signing key |
 | Lawful basis | Art. 6(1)(f), security of network and information systems (Art. 6(11) example; UK GDPR, Art. 6) and the employment relationship |
 | Data subjects | Harbourside staff with console accounts |
-| Personal data | Username, display name, Argon2id hash, failed-login count and lock state. TOTP secret (**encrypted**). Wrapped private key and public key. Sessions: hashed token, hashed CSRF token, User-Agent hash, timestamps |
+| Personal data | Username, display name, Argon2id hash (after a reset: of a single-use recovery code, until the user's own password replaces it), failed-login count and lock state. TOTP secret (**encrypted**). Wrapped private key, public key and the server's certificate over it (owner, key, creation time). Sessions: token and CSRF token stored only as keyed HMACs, User-Agent hash, timestamps. Device cookie in the browser (random id, issue time, MAC; strictly necessary, `LEGAL_OBLIGATIONS_REGISTER.md` §3.2). Login-throttle entries in API memory only (HMAC of the username typed, client address or /64, counters). The user's own security notices, read from the audit events |
 | Recipients | X (administration), S (audit). None external |
-| Retention | Sessions: 30 days after end (R-4). Accounts: **gap, see R-9** |
+| Retention | Sessions: 30 days after end (R-4). Recovery codes: until changed, unusable after 24 hours. Device cookies: 90 days in the browser, voided by a password change. Throttle entries: in memory, forgotten after 24 quiet hours or a restart. Accounts: **gap, see R-9** |
 | Systems | `app_user`, `user_role`, `mfa_totp`, `user_signing_key`, `user_session`. Code: `paycheck/auth/` |
 
 ### PA8: Security audit logging and monitoring
@@ -137,12 +137,12 @@ Abbreviations used in the tables:
 
 ## 3. General description of the security measures (Art. 30(1)(g))
 
-- **Data at rest.** Field-level AES-256-GCM encryption with row-bound AAD, using purpose-separated HKDF subkeys. Keyed HMAC blind indexes.
-- **Database.** Least-privilege roles with column grants. Security invariants enforced by triggers (DB-1 to DB-10).
+- **Data at rest.** Field-level AES-256-GCM encryption with row-bound AAD, using purpose-separated HKDF subkeys; payment files encrypted the same way. Keyed HMAC blind indexes. Backups signed and encrypted to an offline key (`scripts/backup.sh`).
+- **Database.** Least-privilege roles with column grants and SCRAM-SHA-256 password verifiers. Security invariants enforced by triggers (DB-1 to DB-12), every function with a pinned `search_path`.
 - **Authentication.** TOTP MFA and Argon2id hashing, with lockout. Sessions are hardened (`__Host-` cookie, SameSite=Strict) and protected by CSRF tokens and Origin checks.
-- **Access.** Deny-by-default RBAC, audited at start-up. Bank details masked by default, revealed only with a stated purpose, audited and rate-limited. Page previews redacted.
+- **Access.** Deny-by-default RBAC, audited at start-up. Bank details (account names included) masked by default, revealed only with a stated purpose, audited and rate-limited. Page previews redacted inside the sandbox.
 - **Untrusted input.** Uploaded documents are parsed in an isolated sandbox with no network and no secrets.
-- **Integrity.** Hash-chained audit log with Ed25519 checkpoints. Signed approvals and signed export manifests.
+- **Integrity.** Hash-chained audit log, every event carrying an HMAC under the key ring, with Ed25519 checkpoints. Approvals and mandate activations signed by server-certified keys; signed export manifests.
 - **Infrastructure.** Hardened containers on internal networks. TLS everywhere.
 - **Testing.** CI security gates.
 

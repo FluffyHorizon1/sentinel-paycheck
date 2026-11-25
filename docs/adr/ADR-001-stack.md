@@ -1,6 +1,6 @@
 # ADR-001: Python/FastAPI, PostgreSQL and a React/TypeScript console
 
-* **Status:** Accepted
+* **Status:** Accepted (amended 2026-11-25 after the first security review; see the amendment at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-002, ADR-004, ADR-006, ADR-007; threats T25, T34, T37, T38
@@ -60,3 +60,15 @@ supply-chain liability (T37).
 | SQLite or MySQL | SQLite lacks role-based privileges and concurrent writers; MySQL lacks partial indexes and deferred constraint triggers that DB-5/DB-8/DB-10 use |
 | Server-rendered templates (Jinja, HTMX) | smaller client-side surface, but the reveal countdowns, call-back checklist and approval dialogs are stateful; React's default escaping plus Trusted Types gives a strong XSS position with three runtime dependencies |
 | Vue or Angular | comparable; React was the team's existing skill and has the strictest Trusted Types story with no `dangerouslySetInnerHTML` (forbidden by lint) |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* PostgreSQL features the design now also depends on: a second deferred constraint trigger
+  (`mandate_activation_required`, migration 0006, beside `approval_acknowledgement_guard`); a pinned
+  `search_path = paycheck, pg_temp` on **every** function of the schema, not only the `SECURITY DEFINER` one, with
+  `TEMPORARY` revoked from `PUBLIC` (migration 0020, re-applied on every run by
+  `paycheck/db/migrate.py:harden_database`; F7, C65); and SCRAM-SHA-256 role passwords whose verifier the client
+  computes, so no password reaches the server (`paycheck/db/migrate.py:set_role_password`, C67).
+* Lesson for the stack choice: PostgreSQL can check that a row is *consistent*, but not *who* wrote it — an identity
+  column is whatever the writing role asserts. Where authorship matters, the application signs with keys the database
+  never holds and re-verifies outside it (ADR-002 amendment; [`SECURITY.md`](../SECURITY.md) §1).

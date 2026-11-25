@@ -135,6 +135,12 @@ class Settings(BaseModel):
     # Workflow round 2 (G): export refuses to pay a never-paid mandate activated less than this many hours ago
     # (first-payment cooling-off; 0 disables - the test suite and the corpus replay).
     new_payee_cooling_off_hours: int = Field(default=24, ge=0, le=720)
+    # Workflow round 3 (R3-1): a call-back number becomes dialable only after this many distinct FINANCE_APPROVERs,
+    # none of them its proposer, have each signed its verification (production refuses fewer than 2).
+    callback_number_verifiers_required: int = Field(default=2, ge=1, le=5)
+    # Workflow round 3 (R3-1): a payee change for a supplier whose call-back numbers changed this many days before the
+    # upload is held with CALLBACK_NUMBER_RECENTLY_CHANGED (the e-mail compromise sequence); 0 disables.
+    callback_number_change_window_days: int = Field(default=30, ge=0, le=365)
     timezone: str = "Europe/London"
     audit_checkpoint_every: int = 100
 
@@ -204,6 +210,9 @@ class Settings(BaseModel):
             problems.append("temporary_credential_ttl_hours above 72 h (administrator-issued credentials must be short-lived)")
         if self.login_backoff_cap_minutes < self.lockout_minutes:
             problems.append("login_backoff_cap_minutes is shorter than lockout_minutes")
+        # Workflow round 3 (R3-1): one approver alone must never be able to make a call-back number dialable.
+        if self.callback_number_verifiers_required < 2:
+            problems.append("callback_number_verifiers_required below 2 (one person could vouch for a call-back number)")
         if problems:
             raise ConfigurationError(detail="; ".join(problems))
 
@@ -250,6 +259,9 @@ def settings_from_env() -> Settings:
         # workflow round 2
         "PAYCHECK_MODEL_BREAK_GLASS": "model_break_glass",
         "PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS": "new_payee_cooling_off_hours",
+        # workflow round 3
+        "PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED": "callback_number_verifiers_required",
+        "PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS": "callback_number_change_window_days",
         # round 2 (docs/handoff/auth-round2.md)
         "PAYCHECK_LOGIN_ACCOUNT_MAX_FAILURES": "login_account_max_failures",
         "PAYCHECK_LOGIN_BACKOFF_CAP_MINUTES": "login_backoff_cap_minutes",

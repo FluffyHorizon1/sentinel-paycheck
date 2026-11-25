@@ -73,9 +73,15 @@ Packages shared with the API lock use the same versions and are not repeated: an
 
 The production bundle contains **8 packages, all MIT**: `react` 19.3.1, `react-dom` 19.3.1, `react-router` 7.18.7, `scheduler` 0.28.0, `cookie` 1.1.1, `set-cookie-parser` 2.7.3, `csstype` 3.2.4 and `@types/react` 19.3.2 (types only).
 
+### 1.5 Vendored data (shipped)
+
+| Data | Version | Where it is | Licence | Note |
+|---|---|---|---|---|
+| Unicode `confusables.txt` (UTS #39 *Unicode Security Mechanisms*, §4 "Confusable Detection"), all 6,311 mappings | Version 13.0.0, dated 2020-02-13 01:38:49 GMT; SHA-256 of the file `96f2500ec78fd96f11561d4b40237435dfece70303b1db3c0974138a333aa206` | generated module `paycheck/provenance/confusables_data.py` (shipped in the API image), produced by `python -m paycheck.provenance.confusables_build generate` from the verbatim, gzip-compressed copy `tests/provenance/data/confusables-13.0.0.txt.gz`; the file was taken from the PyPI sdist `confusables-1.2.0.tar.gz` (member `confusables-1.2.0/confusables/assets/confusables.txt`) — only the Unicode data file is used, none of that package's code | Unicode-DFS-2016 (the release's licence), succeeded by Unicode-3.0; notice reproduced in paycheck/provenance/confusables_data.py | Stream B, B10 (full UTS #39 skeleton for lookalike detection). **The licence wording should be confirmed by the module team**: it follows the generated module's header, which reproduces the Unicode License V3 notice; the source file's own header reads "(c) 2020 Unicode(R), Inc." and refers to `http://www.unicode.org/terms_of_use.html`, which was not reviewed here. The notice's presence is tested (`tests/provenance/test_confusables.py::test_generated_module_carries_the_unicode_licence_notice`), as are the file's digest and the generated module (`::test_vendored_source_is_the_pinned_file`, `::test_generated_module_is_exactly_what_the_source_yields`) |
+
 ## 2. Development, test and CI components (not shipped)
 
-**Python.** `requirements/dev.txt` has 123 pins. Highlights, with full licences available through the SBOM:
+**Python.** `requirements/dev.txt` has 124 pins. Highlights, with full licences available through the SBOM:
 
 | Group | Packages (version) | Licences |
 |---|---|---|
@@ -94,7 +100,9 @@ The production bundle contains **8 packages, all MIT**: `react` 19.3.1, `react-d
 
 **Build and lock tools.** setuptools 84.2.1 (MIT), wheel 0.48.0 (MIT), pip-tools 7.7.0 (BSD-3-Clause), build 1.6.1 (MIT).
 
-**Test-only packages outside the locks.** authres 1.2.0 (Apache-2.0, per `docs/handoff/provenance.md` §8) is used for the ARC-signing tests.
+**Test-only package published as an sdist.** authres 1.2.0 (Apache-2.0, per `docs/handoff/provenance.md` §8) is used for the ARC-signing tests (dkimpy's `dkim.arc_sign`). Since the round-2 lock fix it is listed in `requirements/dev.in` and pinned with hashes in `requirements/dev.txt`; because it publishes no wheel it is on the reviewed sdist allow-list (`requirements/sdist-allowlist.txt`: pure Python, no subprocess, network, exec or eval). `idna` is likewise declared directly in `requirements/api.in` now, so `scripts/check_locks.py` passes (`tests/traceability/test_trace_supply_chain.py::test_c50_the_lock_consistency_gate_passes_on_the_repository`).
+
+**Test oracle outside the locks.** The system ICU library (`libicui18n`/`libicuuc` 74, ICU licence) is loaded with `ctypes` by `tests/provenance/test_confusables.py` to compare the UTS #39 skeleton for every assigned code point; it is not a dependency of the application and the comparison is skipped where no ICU with Python's Unicode version is installed.
 
 **npm devDependencies.** The 19 direct dev dependencies in `frontend/package.json` include vite 8.3.8, vitest 5.1.2, typescript 6.0.3, eslint 9.39.5, axe-core 4.14.1 and playwright-core 1.65.1. Across all 337 transitive dev entries the licences are:
 
@@ -123,6 +131,7 @@ These are build and test tooling, not runtime dependencies of the bundle. The pr
 | libgfortran (inside the numpy wheel) | GPL-3.0-or-later WITH GCC-exception-3.1 | API image | The runtime-library exception applies. Include the licence |
 | Debian base-image packages | Various, including GPL | Both images | Provide source or a written offer if images are published |
 | Semgrep | LGPL-2.1-or-later | CI only | None while not distributed |
+| Unicode `confusables.txt` 13.0.0 (data in `paycheck/provenance/confusables_data.py`) | Unicode-DFS-2016, succeeded by Unicode-3.0 (wording to be confirmed, §1.5) | API image | Keep the copyright and permission notice with all copies (it is reproduced in the generated module); include it in the NOTICE file |
 | hypothesis, pathspec, fqdn, axe-core, lightningcss | MPL-2.0 | Dev / CI only | None while not distributed |
 
 **NOTICE file.** Before any distribution, the team must assemble a `NOTICE` file containing the licence texts of all shipped components, including the Apache-2.0 NOTICE contents where present. It can be generated from the CycloneDX SBOMs.
@@ -143,13 +152,15 @@ These are build and test tooling, not runtime dependencies of the bundle. The pr
 | Item | Used for | Where |
 |---|---|---|
 | RFC 6238 test vector (SHA-1) | TOTP correctness | `tests/security/test_totp_service.py::test_rfc6238_sha1_test_vector` |
+| RFC 7677 §3 test vector; RFC 5802 (SCRAM), RFC 4013 (SASLprep) | Client-side SCRAM-SHA-256 verifiers for database role passwords | `tests/security/test_role_password_scram.py::test_rfc7677_test_vector`; `paycheck/db/migrate.py:scram_sha256_verifier` |
+| RFC 5652 (CMS SignedData), RFC 5083 / RFC 5084 (AuthEnvelopedData with AES-GCM), via the OpenSSL command line | Signed and encrypted backup sets | `scripts/backup.sh`; `scripts/restore-test.sh` |
 | RFC 7208, Appendix A and §7.4 examples | SPF evaluation and macros | `tests/provenance/test_spf.py::test_rfc7208_s7_4_expansion_examples`, `::test_appendix_a2_include_and_redirect` |
 | RFC 8463, Appendix A vector | Ed25519 DKIM | `tests/provenance/test_dkim.py::test_rfc8463_appendix_a_vector` |
 | RFC 6376 (DKIM), RFC 7489 (DMARC), RFC 8617 (ARC), RFC 8601 (Authentication-Results), RFC 5322 / RFC 2047 (messages), RFC 8301 (crypto updates) | Provenance analyser design | `paycheck/provenance/`; `docs/handoff/provenance.md` |
 | RFC 5737 / RFC 3849 documentation address ranges; Ofcom drama telephone ranges; `.example` (corpus) | Guarantees the corpus is fictional | `data/corpus/CORPUS_CARD.md` |
-| RFC 5869 (HKDF), RFC 9106 (Argon2), NIST SP 800-38D (GCM), NIST SP 800-63B rev. 4 | Cryptography and password policy | `paycheck/crypto/`; `paycheck/auth/` |
+| RFC 5869 (HKDF), RFC 9106 (Argon2), RFC 8032 (Ed25519), RFC 2104 (HMAC), NIST SP 800-38D (GCM), NIST SP 800-63B rev. 4 | Cryptography and password policy | `paycheck/crypto/`; `paycheck/auth/` |
 | ISO 13616 / ISO 7064 MOD 97-10 (IBAN); HMRC VAT check digits | Field validation | `paycheck/banking.py` |
-| Unicode UTS #39 confusables (`confusables.txt`) | A hand-selected subset of code-point-to-prototype mappings in `paycheck/provenance/lookalike.py` (source stated in its comment) | Attribution and Unicode licence text to be added to NOTICE. The licence text was **not reviewed** in this session |
+| Unicode UTS #39 (*Unicode Security Mechanisms*), skeleton algorithm and `confusables.txt` 13.0.0 | Lookalike detection on the full skeleton (stream B, B10): NFD, removal of default-ignorables, prototype substitution, NFD (`paycheck/provenance/confusables.py`, `paycheck/provenance/lookalike.py:skeleton`); verified equal to ICU 74.2 for every code point assigned in Unicode 15.1 | Data and licence: §1.5. Four letters revised in Unicode 16.0/17.0 are not yet folded (`docs/handoff/provenance.md` §0) |
 | Password blocklist (323 lines) | Built from "recurring top entries of public breach-frequency lists (e.g. the NCSC/HIBP '100k most used' list, RockYou-derived rankings)" (file header) | `paycheck/auth/data/common_passwords.txt`. The team should record the exact source lists and their terms. **Not verified** here |
 | OWASP ASVS 4.0.3; CIS Docker Benchmark; NIST SP 800-190; OpenSSF compiler hardening guide | Security design references | `docs/handoff/security-core.md` §5; `deploy/README.md` |
 | WCAG 2.2 | Accessibility target | `frontend/ACCESSIBILITY.md` |

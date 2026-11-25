@@ -1,6 +1,6 @@
 /**
- * Password change, used both for the forced change of an administrator-set password (sign-in stage
- * `password_change_required`) and from the Account page. Paste and password managers work
+ * Password change, used both for the forced change of an administrator-issued credential - a temporary
+ * password or a one-time recovery code (sign-in stage `password_change_required`) - and from the Account page. Paste and password managers work
  * (autocomplete="new-password", WCAG 3.3.8), each field can be shown, and an advisory strength meter
  * mirrors the server policy (ASVS 2.1.8). Secrets are cleared from state as soon as the request is sent.
  */
@@ -56,6 +56,8 @@ export function PasswordChangeForm({
   labelledBy,
   submitLabel,
   currentLabel = 'Current password',
+  currentHint,
+  errorOverrides,
   onAttempt,
   onChanged,
 }: {
@@ -64,6 +66,10 @@ export function PasswordChangeForm({
   labelledBy: string;
   submitLabel: string;
   currentLabel?: string;
+  /** Hint under the current-credential field (e.g. how to type a recovery code). */
+  currentHint?: string;
+  /** Wording for error codes where the caller knows more than this form (merged over the defaults). */
+  errorOverrides?: Readonly<Record<string, string>>;
   /** Called when a submission starts, so a caller can clear an earlier success message. */
   onAttempt?: () => void;
   /** Called with the re-read session after a successful change. */
@@ -124,11 +130,14 @@ export function PasswordChangeForm({
   return (
     <form noValidate className="form form--narrow" onSubmit={(event) => void submit(event)} aria-labelledby={labelledBy}>
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The password was not changed" overrides={PASSWORD_ERRORS} /> : null}
+      {failure ? (
+        <ErrorAlert error={failure} title="The password was not changed" overrides={errorOverrides ? { ...PASSWORD_ERRORS, ...errorOverrides } : PASSWORD_ERRORS} />
+      ) : null}
       <PasswordField
         ref={currentRef}
         id={`${idPrefix}-current`}
         label={currentLabel}
+        {...(currentHint === undefined ? {} : { hint: currentHint })}
         autoComplete="current-password"
         value={current}
         error={errors.current}

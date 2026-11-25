@@ -21,7 +21,7 @@ import { Checkbox, ErrorSummary, RadioGroup, TextArea } from '../../components/F
 import type { FormErrorItem } from '../../components/Form';
 import { Icon } from '../../components/Icon';
 import { DefinitionList, Hash } from '../../components/Misc';
-import { EMPTY_STEP_UP, StepUpFields, validateStepUp } from '../../components/StepUp';
+import { EMPTY_STEP_UP, STEP_UP_ERRORS, StepUpFields, validateStepUp } from '../../components/StepUp';
 import type { StepUpErrors, StepUpValues } from '../../components/StepUp';
 import { isConflict } from '../../lib/errors';
 import { formatDateTime, formatMoney } from '../../lib/format';
@@ -173,7 +173,7 @@ export function ApprovalDialog({ invoice, onUpdated, onConflict, onClose }: { in
         />
       </div>
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The signature was not created" /> : null}
+      {failure ? <ErrorAlert error={failure} title="The signature was not created" overrides={STEP_UP_ERRORS} /> : null}
       <form noValidate className="form" onSubmit={(event) => void submit(event)}>
         {stages.length > 1 ? (
           <RadioGroup<'1' | '2'>
@@ -258,9 +258,10 @@ export function ApprovalDialog({ invoice, onUpdated, onConflict, onClose }: { in
           </p>
           <p>
             Your personal Ed25519 signing key, unlocked on the server by your password, signs a canonical statement of this
-            invoice: supplier, amount, payee bank details, the stage, your decision and the risks you acknowledged. The signature
-            is re-verified every time the invoice is read and again before payment, so any later change to these terms
-            invalidates it.
+            invoice: supplier, amount, payee bank details, the stage, your decision, the risks you acknowledged and the signed
+            call-backs it relies on. The signature is re-verified every time the invoice is read and again before payment, so any
+            later change to these terms invalidates it.
+            {stage === 2 ? ' If the payee is a newly proposed bank mandate, the same signature also activates it.' : ''}
           </p>
         </div>
         <StepUpFields idPrefix="approval" values={secrets} onChange={setSecrets} errors={errors} passwordRef={passwordRef} disabled={busy} />

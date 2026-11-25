@@ -3,7 +3,8 @@
  *
  * `keysOf<T>()([...])` is checked by the compiler in both directions: every entry must be a key of `T`
  * and every key of `T` must be listed. The drift test then compares each list with the fields parsed
- * from `paycheck/api/schemas.py`, so the chain Python -> manifest -> TypeScript interface is closed.
+ * from `paycheck/api/schemas.py` and `paycheck/api/schemas_auth.py`, so the chain Python -> manifest ->
+ * TypeScript interface is closed.
  * (Imported by tests only, so it never reaches the production bundle.)
  */
 import type * as T from './types';
@@ -16,7 +17,7 @@ function keysOf<O>() {
   ): readonly string[] => keys as readonly (keyof O & string)[];
 }
 
-/** Python class name -> field names. Request/response classes from schemas.py, nothing else. */
+/** Python class name -> field names. Request/response classes from the two schema modules, nothing else. */
 export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   Page: keysOf<T.Page<unknown>>()(['items', 'total', 'page', 'page_size']),
   ErrorBody: keysOf<T.ErrorBody>()(['code', 'message', 'request_id']),
@@ -50,9 +51,13 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'score', 'band', 'ml_probability', 'anomaly_score', 'anomaly_flag', 'rule_floor', 'ml_score',
     'hold_threshold_applied', 'hold_required', 'reasons', 'contributions', 'model_id', 'scorer', 'assessed_at',
   ]),
-  CallbackContactView: keysOf<T.CallbackContactView>()(['id', 'label', 'phone_masked', 'verified_at']),
+  CallbackContactView: keysOf<T.CallbackContactView>()([
+    'id', 'label', 'phone_masked', 'status', 'source', 'proposed_by', 'proposed_at', 'verified_by', 'verified_at',
+    'signature_valid',
+  ]),
   CallbackView: keysOf<T.CallbackView>()([
-    'id', 'outcome', 'performed_by', 'performed_at', 'contact', 'checks', 'invalidated',
+    'id', 'outcome', 'performed_by', 'performed_at', 'contact', 'checks', 'invalidated', 'signature_valid',
+    'key_fingerprint',
   ]),
   ApprovalView: keysOf<T.ApprovalView>()([
     'id', 'stage', 'decision', 'approver', 'signed_at', 'signature_valid', 'key_fingerprint', 'acknowledged',
@@ -78,7 +83,7 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'confirmed_account_name', 'confirmed_amount',
   ]),
   CallbackRequest: keysOf<T.CallbackRequest>()([
-    'contact_id', 'outcome', 'spoke_to', 'checklist', 'notes', 'state_version',
+    'contact_id', 'outcome', 'spoke_to', 'checklist', 'notes', 'state_version', 'password', 'totp_code',
   ]),
   ApprovalRequest: keysOf<T.ApprovalRequest>()([
     'stage', 'decision', 'password', 'totp_code', 'acknowledged_reasons', 'comment', 'state_version',
@@ -95,8 +100,11 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ]),
   SupplierCreateRequest: keysOf<T.SupplierCreateRequest>()([
     'legal_name', 'trading_name', 'companies_house_number', 'vat_number', 'is_sole_trader', 'domains',
-    'callback_label', 'callback_phone',
+    'callback_label', 'callback_phone', 'callback_source', 'callback_source_note',
   ]),
+  ContactProposalRequest: keysOf<T.ContactProposalRequest>()(['label', 'phone', 'source', 'source_note']),
+  ContactVerificationRequest: keysOf<T.ContactVerificationRequest>()(['source', 'source_note', 'password', 'totp_code']),
+  ContactRetireRequest: keysOf<T.ContactRetireRequest>()(['reason']),
   MandateProposalRequest: keysOf<T.MandateProposalRequest>()([
     'sort_code', 'account_number', 'iban', 'account_name', 'evidence',
   ]),
@@ -109,12 +117,15 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   AuditEventView: keysOf<T.AuditEventView>()([
     'seq', 'occurred_at', 'actor', 'action', 'object_type', 'object_id', 'details', 'hash', 'prev_hash',
   ]),
-  ChainProblem: keysOf<T.ChainProblem>()(['seq', 'kind', 'message']),
+  ChainProblem: keysOf<T.ChainProblem>()(['seq', 'kind', 'message', 'category', 'recorded_by']),
   ChainVerificationView: keysOf<T.ChainVerificationView>()([
     'ok', 'events_checked', 'head_seq', 'head_hash', 'checkpoints_checked', 'last_checkpoint_seq', 'problems',
-    'verified_at',
+    'verified_at', 'status', 'problems_total', 'structural_total', 'unrecorded_total',
   ]),
-  CheckpointView: keysOf<T.CheckpointView>()(['seq', 'head_hash', 'created_at', 'key_fingerprint', 'signature_valid']),
+  CheckpointAnomaly: keysOf<T.CheckpointAnomaly>()(['first_seq', 'last_seq', 'kind']),
+  CheckpointView: keysOf<T.CheckpointView>()([
+    'seq', 'head_hash', 'created_at', 'key_fingerprint', 'signature_valid', 'version', 'since', 'anomalies',
+  ]),
   AnalyticsSummary: keysOf<T.AnalyticsSummary>()([
     'counts_by_state', 'counts_by_band', 'held_value_pence', 'invoices_last_30d', 'model_id', 'hold_threshold',
   ]),
@@ -129,6 +140,13 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   AdminUserView: keysOf<T.AdminUserView>()([
     'id', 'username', 'display_name', 'roles', 'is_active', 'mfa_enrolled', 'locked_until', 'created_at',
   ]),
+  // paycheck/api/schemas_auth.py (authentication round 2)
+  AdminRecoveryView: keysOf<T.AdminRecoveryView>()([
+    'id', 'username', 'display_name', 'roles', 'is_active', 'mfa_enrolled', 'locked_until', 'created_at',
+    'recovery_code', 'recovery_code_expires_at',
+  ]),
+  SecurityNoticeView: keysOf<T.SecurityNoticeView>()(['action', 'occurred_at', 'client_net']),
+  SecurityNoticesView: keysOf<T.SecurityNoticesView>()(['notices', 'previous_sign_in_at']),
 };
 
 function literalsOf<U extends string>() {
@@ -154,7 +172,14 @@ export const SCHEMA_LITERALS: Readonly<Record<string, readonly string[]>> = {
   'ChainProblem.kind': literalsOf<T.ChainProblemKind>()([
     'hash_mismatch', 'link_broken', 'gap', 'checkpoint_invalid', 'checkpoint_mismatch', 'truncated', 'mac_invalid',
   ]),
+  'ChainProblem.category': literalsOf<T.ChainProblemCategory>()(['structural', 'authenticity']),
+  'ChainVerificationView.status': literalsOf<T.ChainVerificationStatus>()(['intact', 'known_anomalies', 'integrity_problem']),
+  'CheckpointAnomaly.kind': literalsOf<T.CheckpointAnomalyKind>()(['mac_invalid', 'hash_mismatch', 'mixed']),
   'SupplierSummary.status': literalsOf<T.SupplierStatus>()(['ACTIVE', 'SUSPENDED', 'ARCHIVED']),
+  'ContactSource': literalsOf<T.ContactSource>()([
+    'SIGNED_CONTRACT', 'OFFICIAL_WEBSITE', 'PUBLIC_DIRECTORY', 'PRIOR_VERIFIED_CORRESPONDENCE', 'OTHER',
+  ]),
+  'CallbackContactView.status': literalsOf<T.ContactStatus>()(['PENDING_VERIFICATION', 'VERIFIED', 'RETIRED']),
   'DiffSegment.op': literalsOf<T.DiffOp>()(['equal', 'replace', 'insert', 'delete']),
   'MandateFieldDiff.field': literalsOf<T.MandateField>()(['sort_code', 'account_number', 'iban', 'account_name']),
   'ExtractedFieldView.source': literalsOf<T.FieldSource>()(['text-layer', 'ocr', 'operator']),

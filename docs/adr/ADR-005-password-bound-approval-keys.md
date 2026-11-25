@@ -1,6 +1,6 @@
 # ADR-005: Password-bound per-user Ed25519 approval keys
 
-* **Status:** Accepted (cited by `paycheck/auth/signing.py` and `paycheck/crypto/signing.py`)
+* **Status:** Accepted (cited by `paycheck/auth/signing.py` and `paycheck/crypto/signing.py`; amended 2026-11-25 after the first and the second security review — see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-002, ADR-003, ADR-006; threats T08, T10, T17; controls C15, C16, C20; residual R2 in
@@ -66,3 +66,43 @@ database access, and a single server signing key proves only that the server sig
 | **Keys in the browser** (WebCrypto non-extractable keys in IndexedDB) | per-device keys and key loss; any XSS can use the key to sign, and the server cannot tell |
 | **Smart cards or qualified electronic signatures** (eIDAS/UK eIDAS) | strong legal standing, but cost, middleware and card readers are out of scope |
 | **HMAC "signatures" with a per-user secret** | verification needs the secret, so a verifier can also forge; no third-party verifiability |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* **Certified keys (F2, C59, DB-11).** A stored public key proved nothing on its own: `paycheck_app` may insert keys,
+  so the application role's credentials sufficed to plant a key for an approver and sign in their name (T08, ADV10).
+  Every key the server creates now carries a certificate — an Ed25519 signature by the ring's
+  `signing-key-certification` key, domain `PAYCHECK-SIGNING-KEY-CERT-V1`, over owner, public key and creation time
+  (migration 0011). `paycheck/auth/signing.py:ApprovalSigningService.verify_user_signature` is the only verifier: it
+  accepts a signature only from a key whose certificate verifies under the ring, that belongs to the stated user, and
+  that was created no later than, and not revoked before, the signing time. Migration 0011 revoked every existing key;
+  a live key without a valid certificate is replaced at its owner's next login
+  ([`OPERATIONS.md`](../OPERATIONS.md) §3.6).
+* **Second statement type (F1, C58).** The same keys sign mandate activations (domain
+  `PAYCHECK-MANDATE-ACTIVATION-V1`, `paycheck/policy/activation.py`); the second review added two more (next
+  amendment).
+* **Forgery, restated.** With a database *dump* and the ring, no approval can be forged (unchanged). With *write*
+  access to the database but without the ring, a planted key no longer verifies. With write access **and** the ring,
+  an attacker can certify a planted key and sign in another approver's name until that approver's next login replaces
+  it — the residual R16 in [`SECURITY.md`](../SECURITY.md) §14, which is why the certification key belongs in an HSM
+  first.
+
+## Amendment 2026-11-25: security review round 2 and stream B
+
+* **Two more statement types.** The same certified keys sign call-back outcomes (`PAYCHECK-CALLBACK-V1`, N1, C69) and
+  call-back number verifications (`PAYCHECK-CONTACT-VERIFICATION-V1`, N3, C80), after the same step-up; the approval
+  statement (version 2) commits to the call-backs it relied on (C70). [ADR-011](ADR-011-signed-callbacks-and-verified-numbers.md)
+  records those decisions.
+* **A revoked key's sign-offs** (round 2, C; C83). What a certified key signed before its revocation still *verifies*,
+  but until the invoice is paid such an approval or call-back no longer *counts*, and the revocation itself —
+  `ApprovalSigningService.revoke`, the only path that writes `revoked_at` — calls the listeners registered on
+  `paycheck/auth/hooks.py` inside the revoking transaction; the workflow's listener invalidates what the key signed on
+  unpaid invoices and restates them, and an exception aborts the revocation. Mandate activations and number
+  verifications are judged as of their own time and stay valid.
+* **Resets** (stream B, B2; C88). An MFA or password reset revokes the key, as before, and now replaces the password
+  with a single-use recovery code, so the new key pair created at the user's next own password is again never wrapped
+  with a credential an administrator knew.
+* **Argon2 memory** (B3; C89). Every wrap, unwrap and re-wrap runs inside the process-wide Argon2 gate, and an
+  envelope whose stored `kdf_params` exceed the ceiling is an `IntegrityFailure` rather than a computation.
+* The residual is unchanged: a fully compromised application server can sign during a user's own step-up; FIDO2
+  transaction confirmation remains the upgrade path.

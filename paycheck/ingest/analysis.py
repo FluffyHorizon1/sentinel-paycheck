@@ -35,6 +35,13 @@ transaction, with the invoice row locked):
    role could write. That catches supplier-page (manual/onboarding) activations and ghost suppliers at their first
    payment. P-1 and P-2 holds need two independent, signed call-backs (findings F4/N1, :mod:`paycheck.policy.records`).
 
+   Policy floor R3-1 (round 3, the e-mail compromise sequence "call our new number", then new bank details): an
+   invoice held by P-1 or P-2 whose supplier's call-back numbers changed - any number proposed, verified or retired -
+   within ``callback_number_change_window_days`` (default 30, 0 disables) before the upload also carries
+   ``CALLBACK_NUMBER_RECENTLY_CHANGED`` (critical), which the checker must acknowledge. A policy floor, not a model
+   feature (the feature schema is unchanged); stage 2 and export re-derive it, so a number changed after the analysis
+   is caught too (:mod:`paycheck.policy.acknowledgements`).
+
    Mandates proposed while an operator corrects fields are attributed to that operator (``proposer_id``, F5).
 4. An e-mail vouches only for its own attachments (finding F9): when the provenance report lists attachment
    digests and the document is not among them, the e-mail is ignored for matching and features (``provenance``
@@ -52,7 +59,7 @@ omits the sender's address and display name (kept, purgeably, in ``email_message
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 import psycopg
@@ -338,6 +345,14 @@ def assess_invoice(
         policy_reasons.insert(0, ReasonDetail(code=ReasonCode.UNPROVEN_MANDATE, contribution=1.0, source="rule",
                                               detail="policy P-2: no payment has been made to this mandate"))
         acknowledgements.add(ReasonCode.UNPROVEN_MANDATE)
+    window = context.settings.callback_number_change_window_days
+    if (payee.requires_callback and supplier_id is not None and window > 0
+            and repo.callback_numbers_changed(conn, supplier_id, since=invoice.submitted_at - timedelta(days=window),
+                                              until=invoice.submitted_at)):
+        # R3-1: a payee change shortly after the supplier's call-back numbers changed - "call our new number" first.
+        policy_reasons.insert(0, ReasonDetail(code=ReasonCode.CALLBACK_NUMBER_RECENTLY_CHANGED, contribution=1.0,
+                                              source="rule", detail="policy: call-back numbers changed recently"))
+        acknowledgements.add(ReasonCode.CALLBACK_NUMBER_RECENTLY_CHANGED)
     if policy_reasons:
         assessment = assessment.model_copy(update={
             "reasons": (*policy_reasons, *assessment.reasons),

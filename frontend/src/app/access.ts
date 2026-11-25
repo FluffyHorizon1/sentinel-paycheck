@@ -19,6 +19,13 @@ export const ACCESS = {
   supplierCreate: [C, A],
   mandatePropose: [C, A],
   mandateActivate: [A],
+  /** `supplier.write`: propose or retire a call-back number. */
+  contactPropose: [C, A],
+  contactRetire: [C, A],
+  /** `supplier.contact.verify`. */
+  contactVerify: [A],
+  /** `callback.record` (only CONFIRMED is restricted by separation of duties). */
+  callbackRecord: [C, A],
   payments: [A, S],
   paymentCreate: [A],
   paymentDownload: [A],

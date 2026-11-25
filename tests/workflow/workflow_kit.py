@@ -320,16 +320,18 @@ def create_user(core: Any, username: str, *roles: Any, password: str = KIT_PASSW
     return KitUser(record.user_id, record.public_id, username, display, frozenset(roles), password, secret)
 
 
-def add_verified_number(workflow: Any, supplier_public_id: str, proposer: KitUser, verifier: KitUser, clock: Any, *,
+def add_verified_number(workflow: Any, supplier_public_id: str, proposer: KitUser, verifiers: Any, clock: Any, *,
                         phone: str, label: str = "Finance office", source: str = "OFFICIAL_WEBSITE") -> str:
-    """A call-back number proposed by ``proposer`` and independently verified (signed, after step-up) by ``verifier``
-    through the services the console uses (security review round 2, N3). Returns the number's public id."""
+    """A call-back number proposed by ``proposer`` and independently verified (each signed, after step-up) by every
+    user in ``verifiers`` - two finance approvers by default policy (security review round 2, N3; round 3, R3-1) -
+    through the services the console uses. Returns the number's public id."""
     from paycheck.api.schemas import ContactProposalRequest
     from paycheck.policy import contacts
 
     proposed = contacts.propose_contact(workflow, proposer.principal(), supplier_public_id, ContactProposalRequest(
         label=label, phone=phone, source=source, source_note="Looked up on the supplier's own website"))  # type: ignore[arg-type]
-    contacts.verify_contact(workflow, verifier.principal(), supplier_public_id, proposed.public_id,
-                            source="PUBLIC_DIRECTORY", source_note="Matched in the business directory",
-                            password=verifier.password, totp_code=verifier.next_totp(clock))
+    for verifier in verifiers:
+        contacts.verify_contact(workflow, verifier.principal(), supplier_public_id, proposed.public_id,
+                                source="PUBLIC_DIRECTORY", source_note="Matched in the business directory",
+                                password=verifier.password, totp_code=verifier.next_totp(clock))
     return proposed.public_id

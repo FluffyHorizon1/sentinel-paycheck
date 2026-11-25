@@ -1,6 +1,6 @@
 # ADR-010: Evaluate e-mail authentication independently, with ARC-based trust modes for uploaded headers
 
-* **Status:** Accepted (the `arc-required` mode is implemented and opt-in; the default is `uploaded-headers`)
+* **Status:** Accepted (the `arc-required` mode is implemented and opt-in; the default is `uploaded-headers`; amended 2026-11-25 after the first and the second security review — see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165; CITY2163)
 * **Related:** ADR-008, ADR-009; threats T01, T02, T04, T31, T43; controls C01–C05, C08, C42, C57;
@@ -63,3 +63,33 @@ invoice. Everything in that file is under the control of whoever produced it. Tw
 | DKIM-only DMARC everywhere | equivalent to `arc-required` without the benefit of sealed SPF; kept as the behaviour of that mode for unsealed mail |
 | S/MIME or PGP signatures from suppliers | strong origin authentication, but almost no supplier signs invoices |
 | A commercial e-mail security gateway's verdict | a useful extra signal at the mail boundary, but an opaque dependency; PayCheck's own evaluation is explainable and testable |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* **An e-mail vouches only for its own attachments (F9, C66, T47).** A genuine, authenticated message could be
+  uploaded beside a forged PDF and lend it its `dmarc=pass`. When the provenance report lists attachment digests and
+  the uploaded document is not among them, the e-mail is now ignored for supplier matching and features, and reason
+  `DOCUMENT_NOT_IN_EMAIL` is added (`paycheck/ingest/analysis.py`;
+  `tests/workflow/test_review_regressions.py::test_f9_an_email_vouches_only_for_its_own_attachment`). An empty
+  digest list (an older analyser) means "unknown" and changes nothing.
+
+## Amendment 2026-11-25: security review stream B (B4, B10, DMARC temperror)
+
+* **Boundary walk (B4, C75, T54).** The boundary `Received` field was the topmost field by any host in
+  `boundary_mta_hosts`, so an external spoof passed SPF and DMARC whenever a receiving host (a backup or renamed MX,
+  a front-end) was missing from the list: the attacker's own forged `by mx…` field below the genuine top field was
+  taken as the boundary. `paycheck/provenance/received.py:find_boundary` now walks from the top, skips only hosts in
+  `internal_mta_hosts` (`PAYCHECK_INTERNAL_MTA_HOSTS`: final delivery, filters, internal relays) and requires the first
+  other field to be by a listed boundary host; otherwise the boundary is *absent* — SPF `none`, a header anomaly, and
+  DMARC only through aligned DKIM. Every MX and internet-facing front-end must be listed in
+  `PAYCHECK_BOUNDARY_MTA_HOSTS`; front-ends whose names change per message cannot be listed (their mail authenticates
+  through DKIM only), which is a documented residual ([`OPERATIONS.md`](../OPERATIONS.md) §1, item 4).
+* **Full UTS #39 skeleton (B10, C76, T02).** The lookalike detector used a hand-selected subset of confusables, which
+  missed Latin-script homoglyphs. It now computes the full UTS #39 skeleton from a vendored, hash-pinned
+  `confusables.txt` 13.0.0 (`paycheck/provenance/confusables.py`, generated `confusables_data.py`), verified equal to
+  ICU 74.2 for every code point assigned in Unicode 15.1 ([`REUSE_DECLARATION.md`](../REUSE_DECLARATION.md) records the
+  data's licence). Four letters revised in Unicode 16.0/17.0 are not yet folded.
+* **`DMARC_TEMPERROR`.** A transient failure of the `_dmarc` lookup is reported with its own reason code (MEDIUM, no
+  hold floor) instead of looking like "no policy". Accepted for availability: a payee change is held anyway (R1/P-1),
+  a first payment by P-2, a temperror cannot make a spoof pass, and a hold on every temperror would hold every invoice
+  during a resolver outage.

@@ -1,7 +1,8 @@
 /**
  * Payment batches. Creating a batch needs step-up re-authentication; the server re-verifies every
- * approval signature and payee mandate before writing the formula-injection-safe CSV and signing it.
- * Downloads go through the API client (credentials, error handling) and a short-lived object URL.
+ * approval signature, the signed call-backs those approvals committed to and the payee mandate's signed
+ * activation before writing the formula-injection-safe CSV and signing it - one failure refuses the whole
+ * batch. Downloads go through the API client (credentials, error handling) and a short-lived object URL.
  */
 import { useCallback, useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
@@ -17,10 +18,18 @@ import { Checkbox, ErrorSummary, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
 import { Icon } from '../../components/Icon';
 import { DefinitionList, Hash, PageHeader, Section, TableRegion } from '../../components/Misc';
-import { EMPTY_STEP_UP, StepUpFields, validateStepUp } from '../../components/StepUp';
+import { EMPTY_STEP_UP, STEP_UP_ERRORS, StepUpFields, validateStepUp } from '../../components/StepUp';
 import type { StepUpErrors, StepUpValues } from '../../components/StepUp';
 import { formatDate, formatDateTime, formatMoney, nextBusinessDay, pluralise, todayIso } from '../../lib/format';
 import { useApi, useFocusRequest, usePageTitle } from '../../lib/hooks';
+
+/** `POST /api/exports`: any signature that fails re-verification refuses the whole batch (500 INTEGRITY_FAILURE). */
+const BATCH_ERRORS: Readonly<Record<string, string>> = {
+  ...STEP_UP_ERRORS,
+  INTEGRITY_FAILURE:
+    "A signature on one of the selected invoices did not verify - an approval, a call-back it relied on, or the payee mandate's " +
+    'activation - so the whole batch was refused and nothing was exported. This has been logged as a security event: contact the security team.',
+};
 
 function CreateBatch({ onCreated }: { onCreated: (batch: ExportView) => void }) {
   const load = useCallback((signal: AbortSignal) => api.listInvoices({ state: 'AUTHORISED', page_size: 100, sort: 'submitted' }, signal), []);
@@ -81,7 +90,7 @@ function CreateBatch({ onCreated }: { onCreated: (batch: ExportView) => void }) 
   return (
     <form noValidate className="form" onSubmit={(event) => void submit(event)} aria-labelledby="create-batch-title">
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The payment batch was not created" /> : null}
+      {failure ? <ErrorAlert error={failure} title="The payment batch was not created" overrides={BATCH_ERRORS} /> : null}
       <fieldset className={`fieldset${errors.selection ? ' fieldset--error' : ''}`}>
         <legend className="fieldset__legend">Invoices to pay</legend>
         {errors.selection ? (

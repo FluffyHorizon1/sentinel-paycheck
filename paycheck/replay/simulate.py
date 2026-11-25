@@ -62,7 +62,7 @@ from paycheck.ingest.service import ingest_invoice
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.policy import approvals, callbacks
-from paycheck.policy.assessment import required_acknowledgements
+from paycheck.policy.acknowledgements import stage2_acknowledgements
 from paycheck.policy.contact_statement import contact_dialable
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
@@ -365,7 +365,7 @@ class Simulator:
     def _sign(self, user: SimUser, invoice_id: str, *, stage: int, decision: ApprovalDecision) -> Any:
         invoice = self._state(invoice_id)
         with self.context.database.connection() as conn:
-            acknowledged = required_acknowledgements(conn, invoice.current_assessment_id) if stage == 2 else []
+            acknowledged = stage2_acknowledgements(conn, self.context, invoice) if stage == 2 else []
         return self._attempt(f"stage{stage}", lambda: approvals.approve(
             self.context, user.principal(), invoice_id, stage=stage, decision=decision, password=user.password,
             totp_code=user.next_totp(self.clock), acknowledged=acknowledged, comment=None,

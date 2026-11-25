@@ -2,16 +2,20 @@
  * Progress of the independent call-backs an invoice needs before sign-off, e.g. "1 of 2 independent
  * call-backs confirmed – a different colleague must make the second call". Each step says who confirmed
  * it, because those people (and the uploader) cannot make the next call.
+ *
+ * Only call-backs whose signature verifies are counted (by the server, whose `callbacks_confirmed` is
+ * authoritative); a confirmation recorded in someone's name whose signature does not verify is listed as
+ * not counted, so nobody mistakes it for one that does.
  */
 import type { CallbackView, InvoiceDetail } from '../../api/types';
 import { Icon } from '../../components/Icon';
 import { formatDateTime } from '../../lib/format';
-import { callbackProgress, confirmedCallbacks } from './callbackRules';
+import { callbackProgress, confirmedCallbacks, notCountedReason, verifiedConfirmations } from './callbackRules';
 
-/** The confirmations that count: the first by each person, never the uploader's. */
+/** The confirmations that count: verified signature, the first by each person, never the uploader's. */
 function countedConfirmations(invoice: InvoiceDetail): CallbackView[] {
   const seen = new Set<string>();
-  return confirmedCallbacks(invoice).filter((callback) => {
+  return verifiedConfirmations(invoice).filter((callback) => {
     const person = callback.performed_by.id;
     if (person === invoice.uploaded_by?.id || seen.has(person)) return false;
     seen.add(person);
@@ -23,6 +27,7 @@ export function CallbackProgress({ invoice }: { invoice: InvoiceDetail }) {
   const progress = callbackProgress(invoice);
   if (!progress) return null;
   const counted = countedConfirmations(invoice);
+  const uncounted = confirmedCallbacks(invoice).filter((callback) => !callback.signature_valid);
   return (
     <section className={`callback-progress${progress.complete ? ' callback-progress--complete' : ''}`} aria-labelledby="callback-progress-title">
       <h2 id="callback-progress-title" className="callback-progress__title">
@@ -49,6 +54,19 @@ export function CallbackProgress({ invoice }: { invoice: InvoiceDetail }) {
           );
         })}
       </ol>
+      {uncounted.length > 0 ? (
+        <ul className="callback-progress__problems">
+          {uncounted.map((callback) => (
+            <li key={callback.id} className="callback-progress__problem">
+              <Icon name="octagon" />
+              <span>
+                <strong>Not counted:</strong> the confirmed call-back recorded for {callback.performed_by.display_name},{' '}
+                {formatDateTime(callback.performed_at)} - {notCountedReason(callback)}.
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

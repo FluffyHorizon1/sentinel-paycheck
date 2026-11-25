@@ -6,6 +6,7 @@ import type { DownloadedFile, UploadOptions } from './client';
 import { FIELD_NAMES } from './contracts';
 import type { FieldName, InvoiceState, RiskBand } from './contracts';
 import type {
+  AdminRecoveryView,
   AdminUserView,
   AnalyticsSummary,
   ApprovalRequest,
@@ -14,6 +15,9 @@ import type {
   ChainVerificationView,
   CheckpointView,
   ClusterExplorerView,
+  ContactProposalRequest,
+  ContactRetireRequest,
+  ContactVerificationRequest,
   ExportCreateRequest,
   ExportSignature,
   ExportView,
@@ -33,6 +37,7 @@ import type {
   RevealRequest,
   RevealResponse,
   RoleChangeRequest,
+  SecurityNoticesView,
   SessionInfo,
   SupplierCreateRequest,
   SupplierDetail,
@@ -97,6 +102,9 @@ export const api = {
   verifyMfa: (body: MfaCodeRequest) => requestJson<SessionInfo>('POST', apiPath('auth', 'mfa', 'verify'), { body }),
   logout: () => requestVoid('POST', apiPath('auth', 'logout'), { quiet: true }),
   changePassword: (body: PasswordChangeRequest) => requestVoid('POST', apiPath('auth', 'password'), { body }),
+  /** Security events about the caller's own account (last 30 days, newest first, at most 20). */
+  securityNotices: (signal?: AbortSignal) =>
+    requestJson<SecurityNoticesView>('GET', apiPath('auth', 'notices'), signal ? { signal } : {}),
 
   // --- invoices --------------------------------------------------------------------------------
   listInvoices: (query: InvoiceQuery, signal?: AbortSignal) =>
@@ -114,7 +122,8 @@ export const api = {
     requestJson<InvoiceDetail>('GET', apiPath('invoices', uuidSegment(id)), signal ? { signal } : {}),
   /** Sandbox-rendered PNG preview; loaded by the browser as an <img> (same-origin, cookie-authenticated). */
   /**
-   * Sandbox-rendered page preview. The server blacks out bank-detail regions by default; the unredacted
+   * Sandbox-rendered page preview. By default the sandbox blacks out the bank- and contact-detail regions it
+   * located (only those: never describe the preview as fully redacted); the unredacted
    * variant (`?view=revealed`) is served only within an active, audited reveal window, and the console
    * asks for it only while its own reveal countdown is running.
    */
@@ -146,6 +155,22 @@ export const api = {
   getSupplier: (id: string, signal?: AbortSignal) =>
     requestJson<SupplierDetail>('GET', apiPath('suppliers', uuidSegment(id)), signal ? { signal } : {}),
   createSupplier: (body: SupplierCreateRequest) => requestJson<SupplierDetail>('POST', apiPath('suppliers'), { body }),
+  /** Propose an additional or replacement call-back number (created PENDING_VERIFICATION). */
+  proposeContact: (supplierId: string, body: ContactProposalRequest) =>
+    requestJson<SupplierDetail>('POST', apiPath('suppliers', uuidSegment(supplierId), 'contacts'), { body }),
+  /** Step-up: the verifier signs that they found the number in an independent source. */
+  verifyContact: (supplierId: string, contactId: string, body: ContactVerificationRequest) =>
+    requestJson<SupplierDetail>(
+      'POST',
+      apiPath('suppliers', uuidSegment(supplierId), 'contacts', uuidSegment(contactId), 'verify'),
+      { body },
+    ),
+  retireContact: (supplierId: string, contactId: string, body: ContactRetireRequest) =>
+    requestJson<SupplierDetail>(
+      'POST',
+      apiPath('suppliers', uuidSegment(supplierId), 'contacts', uuidSegment(contactId), 'retire'),
+      { body },
+    ),
   proposeMandate: (supplierId: string, body: MandateProposalRequest) =>
     requestJson<SupplierDetail>('POST', apiPath('suppliers', uuidSegment(supplierId), 'mandates'), { body }),
   activateMandate: (supplierId: string, mandateId: string, body: MandateActivationRequest) =>
@@ -188,9 +213,31 @@ export const api = {
   changeRoles: (id: string, body: RoleChangeRequest) =>
     requestJson<AdminUserView>('PUT', apiPath('admin', 'users', uuidSegment(id), 'roles'), { body }),
   deactivateUser: (id: string) => requestJson<AdminUserView>('POST', apiPath('admin', 'users', uuidSegment(id), 'deactivate')),
-  resetMfa: (id: string) => requestJson<AdminUserView>('POST', apiPath('admin', 'users', uuidSegment(id), 'reset-mfa')),
+  /**
+   * The response carries a one-time recovery code: callers show it once (RecoveryCodeDialog) and must never
+   * store the response as is - see {@link withoutRecoveryCode}.
+   */
+  resetMfa: (id: string) => requestJson<AdminRecoveryView>('POST', apiPath('admin', 'users', uuidSegment(id), 'reset-mfa')),
   unlockUser: (id: string) => requestJson<AdminUserView>('POST', apiPath('admin', 'users', uuidSegment(id), 'unlock')),
 };
+
+/**
+ * The user view inside a reset-MFA response, without the one-time recovery code and its expiry. An explicit
+ * allow-list (compiler-checked against AdminUserView), so a field the server might add later is not copied
+ * into the user list either.
+ */
+export function withoutRecoveryCode(view: AdminRecoveryView): AdminUserView {
+  return {
+    id: view.id,
+    username: view.username,
+    display_name: view.display_name,
+    roles: view.roles,
+    is_active: view.is_active,
+    mfa_enrolled: view.mfa_enrolled,
+    locked_until: view.locked_until,
+    created_at: view.created_at,
+  };
+}
 
 /** Trigger a browser download for a fetched file, then release the object URL. */
 export function saveDownloadedFile(file: DownloadedFile): void {

@@ -27,7 +27,7 @@ Rules:
 * the call verifies exactly the invoice's **payee mandate**, **amount** and **currency** - all bound into the record
   and the signed statement; a later change of any of them voids the call-back;
 * ``CONFIRMED`` requires every checklist item and an **independent** caller (findings F4, N3): never the uploader,
-  the supplier's creator, the proposer or the verifier of the number dialled, the proposer of the payee mandate, and
+  the supplier's creator, the proposer or any verifier of the number dialled, the proposer of the payee mandate, and
   never someone who already confirmed this payee. A payee-changing invoice (PROPOSED payee, P-1; never-paid ACTIVE
   payee, P-2) needs two such confirmations: after the first it stays HELD (HELD -> HELD), after the second it moves
   to VERIFIED; any other held invoice moves to VERIFIED after one (DB-3 and ``invoice_callback_guard`` check it,
@@ -187,7 +187,8 @@ def _check(conn: psycopg.Connection[Any], context: WorkflowContext, principal: P
         if supplier is not None and supplier.created_by == principal.user_id:
             raise SeparationOfDutiesViolation("You added this supplier to the ledger; someone else must make the "
                                               "call-back.", detail="callback SoD: supplier creator")
-        if principal.user_id in (contact.proposed_by, contact.verified_by):
+        if principal.user_id in (contact.proposed_by, contact.verified_by,
+                                 *repo.contact_verifiers(conn, [contact.contact_id])[contact.contact_id]):
             raise SeparationOfDutiesViolation("You proposed or verified this call-back number; someone else must call "
                                               "it.", detail="callback SoD: number proposer or verifier")
         if payee.proposed_by == principal.user_id:

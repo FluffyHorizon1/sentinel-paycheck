@@ -1,6 +1,6 @@
 # ADR-008: Hybrid risk engine — monotone rule floors combined with a calibrated model
 
-* **Status:** Accepted
+* **Status:** Accepted (amended 2026-11-25 after the first and the second security review; see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165; CITY2161)
 * **Related:** ADR-007, ADR-009; threats T01–T03, T09, T40, T42; controls C02, C04, C07, C53, C54, C56; results in
@@ -64,3 +64,34 @@ verified model:
 | Weighted sum of rule and model scores | not monotone: a low model probability could pull a rule-triggered invoice under the threshold, so an attacker who games the model would also defeat the rules |
 | Model with the rules as input features | the same monotonicity problem, hidden inside the model |
 | Human review of every invoice | maximal recall in theory, but alert fatigue and rubber-stamping (T42) are the documented failure mode of exactly this control |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* **Policy floor P-2 (F3).** Independently of the score, an invoice whose payee is an ACTIVE mandate that has never
+  been paid is held too, with reason `UNPROVEN_MANDATE`, which the checker must acknowledge
+  (`paycheck/ingest/analysis.py`). It catches mandates activated on the supplier page and ghost suppliers at their
+  first payment; P-1 and P-2 holds need two independent call-backs (F4). What counts as "paid before" was
+  tightened by the second review (next amendment).
+* **Only a verified mandate counts (F1).** An ACTIVE mandate whose signed activation does not verify is treated as no
+  mandate before scoring, so R2 and R1 fire instead of a silent match.
+* **E-mail scope (F9).** Reason `DOCUMENT_NOT_IN_EMAIL` is added when an e-mail does not carry the uploaded document
+  (ADR-010 amendment). The reason catalogue then had 46 codes (47 since the second review, below).
+* The evaluation of the deployed engine on two synthetic corpora is reported in `README.md` (§Evaluation) and
+  `reports/`.
+
+## Amendment 2026-11-25: security review round 2 and stream B
+
+* **"Paid before" only from provable payments (variant A, C71).** P-2 decided "never paid" from invoice states and
+  batch rows the application role can fabricate. `paycheck/ledger/repository.py:mandate_paid_before` now accepts only
+  a BATCHED historical import (owner-only, DB-9) or an item listed in a payment-batch manifest whose export-key
+  signature verifies; at most `PAID_PROOF_CANDIDATES` (100) items are examined, beyond that the mandate is unproven
+  (the fail-safe direction: more call-backs, never fewer).
+* **A new reason, `DMARC_TEMPERROR`** (stream B, ADR-010 amendment): a transient `_dmarc` lookup failure is MEDIUM
+  with no hold floor — accepted for availability. The catalogue has 47 codes (`paycheck/contracts.py:REASON_CATALOG`).
+* **Rules-only only on purpose (B7, C86).** "Without a verified model the engine runs rules-only" now holds only for
+  deployments without a rollback allow-list outside production, or under the explicit break-glass setting; a strict
+  deployment refuses to start (ADR-007 amendment). The rule floors and holds are unchanged either way (C53).
+* **The engine's holds feed stricter call-back rules** (N3, N5; ADR-011): a P-1 or P-2 hold now needs two confirmers
+  who are independent of the uploader, the supplier's creator, the number dialled and the payee's proposer, through a
+  number someone else verified; a DENIED call-back rejects a never-paid payee; and the first payment to a never-paid
+  mandate waits `new_payee_cooling_off_hours` (24) at export (C85).

@@ -139,7 +139,7 @@ describe('dev server with the mock API', () => {
     await page.getByLabel('Password', { exact: true }).fill('paycheck-demo');
     await page.getByRole('button', { name: 'Continue' }).click();
     await page.getByRole('heading', { level: 1, name: 'Choose a new password' }).waitFor();
-    await page.getByLabel('Password you were given', { exact: true }).fill('paycheck-demo');
+    await page.getByLabel('Temporary password or recovery code', { exact: true }).fill('paycheck-demo');
     await page.getByLabel('New password', { exact: true }).fill('harbour lights over copper kettles');
     await page.getByText('Very strong.').waitFor();
     await page.getByLabel('Confirm new password', { exact: true }).fill('harbour lights over copper kettles');

@@ -1,6 +1,6 @@
 # ADR-007: Signed PCTREE/1 model bundles and a C++17 scorer instead of pickle
 
-* **Status:** Accepted
+* **Status:** Accepted (amended 2026-11-25 after the second security review; see the amendment at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165; CITY2161 for the models, CITY2160 for the native scorer)
 * **Related:** ADR-001, ADR-008; threats T13, T37, T39, T40; controls C25, C26, C52; specification
@@ -59,3 +59,25 @@ budget, and is a natural CITY2160 hot path to optimise.
 | Compiling trees to code (Treelite, m2cgen) | turns each model release into native or Python *code* that must be built and trusted — the opposite of a data-only artefact |
 | `skops` secure persistence | safer than pickle by allow-listing types, but still a general object-graph loader with a growing type list |
 | Python scorer only | simpler, and kept as the reference and fallback; the native scorer was chosen for the CITY2160 performance work and the latency budget |
+
+## Amendment 2026-11-25: security review stream B (B7, B8, B9)
+
+* **Output bound (B8, C78).** A validly signed model whose sums overflow could produce ±inf or NaN — a silent
+  probability of exactly 0 or 1 — and the parity check's `max` hid a NaN. A model is now valid only if
+  *W* = |base| + Σ over trees (2·*I* + 1)·*M* ≤ 1e30, enforced identically by both parsers
+  (`paycheck/ml/model_format.py:output_bound`, `paycheck::pctree::output_bound`); score-time checks remain as defence
+  in depth (`ModelOutputError` → `ANALYSIS_FAILED`; C ABI 1.1.0 status −6 `PC_ERR_NON_FINITE_OUTPUT`), and parity
+  treats NaN or infinity as an infinite gap. The bound guarantees finiteness, not plausibility: the signing key stays
+  offline.
+* **Library loading (B9, C79).** Decision 4's "ownership and permission checks" were weaker than OpenSSH's StrictModes
+  and checked a path, not the loaded file. `paycheck/ml/native.py:_open_library` now resolves an absolute path
+  component by component with `O_NOFOLLOW` from `/`, requires every directory to be owned by root or the service user
+  and not group- or world-writable (root-owned sticky directories may only be traversed), checks the file on its
+  descriptor and loads it through `/proc/self/fd/<n>` under a unique name, so the inode checked is the inode loaded;
+  any refusal falls back to the Python scorer. A FUSE mount with `allow_other` controlled by an unprivileged user
+  defeats this, as it defeats OpenSSH.
+* **Decision 5 tightened (B7, C86).** Deleting `models/CURRENT` used to downgrade scoring silently to rules-only. A
+  deployment with a rollback allow-list, or in production, now refuses to start without its verified model; only
+  `PAYCHECK_MODEL_BREAK_GLASS=true` runs it rules-only, with a CRITICAL log line and `security.model_break_glass` at
+  every start; `security.model_absent` and `security.model_rejected` are audited at every start
+  (`paycheck/policy/context.py:load_model_once`; `tests/api/test_invoices_model_startup.py`).

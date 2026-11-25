@@ -236,6 +236,7 @@ class ReasonCode(StrEnum):
     BANK_DETAILS_INVALID = "BANK_DETAILS_INVALID"
     BANK_DETAILS_CHANGED = "BANK_DETAILS_CHANGED"
     UNPROVEN_MANDATE = "UNPROVEN_MANDATE"
+    CALLBACK_NUMBER_RECENTLY_CHANGED = "CALLBACK_NUMBER_RECENTLY_CHANGED"  # round 3, R3-1
     DOCUMENT_NOT_IN_EMAIL = "DOCUMENT_NOT_IN_EMAIL"
     NO_ACTIVE_MANDATE = "NO_ACTIVE_MANDATE"
     RECENT_MANDATE_CHANGE = "RECENT_MANDATE_CHANGE"
@@ -301,6 +302,7 @@ REASON_CATALOG: dict[ReasonCode, ReasonInfo] = dict(
         _r(RC.BANK_DETAILS_CHANGED, "Bank details changed", S.CRITICAL, "The payee bank details differ from the verified mandate on the supplier ledger."),
         _r(RC.NO_ACTIVE_MANDATE, "No verified mandate", S.HIGH, "The supplier has no verified bank mandate on file."),
         _r(RC.UNPROVEN_MANDATE, "First payment to these bank details", S.HIGH, "No payment has ever been made to this mandate; the first payment is held for independent call-backs, however the mandate was activated."),
+        _r(RC.CALLBACK_NUMBER_RECENTLY_CHANGED, "Call-back number recently changed", S.CRITICAL, "The supplier's call-back numbers changed shortly before this change of bank details - the classic e-mail compromise sequence (\"call our new number\", then new bank details). Confirm only through a number that was on file before the change, and treat any request to use a new number as suspect."),
         _r(RC.DOCUMENT_NOT_IN_EMAIL, "Document not attached to the email", S.MEDIUM, "The uploaded document is not one of the email's attachments, so the email's authentication does not vouch for it and was ignored."),
         _r(RC.RECENT_MANDATE_CHANGE, "Recent mandate change", S.MEDIUM, "The supplier's bank details changed recently."),
         _r(RC.FREQUENT_MANDATE_CHANGES, "Frequent mandate changes", S.HIGH, "The supplier's bank details have changed several times recently."),

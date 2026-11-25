@@ -116,6 +116,17 @@ export function HelpPage() {
           For access or role changes, contact your PayCheck system administrator. If you think a payment may be fraudulent, stop: do not
           approve it, and report it to the security team straight away.
         </p>
+        <p>
+          Lost your authenticator app? Your administrator can reset it once they have confirmed who you are. They then give you a one-time
+          recovery code in person or over the phone - never by e-mail or chat. Sign in with your username and the code as your password
+          (capitals and dashes do not matter), choose a new password and set up the app again, all in one go: the code works for one
+          sign-in only and expires after a day by default.
+        </p>
+        <p>
+          After each sign-in PayCheck shows your previous sign-in and any change to the security of your account since then, such as a
+          reset or a new authenticator. Your Account page lists them for the last 30 days. If you do not recognise one, tell your
+          administrator or the security team.
+        </p>
       </Section>
     </>
   );

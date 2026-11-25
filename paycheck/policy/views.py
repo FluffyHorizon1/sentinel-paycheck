@@ -54,10 +54,10 @@ from paycheck.ingest.fields import StoredField, load_fields
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.phone import mask_phone
+from paycheck.policy.acknowledgements import stage2_acknowledgements
 from paycheck.policy.actions import allowed_actions
 from paycheck.policy.activation import activation_verified
-from paycheck.policy.assessment import required_acknowledgements
-from paycheck.policy.contact_statement import contact_attested, contact_dialable
+from paycheck.policy.contact_statement import contact_attested, contact_dialable, required_verifiers
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import InvoiceRow
 from paycheck.policy.masking import bank_view, display_field, mandate_diff
@@ -263,11 +263,14 @@ def risk_view(conn: psycopg.Connection[Any], assessment_id: int | None) -> RiskV
 
 
 def contact_view(conn: psycopg.Connection[Any], context: WorkflowContext, contact: repo.ContactRow,
-                 users: dict[int, UserRef] | None = None) -> CallbackContactView:
-    """A number on file with its status and re-verified attestation (N3). ``users`` may carry the proposer and
-    verifier already loaded."""
+                 users: dict[int, UserRef] | None = None,
+                 verifier_ids: list[int] | None = None) -> CallbackContactView:
+    """A number on file with its status, its verifiers and re-verified attestations (N3, R3-1). ``users`` and
+    ``verifier_ids`` may carry what the caller already loaded."""
+    verifiers = (verifier_ids if verifier_ids is not None
+                 else repo.contact_verifiers(conn, [contact.contact_id])[contact.contact_id])
     refs = dict(users or {})
-    missing = [u for u in (contact.proposed_by, contact.verified_by) if u is not None and u not in refs]
+    missing = [u for u in (contact.proposed_by, contact.verified_by, *verifiers) if u is not None and u not in refs]
     if missing:
         refs.update(user_refs(conn, missing))
     status = contact.status
@@ -286,6 +289,8 @@ def contact_view(conn: psycopg.Connection[Any], context: WorkflowContext, contac
         verified_by=refs.get(contact.verified_by) if contact.verified_by is not None else None,
         verified_at=contact.verified_at,
         signature_valid=contact.verified_at is not None and contact_attested(conn, context, contact),
+        verifiers=[refs[v] for v in verifiers if v in refs],
+        verifications_required=required_verifiers(context, contact),
     )
 
 
@@ -294,8 +299,9 @@ def contact_views(conn: psycopg.Connection[Any], context: WorkflowContext, suppl
     if supplier_id is None:
         return []
     contacts = repo.all_contacts(conn, supplier_id)
-    users = user_refs(conn, [u for c in contacts for u in (c.proposed_by, c.verified_by)])
-    return [contact_view(conn, context, c, users) for c in contacts]
+    verifiers = repo.contact_verifiers(conn, [c.contact_id for c in contacts])
+    users = user_refs(conn, [u for c in contacts for u in (c.proposed_by, c.verified_by, *verifiers[c.contact_id])])
+    return [contact_view(conn, context, c, users, verifiers[c.contact_id]) for c in contacts]
 
 
 def callback_views(conn: psycopg.Connection[Any], context: WorkflowContext, callbacks: list[CallbackRow],
@@ -400,7 +406,7 @@ def invoice_detail(conn: psycopg.Connection[Any], context: WorkflowContext, prin
                                                              uploaded_by=invoice.uploaded_by)),
         callbacks_required=required,
         callbacks_confirmed=len(confirmed),
-        required_acknowledgements=required_acknowledgements(conn, invoice.current_assessment_id),
+        required_acknowledgements=stage2_acknowledgements(conn, context, invoice),  # re-derived now (R3-1)
         state_version=invoice.state_version,
     )
 

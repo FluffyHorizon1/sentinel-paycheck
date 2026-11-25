@@ -66,6 +66,10 @@ const PAIRS: readonly (readonly [string, string, number, string])[] = [
   ['--color-text', '--color-warning-bg', 4.5, 'body text inside warning alerts'],
   ['--color-text', '--color-danger-bg', 4.5, 'body text inside danger alerts'],
   ['--color-text', '--color-success-bg', 4.5, 'body text inside success alerts'],
+  ['--color-danger', '--color-warning-bg', 4.5, 'not-counted call-back in the call-back progress panel'],
+  ['--color-danger', '--color-success-bg', 4.5, 'not-counted call-back in a completed progress panel'],
+  ['--color-text-muted', '--color-danger-bg', 4.5, 'secondary text in a record row whose signature does not verify'],
+  ['--color-link', '--color-warning-bg', 4.5, 'link in the no-verified-number note'],
   // Risk bands and severities
   ['--band-low-text', '--band-low-bg', 4.5, 'LOW badge'],
   ['--band-medium-text', '--band-medium-bg', 4.5, 'MEDIUM badge'],
@@ -84,6 +88,7 @@ const PAIRS: readonly (readonly [string, string, number, string])[] = [
   ['--color-focus-on-dark', '--color-masthead', 3, 'focus ring in masthead'],
   ['--color-primary', '--color-bg', 3, 'primary button boundary'],
   ['--color-danger', '--color-surface', 3, 'invalid-field border'],
+  ['--color-warning', '--color-surface', 3, 'warning icon beside a recorded anomaly run'],
   // Data marks (1.4.11 graphics)
   ['--chart-series', '--chart-surface', 3, 'series / normal points'],
   ['--chart-anomaly', '--chart-surface', 3, 'anomaly points'],
