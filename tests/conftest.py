@@ -91,6 +91,10 @@ def database(_template_database: str) -> Iterator[ProvisionedDatabase]:
                 sql.Identifier(name), sql.Identifier(_template_database)
             )
         )
+    from paycheck.db.migrate import harden_database
+
+    with _admin_connect(name) as copy:  # database ACLs are not inherited from the template
+        harden_database(copy)
     try:
         yield ProvisionedDatabase(
             name=name,

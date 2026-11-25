@@ -40,7 +40,8 @@ def create_export(body: ExportCreateRequest, request: Request, principal: Creato
 
 @router.get("/{export_id}/file", response_class=Response)
 def export_file(export_id: str, request: Request, principal: Downloader) -> Response:
-    """The CSV as an attachment - only after its SHA-256 and the manifest signature re-verified (T14/C27)."""
+    """The CSV as an attachment - only after its SHA-256 and the manifest signature re-verified (T14/C27); ``404``
+    (audited ``export.download_refused``) once the retention schedule has deleted it."""
     filename, content = service.download(_workflow(request), principal, export_id)
     return Response(content=content, media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{filename}"',

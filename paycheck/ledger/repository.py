@@ -474,6 +474,20 @@ def account_used_by_other_supplier(conn: psycopg.Connection[Any], account_bidx: 
     return bool(row and row["used"])
 
 
+def mandate_paid_before(conn: psycopg.Connection[Any], mandate_id: int, *, excluding_invoice_id: int | None) -> bool:
+    """Has money ever been paid to this mandate - another BATCHED invoice (historical imports included) or batch item
+    for it? ``False`` makes an ACTIVE payee *unproven* (policy P-2, ``UNPROVEN_MANDATE``)."""
+    row = fetch_one(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM invoice i WHERE i.payee_mandate_id = %(m)s AND i.state = 'BATCHED' "
+        "AND (%(i)s::bigint IS NULL OR i.invoice_id <> %(i)s)) "
+        "OR EXISTS (SELECT 1 FROM payment_batch_item b WHERE b.mandate_id = %(m)s "
+        "AND (%(i)s::bigint IS NULL OR b.invoice_id <> %(i)s)) AS paid",
+        {"m": mandate_id, "i": excluding_invoice_id},
+    )
+    return bool(row and row["paid"])
+
+
 def decrypt_mandate(keyring: Keyring, mandate: MandateRow) -> BankDetails:
     """Plaintext bank details of a mandate - in memory only. A REJECTED mandate may have had its plaintext purged
     by the retention job, in which case an empty :class:`BankDetails` is returned (the blind index remains)."""

@@ -14,17 +14,18 @@ from paycheck.interfaces import Principal
 from paycheck.policy.invoice_state import REJECTABLE_STATES, InvoiceRow
 from paycheck.policy.records import ApprovalRow, CallbackRow, live_approval
 
-SodReason = str  # "same_approver" | "uploader" | "callback_verifier"
+SodReason = str  # "same_approver" | "uploader" | "callback_verifier" | "corrector"
 
 
-def stage2_blocker(user_id: int, invoice: InvoiceRow, approvals: list[ApprovalRow],
-                   callbacks: list[CallbackRow]) -> SodReason | None:
+def stage2_blocker(user_id: int, invoice: InvoiceRow, approvals: list[ApprovalRow], callbacks: list[CallbackRow],
+                   correctors: frozenset[int] = frozenset()) -> SodReason | None:
     """Why ``user_id`` may not give the stage-2 (checker) signature, or ``None`` (DB-2 in Python).
 
-    The checker must differ from the stage-1 maker and from the uploader, and must not be the person who performed
-    the confirming call-back (a single person could otherwise both "verify" fraudulent details and release the
-    payment - threat T41, control C55). The call-back rule is applied whenever a live confirmed call-back exists,
-    which is stricter than the trigger (held invoices only).
+    The checker must differ from the stage-1 maker and from the uploader, must not have confirmed any of the
+    invoice's call-backs (a single person could otherwise both "verify" fraudulent details and release the payment -
+    threats T41, control C55; finding F4), and must not have corrected a field that decides supplier, payee or amount
+    (``correctors``, :func:`paycheck.policy.records.term_correctors`; finding F5). ``approval_sod_guard`` re-checks
+    the last two in SQL.
     """
     stage1 = live_approval(approvals, 1)
     if stage1 is not None and stage1.approver_id == user_id:
@@ -33,11 +34,13 @@ def stage2_blocker(user_id: int, invoice: InvoiceRow, approvals: list[ApprovalRo
         return "uploader"
     if any(c.live and c.outcome == "CONFIRMED" and c.performed_by == user_id for c in callbacks):
         return "callback_verifier"
+    if user_id in correctors:
+        return "corrector"
     return None
 
 
 def allowed_actions(principal: Principal, invoice: InvoiceRow, approvals: list[ApprovalRow],
-                    callbacks: list[CallbackRow]) -> list[AllowedAction]:
+                    callbacks: list[CallbackRow], correctors: frozenset[int] = frozenset()) -> list[AllowedAction]:
     state = invoice.state
     actions: list[AllowedAction] = []
     if has_permission(principal, Permission.INVOICE_REVEAL) and state not in (InvoiceState.RECEIVED,
@@ -46,13 +49,16 @@ def allowed_actions(principal: Principal, invoice: InvoiceRow, approvals: list[A
     if has_permission(principal, Permission.INVOICE_CORRECT) and state in CORRECTABLE_STATES:
         actions.append("correct_fields")
     if (has_permission(principal, Permission.CALLBACK_RECORD) and state is InvoiceState.HELD
-            and invoice.payee_mandate_id is not None and invoice.amount_pence is not None):
-        actions.append("record_callback")
+            and invoice.payee_mandate_id is not None and invoice.amount_pence is not None
+            and principal.user_id != invoice.uploaded_by
+            and not any(c.live and c.outcome == "CONFIRMED" and c.performed_by == principal.user_id
+                        and c.mandate_id == invoice.payee_mandate_id for c in callbacks)):
+        actions.append("record_callback")  # independent call-backs: not the uploader, not a second time (F4)
     if (has_permission(principal, Permission.APPROVAL_STAGE1) and state in (InvoiceState.READY, InvoiceState.VERIFIED)
             and invoice.current_assessment_id is not None):
         actions.append("approve_stage1")
     if (has_permission(principal, Permission.APPROVAL_STAGE2) and state is InvoiceState.STAGE1_APPROVED
-            and stage2_blocker(principal.user_id, invoice, approvals, callbacks) is None):
+            and stage2_blocker(principal.user_id, invoice, approvals, callbacks, correctors) is None):
         actions.append("approve_stage2")
     if has_permission(principal, Permission.INVOICE_REJECT) and state in REJECTABLE_STATES:
         actions.append("reject")

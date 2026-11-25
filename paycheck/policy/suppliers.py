@@ -8,8 +8,11 @@
   proposer's encrypted evidence of how the details were verified. Details already associated with another
   supplier (any status, including rejected fraud proposals) are refused: that is the mule-account signal (R7).
 * ``activate_mandate`` - step-up first, then a different FINANCE_APPROVER activates (DB-8: proposer != activator;
-  checked here first with an audited ``403 SEPARATION_OF_DUTIES``). The supplier row is locked, the ACTIVE mandate
-  superseded, the proposal activated. Invoice-sourced proposals can only be activated by their invoice's stage-2
+  checked here first with an audited ``403 SEPARATION_OF_DUTIES``). The supplier row is locked, the activator signs
+  the **activation statement** with their own key (evidence: the live CONFIRMED call-backs recorded against the
+  mandate, usually none; :mod:`paycheck.policy.activation`, finding F1), the ACTIVE mandate is superseded and the
+  proposal activated. Such a mandate is still *unproven*: its first payment is held for two independent call-backs
+  (policy P-2, ``UNPROVEN_MANDATE``). Invoice-sourced proposals can only be activated by their invoice's stage-2
   approval, never here.
 """
 
@@ -25,10 +28,12 @@ from paycheck.banking import (
     normalise_vat_number,
 )
 from paycheck.crypto.blind_index import bank_account_index
+from paycheck.db.repositories import fetch_all
 from paycheck.errors import NotFound, SeparationOfDutiesViolation, StateConflict, ValidationFailed
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.phone import normalise_phone
+from paycheck.policy.activation import sign_user_activation
 from paycheck.policy.audit_events import AuditEvents
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import valid_public_id
@@ -174,6 +179,11 @@ def activate_mandate(context: WorkflowContext, principal: Principal, supplier_pu
         with conn.transaction():
             events = AuditEvents()
             supplier, mandate = check(conn, lock=True)
+            confirmed = fetch_all(conn, "SELECT public_id::text AS id FROM callback_verification WHERE mandate_id = %s "
+                                        "AND outcome = 'CONFIRMED' AND invalidated_at IS NULL ORDER BY public_id",
+                                  (mandate.mandate_id,))
+            activation_sha256 = sign_user_activation(conn, context, principal, password=password, mandate=mandate,
+                                                     evidence={"callbacks": [str(r["id"]) for r in confirmed]}, at=now)
             current = repo.active_mandate(conn, supplier.supplier_id)
             if current is not None:
                 repo.supersede_mandate(conn, current.mandate_id, at=now)
@@ -183,5 +193,6 @@ def activate_mandate(context: WorkflowContext, principal: Principal, supplier_pu
                 raise StateConflict(detail="mandate changed concurrently")
             events.add("mandate.activated", actor_user_id=principal.user_id, object_type="mandate",
                        object_id=mandate.public_id,
-                       details={"supplier_id": supplier.public_id, "version": mandate.version, "source": mandate.source})
+                       details={"supplier_id": supplier.public_id, "version": mandate.version, "source": mandate.source,
+                                "activation_sha256": activation_sha256})
             events.flush(conn, context.audit)

@@ -1,9 +1,11 @@
 """``user_session`` repository.
 
-Only ``SHA-256(token)`` and ``SHA-256(csrf_token)`` are stored; a database reader can neither replay a session
-nor forge a CSRF header. ``created_at`` and ``absolute_expires_at`` are written once at insert time and are not
-updatable by ``paycheck_app`` (column GRANTs), so a compromised application cannot extend a session's absolute
-lifetime after the fact.
+Only keyed MACs are stored - ``HMAC-SHA-256(k, token)`` and ``HMAC-SHA-256(k, "csrf|" + csrf_token)`` with
+``k = keyring.subkey("session-token-mac")`` (:mod:`paycheck.auth.sessions`): a database reader can neither replay
+a session nor forge a CSRF header, and a database writer cannot insert a session row that any token opens.
+``created_at`` and ``absolute_expires_at`` are written once at insert time and are not updatable by
+``paycheck_app`` (column GRANTs), so a compromised application cannot extend a session's absolute lifetime after
+the fact.
 
 ``mfa_verified_at`` (migration 0010) records when the second factor was completed *in this session*. It is
 set-once: :func:`rotate` only ever fills it (``COALESCE``), never clears or moves it, and the CHECK constraint
@@ -85,7 +87,7 @@ def insert(
 def get_by_token_hash(conn: psycopg.Connection[Any], token_hash: bytes, *, for_update: bool = False) -> SessionRow | None:
     """Look a session up by the hash of its token.
 
-    A B-tree lookup on ``SHA-256(token)`` gives an attacker no usable timing oracle about the token itself
+    A B-tree lookup on ``HMAC(k, token)`` gives an attacker no usable timing oracle about the token itself
     (they cannot choose hash prefixes), so a constant-time comparison is unnecessary here (ASVS 3.2.2 relies on
     the token's 256-bit entropy). ``for_update`` row-locks the session so concurrent requests cannot both
     rotate or revoke it.

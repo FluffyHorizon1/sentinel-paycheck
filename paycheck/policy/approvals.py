@@ -13,8 +13,15 @@
    ``required_acknowledgements`` code; DB-10 re-checks at commit), the canonical statement
    (:mod:`paycheck.policy.statement`) signed with the approver's password-wrapped key, ``approval`` +
    ``approval_acknowledgement`` rows, the state transition (DB-1/DB-2 re-check), and for stage 2 of an invoice
-   paying a PROPOSED mandate: supersede the supplier's ACTIVE mandate, then activate the new one with
-   ``activated_by`` = the checker (DB-8 requires the authorised, call-back-verified invoice). Audit last.
+   paying a PROPOSED mandate: the checker also signs the mandate's **activation statement** with the same key
+   (evidence: this invoice and the SHA-256 of its stage-2 statement; :mod:`paycheck.policy.activation`, finding
+   F1), the supplier's ACTIVE mandate is superseded and the new one activated with ``activated_by`` = the checker
+   (DB-8; the activation record is required at commit, migration 0006). Audit last.
+
+Call-backs (findings F4, P-1/P-2): a payee-changing invoice needs two CONFIRMED call-backs by different users, neither
+the uploader, and the checker may confirm none of them; any other held invoice needs one, not by the uploader
+(:func:`paycheck.policy.records.callbacks_required`). The checker also may not have corrected a field that decides
+supplier, payee or amount (F5). Both are checked here with precise errors and again in SQL (migration 0007).
 
 Concurrency: two checkers racing on one invoice both pass step-up; the row lock serialises them and the second
 sees a new ``state_version`` -> ``409``. The partial unique index ``approval_one_live_per_stage`` is the
@@ -42,6 +49,7 @@ from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.ledger.repository import new_public_id
 from paycheck.policy.actions import stage2_blocker
+from paycheck.policy.activation import sign_user_activation
 from paycheck.policy.assessment import assessment_reason_codes, required_acknowledgements
 from paycheck.policy.audit_events import AuditEvents
 from paycheck.policy.context import WorkflowContext
@@ -54,14 +62,23 @@ from paycheck.policy.invoice_state import (
     lock_invoice,
     transition,
 )
-from paycheck.policy.records import ApprovalRow, CallbackRow, approvals_for, callbacks_for, confirmed_callback
+from paycheck.policy.records import (
+    ApprovalRow,
+    CallbackRow,
+    approvals_for,
+    callbacks_for,
+    callbacks_required,
+    confirming_users,
+    term_correctors,
+)
 from paycheck.policy.statement import build_statement, new_nonce
 from paycheck.policy.verification import statement_terms
 
 SOD_MESSAGES = {
     "same_approver": "You gave the stage-1 approval; a different approver must give the stage-2 approval.",
     "uploader": "You uploaded this invoice; a different approver must give the stage-2 approval.",
-    "callback_verifier": "You performed the call-back for this invoice; a different approver must give the stage-2 approval.",
+    "callback_verifier": "You confirmed a call-back for this invoice; a different approver must give the stage-2 approval.",
+    "corrector": "You corrected this invoice's payment details; a different approver must give the stage-2 approval.",
 }
 
 
@@ -97,9 +114,17 @@ def _check(
     if invoice.current_assessment_id is None:
         raise StateConflict("The invoice has no current risk assessment.")
     if stage == 2:
-        blocker = stage2_blocker(principal.user_id, invoice, approvals, callbacks)
+        blocker = stage2_blocker(principal.user_id, invoice, approvals, callbacks, term_correctors(conn, invoice.invoice_id))
         if blocker is not None:
             raise SeparationOfDutiesViolation(SOD_MESSAGES[blocker], detail=f"stage-2 SoD: {blocker}")
+    if decision is ApprovalDecision.APPROVE:
+        required = callbacks_required(conn, invoice_id=invoice.invoice_id, mandate_id=invoice.payee_mandate_id,
+                                      assessment_id=invoice.current_assessment_id, hold_required=invoice.hold_required)
+        confirmed = confirming_users(callbacks, mandate_id=invoice.payee_mandate_id, amount_pence=invoice.amount_pence,
+                                     uploader=invoice.uploaded_by)
+        if len(confirmed) < required:
+            raise StateConflict(f"This invoice needs {required} confirmed call-back(s) by different people (not the "
+                                "uploader) before it can be approved.")
     allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {
         c.value for c in required_acknowledgements(conn, invoice.current_assessment_id)}
     if any(code.value not in allowed for code in acknowledged):
@@ -113,9 +138,6 @@ def _check(
         mandate = repo.get_mandate(conn, invoice.payee_mandate_id)
         if mandate is None or mandate.status not in ("ACTIVE", "PROPOSED") or mandate.supplier_id != invoice.supplier_id:
             raise StateConflict("The payee bank details are no longer valid; correct or reject the invoice.")
-        if mandate.status == "PROPOSED" and confirmed_callback(callbacks, mandate_id=mandate.mandate_id,
-                                                                 amount_pence=invoice.amount_pence) is None:
-            raise StateConflict("New bank details need a confirmed call-back before authorisation.")
 
 
 def _record_denial(context: WorkflowContext, principal: Principal, invoice_public_id: str, stage: int,
@@ -222,19 +244,25 @@ def _sign_and_apply(
     else:
         transition(conn, events, invoice, InvoiceState.AUTHORISED, actor_user_id=principal.user_id,
                    cause="stage2_approved")
-        _activate_payee_mandate(conn, events, invoice, principal, at=signed_at)
+        _activate_payee_mandate(conn, context, events, invoice, principal, password=password,
+                                stage2_sha256=hashlib.sha256(signed.statement).hexdigest(), at=signed_at)
     events.flush(conn, context.audit)
 
 
-def _activate_payee_mandate(conn: psycopg.Connection[Any], events: AuditEvents, invoice: InvoiceRow,
-                            principal: Principal, *, at: datetime) -> None:
-    """Stage 2 of an invoice paying new (PROPOSED) bank details makes them the supplier's mandate (DB-8)."""
+def _activate_payee_mandate(conn: psycopg.Connection[Any], context: WorkflowContext, events: AuditEvents,
+                            invoice: InvoiceRow, principal: Principal, *, password: str, stage2_sha256: str,
+                            at: datetime) -> None:
+    """Stage 2 of an invoice paying new (PROPOSED) bank details makes them the supplier's mandate (DB-8): the checker
+    signs the activation statement (finding F1) before the status changes."""
     if invoice.payee_mandate_id is None or invoice.supplier_id is None:
         return
     repo.get_supplier(conn, invoice.supplier_id, for_update=True)  # serialise mandate changes per supplier
     payee = repo.get_mandate(conn, invoice.payee_mandate_id, for_update=True)
     if payee is None or payee.status != "PROPOSED":
         return
+    activation_sha256 = sign_user_activation(conn, context, principal, password=password, mandate=payee,
+                                             evidence={"invoice": invoice.public_id, "stage2_statement_sha256": stage2_sha256},
+                                             at=at)
     current = repo.active_mandate(conn, invoice.supplier_id)
     if current is not None:
         repo.supersede_mandate(conn, current.mandate_id, at=at)
@@ -243,7 +271,8 @@ def _activate_payee_mandate(conn: psycopg.Connection[Any], events: AuditEvents, 
     if not repo.activate_mandate(conn, payee.mandate_id, activated_by=principal.user_id, at=at):
         raise StateConflict(detail="payee mandate could not be activated")
     events.add("mandate.activated", actor_user_id=principal.user_id, object_type="mandate", object_id=payee.public_id,
-               details={"invoice_id": invoice.public_id, "version": payee.version, "source": payee.source})
+               details={"invoice_id": invoice.public_id, "version": payee.version, "source": payee.source,
+                        "activation_sha256": activation_sha256})
 
 
 def reject(context: WorkflowContext, principal: Principal, invoice_public_id: str, *, reason: str,

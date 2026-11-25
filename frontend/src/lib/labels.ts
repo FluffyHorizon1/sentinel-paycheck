@@ -283,6 +283,7 @@ export const CHAIN_PROBLEM_LABELS: Readonly<Record<ChainProblemKind, string>> = 
   checkpoint_invalid: 'Checkpoint signature is invalid',
   checkpoint_mismatch: 'Checkpoint does not match the chain',
   truncated: 'The chain ends before the last checkpoint',
+  mac_invalid: 'Event was not written by PayCheck (its authentication code is invalid) - likely tampering',
 };
 
 export const MANDATE_STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -336,6 +337,8 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'bank_details.page_revealed': 'Unredacted page preview viewed',
   'bank_details.page_reveal_refused': 'Unredacted page preview refused',
   'callback.recorded': 'Callback recorded',
+  // A call-back refused for separation of duties - not the supplier's "denied" outcome (security.callback_denied).
+  'callback.denied': 'Call-back blocked: separation of duties',
   'approval.signed': 'Approval signed',
   'approval.invalidated': 'Approval invalidated',
   'approval.denied': 'Approval blocked: separation of duties',
@@ -348,6 +351,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'supplier.created': 'Supplier created',
   'export.created': 'Payment batch created',
   'export.downloaded': 'Payment batch downloaded',
+  'export.download_refused': 'Payment batch download refused',
   'audit.checkpoint.created': 'Audit checkpoint signed',
   'audit.verified': 'Audit chain verified',
   'retention.purged': 'Retention purge',

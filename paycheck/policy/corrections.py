@@ -14,6 +14,11 @@ A correction can change who is paid and how much, so it restarts the controls (t
 Because approvals are invalidated before the payment terms change, DB-4 holds; because the call-back's bound
 amount and mandate no longer match (or it is invalidated), DB-3 forces a new call-back for held invoices.
 
+Separation of duties (finding F5): a mandate proposed by the re-assessment is attributed to the corrector
+(``proposed_by`` and the ``mandate.proposed`` actor), and whoever corrected a field that decides supplier, payee or
+amount (:data:`paycheck.policy.records.TERM_FIELDS`) may not give the stage-2 approval (Python and
+``approval_sod_guard``).
+
 Encryption contexts (T11/T20/C21): the old and new values are bound to invoice, field and correction time; the
 reason (migration 0004) to the correction row's public id - :func:`reason_context`. The reason never enters the
 audit chain (its length does).
@@ -134,7 +139,7 @@ def correct_field(
         extraction = _corrected_extraction(fresh, stored)
         provenance = analysis.stored_provenance(conn, invoice.message_id)
         outcome = analysis.assess_invoice(conn, context, invoice, extraction=extraction, provenance=provenance,
-                                          events=events, at=now)
+                                          events=events, at=now, proposer_id=principal.user_id)
         analysis.apply_outcome(conn, events, invoice, outcome, actor_user_id=principal.user_id, cause="field_correction")
         for approval_id in invalidated:
             events.add("approval.invalidated", actor_user_id=principal.user_id, object_type="invoice",

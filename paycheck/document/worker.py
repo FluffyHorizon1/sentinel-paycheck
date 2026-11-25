@@ -32,6 +32,7 @@ from typing import Any
 
 from paycheck.document.limits import (
     IMAGE_MAX_PIXELS,
+    IMAGES_TOTAL_MAX_BYTES,
     MAX_RISK_FLAGS,
     MAX_WARNINGS,
     MAX_WORKER_OUTPUT_BYTES,
@@ -151,10 +152,13 @@ def analyse_bytes(data: bytes, request: WorkerRequest, *, warnings_in: list[str]
         raise WorkerError(WorkerExit.UNSUPPORTED_MEDIA) from exc
     digest = hashlib.sha256(data).hexdigest()
     if media is MediaType.PDF:
-        payload, previews = _analyse_pdf(data, request, deadline, notes)
+        payload, previews, redacted = _analyse_pdf(data, request, deadline, notes)
     else:
-        payload, previews = _analyse_image(data, media, request, deadline, notes)
-    if sum(len(p) for p in previews) > PREVIEW_TOTAL_MAX_BYTES:
+        payload, previews, redacted = _analyse_image(data, media, request, deadline, notes)
+    preview_bytes, redacted_bytes = sum(len(p) for p in previews), sum(len(r) for r in redacted)
+    if len(redacted) != len(previews) or max(preview_bytes, redacted_bytes) > PREVIEW_TOTAL_MAX_BYTES or (
+        preview_bytes + redacted_bytes > IMAGES_TOTAL_MAX_BYTES
+    ):
         raise WorkerError(WorkerExit.RESOURCE_LIMIT)
     from paycheck.contracts import ExtractionResult
 
@@ -170,6 +174,7 @@ def analyse_bytes(data: bytes, request: WorkerRequest, *, warnings_in: list[str]
         "protocol": OUTPUT_PROTOCOL,
         "extraction": result.model_dump(mode="json"),
         "page_images": [base64.b64encode(p).decode("ascii") for p in previews],
+        "redacted_page_images": [base64.b64encode(r).decode("ascii") for r in redacted],
     }
 
 
@@ -178,7 +183,9 @@ def _ocr_mean(pages: list[Any]) -> float | None:
     return round(statistics.fmean(values), 4) if values else None
 
 
-def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: list[str]) -> tuple[dict[str, Any], list[bytes]]:
+def _analyse_pdf(
+    data: bytes, request: WorkerRequest, deadline: float, notes: list[str]
+) -> tuple[dict[str, Any], list[bytes], list[bytes]]:
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
 
@@ -186,7 +193,9 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
     from paycheck.document import ocr, visual
     from paycheck.document.extract import finalise, find_candidates, select_all
     from paycheck.document.layout import PageText
-    from paycheck.document.render import RenderError, preview_from_page, render_page
+    from paycheck.document.redact import page_boxes, redacted_preview
+    from paycheck.document.regions import collect, finalise_regions, hidden_regions, underlay_pages
+    from paycheck.document.render import RenderError, preview_image_from_page, render_page
     from paycheck.document.textlayer import BudgetExceeded, TextLayerError, read_text_layer
     from paycheck.document.triage import DecompressionBomb, triage
 
@@ -234,12 +243,20 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
             if layer.rotated_pages:
                 notes.append("rotated-pages-ocr")
         pages: list[PageText] = []
+        mapped: set[int] = set()  # text-layer pages whose frame is the rendering's (regions may use their boxes)
         for index in range(page_count):
             text_page = layer.pages[index] if layer is not None and index < len(layer.pages) else None
             visible = sum(len(w.text) for w in text_page.words) if text_page is not None else 0
-            # Distrust the text layer of pages with hidden text, and of /Rotate'd pages (pdfminer reports
-            # unrotated coordinates, so label/value geometry is wrong): OCR what PDFium actually renders.
-            distrusted = layer is not None and (index in layer.hidden_text_pages or index in layer.rotated_pages)
+            render_width, render_height = doc[index].get_size()
+            same_frame = text_page is not None and abs(text_page.width - render_width) <= 1.0 and abs(
+                text_page.height - render_height) <= 1.0
+            # Distrust the text layer of pages with hidden text, of /Rotate'd pages (pdfminer keeps the content
+            # stream's reading direction, so labels and values are no longer left-to-right) and of pages whose
+            # visible area pdfplumber and PDFium disagree on: OCR what PDFium actually renders.
+            rotated = layer is not None and index in layer.rotated_pages
+            distrusted = layer is not None and (index in layer.hidden_text_pages or rotated or not same_frame)
+            if same_frame and not rotated:
+                mapped.add(index)
             if text_page is not None and visible >= MIN_TEXT_CHARS_PER_PAGE and not distrusted:
                 pages.append(text_page)
                 continue
@@ -257,11 +274,20 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
         outcome = visual.verify(doc, selections, deadline=deadline)
         flags.extend(outcome.risk_flags)
         extraction = finalise(outcome.selections, lines, extra_warnings=[*notes, *outcome.warnings])
-        previews = []
+        regions = collect(found, extraction.selections, extraction.phone_hits)
+        if layer is not None:
+            if time.monotonic() > deadline:
+                raise WorkerError(WorkerExit.BUDGET_EXHAUSTED)  # never return a result with redaction gaps
+            regions.extend(hidden_regions(underlay_pages(layer, pages, mapped)))
+        sensitive = finalise_regions(regions, page_count=page_count)
+        previews: list[bytes] = []
+        redacted: list[bytes] = []
         for index in range(page_count):
             if time.monotonic() > deadline:
                 raise WorkerError(WorkerExit.BUDGET_EXHAUSTED)
-            previews.append(preview_from_page(doc[index]))
+            preview, image = preview_image_from_page(doc[index])
+            previews.append(preview)  # painted on the very bitmap the preview encodes: same size, same other pixels
+            redacted.append(redacted_preview(image, page_boxes(sensitive, extraction.fields, index)))
     except (ocr.OcrBudgetExceeded, BudgetExceeded) as exc:
         raise WorkerError(WorkerExit.BUDGET_EXHAUSTED) from exc
     except (ocr.OcrFailed, ocr.OcrUnavailable) as exc:
@@ -277,6 +303,7 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
         "triage": PdfTriage(page_count=page_count, **triage_fields),
         "fields": extraction.fields,
         "phone_numbers": extraction.phone_numbers,
+        "sensitive_regions": sensitive,
         "text_chars": sum(len(w.text) for p in pages for w in p.words),
         "ocr_used": any(p.source == "ocr" for p in pages),
         "ocr_mean_confidence": _ocr_mean(pages),
@@ -284,7 +311,7 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
         "vat_checksum_valid": extraction.vat_checksum_valid,
         "warnings": _bounded(list(extraction.warnings), MAX_WARNINGS),
     }
-    return payload, previews
+    return payload, previews, redacted
 
 
 def flatten(image: Any) -> Any:
@@ -319,13 +346,15 @@ def _scale_for_ocr(image: Any, dpi: int) -> Any:
 
 def _analyse_image(
     data: bytes, media: Any, request: WorkerRequest, deadline: float, notes: list[str]
-) -> tuple[dict[str, Any], list[bytes]]:
+) -> tuple[dict[str, Any], list[bytes], list[bytes]]:
     from PIL import Image, ImageOps
 
     from paycheck.contracts import MediaType
     from paycheck.document import ocr
-    from paycheck.document.extract import extract
-    from paycheck.document.render import RenderError, encode_preview
+    from paycheck.document.extract import finalise, find_candidates, select_all
+    from paycheck.document.redact import page_boxes, redacted_preview
+    from paycheck.document.regions import collect, finalise_regions
+    from paycheck.document.render import RenderError, encode_preview_image
 
     Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
     fmt = "PNG" if media is MediaType.PNG else "JPEG"
@@ -348,7 +377,7 @@ def _analyse_image(
     try:
         flat = flatten(upright)
         page, angle = ocr.ocr_page(_scale_for_ocr(flat.convert("L"), request.ocr_dpi), index=0, deadline=deadline)
-        preview = encode_preview(flat)
+        preview, preview_image = encode_preview_image(flat)
     except ocr.OcrBudgetExceeded as exc:
         raise WorkerError(WorkerExit.BUDGET_EXHAUSTED) from exc
     except (ocr.OcrFailed, ocr.OcrUnavailable) as exc:
@@ -357,12 +386,19 @@ def _analyse_image(
         raise WorkerError(WorkerExit.RESOURCE_LIMIT) from exc
     if angle:
         notes.append("deskewed")
-    extraction = extract([page], extra_warnings=notes)
+    found = find_candidates([page])  # OCR words: no overprint analysis (a text-layer notion)
+    extraction = finalise(select_all(found.candidates), found.lines, extra_warnings=notes)
+    sensitive = finalise_regions(collect(found, extraction.selections, extraction.phone_hits), page_count=1)
+    try:
+        redacted = redacted_preview(preview_image, page_boxes(sensitive, extraction.fields, 0))
+    except RenderError as exc:  # pragma: no cover - redacted_preview falls back to a fully painted page
+        raise WorkerError(WorkerExit.RESOURCE_LIMIT) from exc
     payload = {
         "page_count": 1,
         "triage": None,
         "fields": extraction.fields,
         "phone_numbers": extraction.phone_numbers,
+        "sensitive_regions": sensitive,
         "text_chars": sum(len(w.text) for w in page.words),
         "ocr_used": True,
         "ocr_mean_confidence": _ocr_mean([page]),
@@ -370,7 +406,7 @@ def _analyse_image(
         "vat_checksum_valid": extraction.vat_checksum_valid,
         "warnings": _bounded(list(extraction.warnings), MAX_WARNINGS),
     }
-    return payload, [preview]
+    return payload, [preview], [redacted]
 
 
 # ---------------------------------------------------------------------------------------------------------------

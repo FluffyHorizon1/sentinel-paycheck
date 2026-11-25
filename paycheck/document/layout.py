@@ -1,8 +1,9 @@
 """Positioned words and lines: the common representation of text-layer (pdfplumber) and OCR (tesseract) output.
 
-Coordinates are in page units with the origin at the **top-left** (pdfplumber ``top``/``bottom`` in points;
-tesseract pixels). :func:`normalised_bbox` converts to the contract's 0..1 frame, again top-left origin, which is
-also the frame of the PNG previews the console overlays boxes on.
+Coordinates are in page units with the origin at the **top-left** (pdfplumber ``top``/``bottom`` in points,
+relative to the visible page - the CropBox; tesseract pixels of the possibly deskewed bitmap). :func:`normalised_bbox`
+converts to the contract's 0..1 frame, again top-left origin, which is also the frame of the PNG previews the
+console overlays boxes on and the server redacts (control C32); it rotates OCR boxes back out of the deskewed frame.
 
 Text normalisation (applied to every word before matching)
 -----------------------------------------------------------
@@ -19,6 +20,7 @@ Text normalisation (applied to every word before matching)
 
 from __future__ import annotations
 
+import math
 import statistics
 import unicodedata
 from collections.abc import Sequence
@@ -98,6 +100,7 @@ class PageText:
     words: tuple[Word, ...]
     source: Source
     ocr_confidence: float | None = None  # mean word confidence for OCR pages
+    skew: float = 0.0  # degrees the bitmap was rotated (PIL convention) before OCR; boxes are in that frame
 
 
 @dataclass(slots=True)
@@ -113,6 +116,7 @@ class Line:
     spans: list[tuple[int, int]] = field(default_factory=list)
     size: float = 0.0  # median word height (font size proxy)
     char_width: float = 0.0  # median advance per character (column-gap scale for OCR'd capitals)
+    skew: float = 0.0  # the page's deskew angle (see PageText.skew)
 
     @property
     def top(self) -> float:
@@ -189,7 +193,8 @@ def build_lines(page: PageText) -> list[Line]:
                 placed = True
                 break
         if not placed:
-            lines.append(Line(page=page.index, page_width=page.width, page_height=page.height, source=page.source, words=[word]))
+            lines.append(Line(page=page.index, page_width=page.width, page_height=page.height, source=page.source,
+                              words=[word], skew=page.skew))
             centres.append(word.cy)
             heights.append(word.height)
             counts.append(1)
@@ -199,17 +204,43 @@ def build_lines(page: PageText) -> list[Line]:
     return lines
 
 
-def normalised_bbox(
-    box: tuple[float, float, float, float], width: float, height: float
-) -> tuple[float, float, float, float]:
-    """Convert a top-left-origin page box to the contract's 0..1 frame (clamped, ordered)."""
+Box = tuple[float, float, float, float]
+
+
+def unskew_box(box: Box, width: float, height: float, skew: float) -> Box:
+    """The box, in the bitmap frame *before* deskewing, of a box found in a bitmap deskewed by ``skew`` degrees.
+
+    :func:`paycheck.document.ocr.deskew` rotates the page bitmap with ``PIL.Image.rotate(skew)`` (counter-clockwise
+    on screen, about the centre ``(w/2, h/2)``, same size), so OCR word boxes lie in the rotated frame while
+    previews show the page as rendered. Each corner is rotated back - with ``(dx, dy)`` its offset from the centre
+    and ``t = skew`` in radians, ``x = cx + dx cos t - dy sin t`` and ``y = cy + dx sin t + dy cos t`` (y pointing
+    down; checked against Pillow's own rotation) - and the result is the axis-aligned box of the four corners, so
+    it always *contains* the rotated original (never shrinks a region that must be redacted). At 5 degrees, the
+    largest skew corrected, an A4 corner moves about 125 px at 200 DPI: without this, a box would miss its text.
+    """
+    if not skew or not math.isfinite(skew):
+        return box
+    t = math.radians(skew)
+    cos_t, sin_t = math.cos(t), math.sin(t)
+    cx, cy = width / 2, height / 2
+    xs: list[float] = []
+    ys: list[float] = []
+    for x, y in ((box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])):
+        dx, dy = x - cx, y - cy
+        xs.append(cx + dx * cos_t - dy * sin_t)
+        ys.append(cy + dx * sin_t + dy * cos_t)
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def normalised_bbox(box: Box, width: float, height: float, *, skew: float = 0.0) -> Box:
+    """Convert a top-left-origin page box to the contract's 0..1 frame (un-deskewed, clamped, ordered)."""
     if width <= 0 or height <= 0:
         return (0.0, 0.0, 1.0, 1.0)
 
     def clamp(v: float) -> float:
         return round(min(1.0, max(0.0, v)), 5)
 
-    x0, y0, x1, y1 = box
+    x0, y0, x1, y1 = unskew_box(box, width, height, skew)
     nx0, nx1 = sorted((clamp(x0 / width), clamp(x1 / width)))
     ny0, ny1 = sorted((clamp(y0 / height), clamp(y1 / height)))
     return (nx0, ny0, nx1, ny1)

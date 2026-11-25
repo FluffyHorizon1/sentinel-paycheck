@@ -108,3 +108,10 @@ def test_reports_are_fail_closed_and_bounded(corpus_results) -> None:
         assert len(report.dkim) <= 5
         # every corpus email has a boundary Received field and none is ARC-sealed (threat T43: unverifiable upload)
         assert report.headers.boundary_trust == "uploaded", row["id"]
+
+
+def test_every_email_lists_its_invoice_attachment(corpus_results) -> None:
+    """Finding F9: the email can vouch for its invoice only if the invoice is one of its attachments."""
+    missing = [row["id"] for row, _, report in corpus_results if row["document_sha256"] not in report.attachment_sha256]
+    assert missing == []
+    assert all(len(report.attachment_sha256) == 1 for _, _, report in corpus_results)  # one invoice per corpus email

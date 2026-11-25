@@ -1,7 +1,8 @@
 """Masked-by-default presentation of bank and personal data (threat T21, control C32).
 
-Every API response shows bank details masked (``**-**-56``, ``****5678``, ``GB** **** ... 5678``) and phone
-numbers/e-mail addresses partially hidden. Full values leave the server only through the audited, rate-limited
+Every API response shows bank details masked (``**-**-56``, ``****5678``, ``GB** **** ... 5678``, account name
+``A******* O*****`` - finding F8: the payee's name is a bank detail too) and phone numbers/e-mail addresses partially
+hidden. Full values leave the server only through the audited, rate-limited
 ``POST /invoices/{id}/reveal``. The masks follow :meth:`paycheck.banking.BankDetails.masked` so that every
 component masks identically.
 
@@ -21,6 +22,11 @@ from paycheck.contracts import FieldName
 from paycheck.phone import mask_phone
 
 BANK_VIEW_FIELDS: tuple[str, ...] = ("sort_code", "account_number", "iban", "account_name")
+
+
+def mask_account_name(name: str) -> str:
+    """First letter of each word (``ASHCOMBE OFFICE`` -> ``A******* O*****``): its shape, not its content."""
+    return " ".join(word[:1] + "*" * (len(word) - 1) for word in name.split())
 
 
 def mask_email(address: str) -> str:
@@ -46,6 +52,8 @@ def display_field(name: FieldName, value: str | None, *, revealed: bool) -> str 
         return value if revealed else mask_phone(value)
     if name is FieldName.EMAIL:
         return value if revealed else mask_email(value)
+    if name is FieldName.ACCOUNT_NAME:
+        return value if revealed else mask_account_name(value)
     return value
 
 
@@ -54,8 +62,9 @@ def bank_view(details: BankDetails | None, *, revealed: bool) -> BankDetailsView
         return None
     if not revealed:
         masked = details.masked()
+        name = masked["account_name"]
         return BankDetailsView(sort_code=masked["sort_code"], account_number=masked["account_number"],
-                               iban=masked["iban"], account_name=masked["account_name"], masked=True)
+                               iban=masked["iban"], account_name=mask_account_name(name) if name else None, masked=True)
     return BankDetailsView(
         sort_code=format_sort_code(details.sort_code) if details.sort_code else None,
         account_number=details.account_number,

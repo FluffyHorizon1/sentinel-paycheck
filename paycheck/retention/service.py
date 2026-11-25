@@ -8,17 +8,21 @@ data class         default           action
 email_raw          90 days           delete the raw ``.eml`` from quarantine (``stored_file.purged_at``) and
                                      null ``email_message.subject/from_address/from_display_name``; the
                                      PII-free authentication verdict (``email_authentication``) is kept
-invoice_document   2190 days         delete the document, its PNG previews and their cached redacted renderings
+invoice_document   2190 days         delete the document, its PNG previews and their redacted versions
                                      (HMRC: VAT records 6 years)
 callback_notes     2190 days         remove the name of the person spoken to and the notes of each call-back;
                                      the verification record (who, when, number id, outcome) stays
 session            30 days           delete authentication sessions that ended more than 30 days ago
+payment_export     90 days           delete the exported payment CSV (plaintext payee bank details) once the
+                                     bank upload can be reconciled; ``payment_batch.file_purged_at`` records it.
+                                     The batch row, its items, the signed manifest and signature remain, so the
+                                     payment stays provable; downloads are then refused (404, audited)
 =================  ================  =========================================================================
 
-Ages are measured from the *last use* of an artefact (a byte-identical re-upload restarts the clock), using the
-workflow clock. Database changes commit first, together with the ``retention.purged`` audit event; files are
-deleted afterwards and every run re-sweeps purged rows whose file still exists, so a failed deletion is retried
-rather than leaving a row that claims a purge that did not happen.
+Ages are measured from the *last use* of an artefact (a byte-identical re-upload restarts the clock; a payment file
+from its batch's creation), using the workflow clock. Database changes commit first, together with the
+``retention.purged`` audit event; files are deleted afterwards and every run re-sweeps purged rows whose file still
+exists, so a failed deletion is retried rather than leaving a row that claims a purge that did not happen.
 
 ``purge_rejected_mandates`` (rule ``rejected_mandate``, 730 days) removes the plaintext bank details and evidence
 of REJECTED mandates while keeping their blind index for mule detection. ``mandate_guard`` allows that change only
@@ -39,13 +43,15 @@ from paycheck.auth.clock import Clock
 from paycheck.config import Settings
 from paycheck.db import Database
 from paycheck.db.repositories import execute, fetch_all
+from paycheck.export.service import MAX_EXPORT_BYTES
 from paycheck.ingest.storage import NAME_RE, ContentStore, PageStore
 from paycheck.interfaces import AuditLog
 
 logger = logging.getLogger("paycheck.retention")
 
 BATCH_LIMIT = 10_000
-DEFAULT_DAYS = {"email_raw": 90, "invoice_document": 2190, "callback_notes": 2190, "session": 30, "rejected_mandate": 730}
+DEFAULT_DAYS = {"email_raw": 90, "invoice_document": 2190, "callback_notes": 2190, "session": 30, "rejected_mandate": 730,
+                "payment_export": 90}
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,8 @@ class RetentionReport:
     sessions: int
     files_deleted: int
     page_folders_deleted: int
+    payment_files: int = 0  # batches whose CSV is due (dry run) or was marked purged in this run
+    payment_files_deleted: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -103,6 +111,9 @@ def run_retention(database: Database, settings: Settings, audit: AuditLog, clock
                                        "WHERE coalesce(revoked_at, least(idle_expires_at, absolute_expires_at)) < %s",
                                  (session_cutoff,))
         session_count = int(sessions_row[0]["n"]) if sessions_row else 0
+        exports = fetch_all(conn, "SELECT batch_id, storage_name FROM payment_batch WHERE file_purged_at IS NULL "
+                                  "AND created_at < %s ORDER BY batch_id LIMIT %s FOR UPDATE SKIP LOCKED",
+                            (now - timedelta(days=days["payment_export"]), BATCH_LIMIT))
         if not dry_run:
             file_ids = [int(r["file_id"]) for r in emails + documents]
             if file_ids:
@@ -117,13 +128,19 @@ def run_retention(database: Database, settings: Settings, audit: AuditLog, clock
             session_count = execute(conn, "DELETE FROM user_session "
                                           "WHERE coalesce(revoked_at, least(idle_expires_at, absolute_expires_at)) < %s",
                                     (session_cutoff,))
+            if exports:
+                execute(conn, "UPDATE payment_batch SET file_purged_at = %s WHERE batch_id = ANY(%s)",
+                        (now, [int(r["batch_id"]) for r in exports]))
             audit.append(conn, action="retention.purged", actor_user_id=None,
                          details={"raw_messages": len(emails), "documents": len(documents), "callbacks": len(callbacks),
-                                  "sessions": session_count, "dry_run": False})
+                                  "sessions": session_count, "payment_files": len(exports), "dry_run": False})
     if dry_run:
-        return RetentionReport(True, len(emails), len(documents), len(callbacks), session_count, 0, 0)
+        return RetentionReport(True, len(emails), len(documents), len(callbacks), session_count, 0, 0,
+                               payment_files=len(exports))
     deleted, folders = _delete_files(database, settings, [str(r["sha"]) for r in emails], [str(r["sha"]) for r in documents])
-    return RetentionReport(False, len(emails), len(documents), len(callbacks), session_count, deleted, folders)
+    exported = _delete_exports(database, settings, [str(r["storage_name"]) for r in exports])
+    return RetentionReport(False, len(emails), len(documents), len(callbacks), session_count, deleted, folders,
+                           payment_files=len(exports), payment_files_deleted=exported)
 
 
 def _delete_files(database: Database, settings: Settings, emails: list[str], documents: list[str]) -> tuple[int, int]:
@@ -145,6 +162,23 @@ def _delete_files(database: Database, settings: Settings, emails: list[str], doc
         except OSError as exc:
             logger.error("retention could not delete a quarantined file (%s); it will be retried", exc.strerror)
     return deleted, folders
+
+
+def _delete_exports(database: Database, settings: Settings, names: list[str]) -> int:
+    """Delete purged payment files, re-sweeping earlier purges whose deletion did not happen."""
+    store = ContentStore(settings.exports_dir, max_bytes=MAX_EXPORT_BYTES)
+    with database.connection() as conn:
+        swept = fetch_all(conn, "SELECT storage_name FROM payment_batch WHERE file_purged_at IS NOT NULL "
+                                "ORDER BY file_purged_at DESC LIMIT %s", (BATCH_LIMIT,))
+    deleted = 0
+    for name in sorted(set(names) | {str(r["storage_name"]) for r in swept}):
+        if not NAME_RE.fullmatch(name):
+            continue
+        try:
+            deleted += int(store.delete(name))
+        except OSError as exc:
+            logger.error("retention could not delete a payment file (%s); it will be retried", exc.strerror)
+    return deleted
 
 
 def purge_rejected_mandates(owner_conn: psycopg.Connection[Any], audit: AuditLog, clock: Clock, *,

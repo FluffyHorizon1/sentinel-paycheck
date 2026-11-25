@@ -254,9 +254,15 @@ class Authenticator:
     def _plan_key(
         self, user: UserRecord, row: SigningKeyRow | None, *, current_password: str, new_password: str
     ) -> _KeyPlan:
-        """Decide (and do the CPU-heavy part of) signing-key work outside any database transaction."""
+        """Decide (and do the CPU-heavy part of) signing-key work outside any database transaction.
+
+        A live key without a valid server certificate (planted through the database, or created before migration
+        0011) is replaced, never re-wrapped: nothing it signs could verify."""
         if row is None:
             return _KeyPlan("create", self._signing.prepare_new_key(user_public_id=user.public_id, password=new_password))
+        if row.owner_public_id != user.public_id or not self._signing.certificate_valid(row):
+            wrapped = self._signing.prepare_new_key(user_public_id=user.public_id, password=new_password)
+            return _KeyPlan("replace", wrapped, "certificate_invalid")
         if current_password == new_password and not self._signing.needs_rewrap(row):
             return _KeyPlan("none")
         try:
@@ -285,7 +291,7 @@ class Authenticator:
             self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=user.user_id,
                                object_type="user", object_id=user.public_id,
                                details={"signing_key_id": revoked, "reason": plan.reason})
-        key_id = self._signing.store_new_key(conn, user.user_id, plan.wrapped)
+        key_id = self._signing.store_new_key(conn, user.user_id, plan.wrapped, now=now)
         if key_id is not None:
             self._audit.append(conn, action="auth.signing_key.created", actor_user_id=user.user_id,
                                object_type="user", object_id=user.public_id,

@@ -7,26 +7,35 @@
    ``invoice_ids`` list every AUTHORISED invoice paying a currently ACTIVE UK mandate is taken; explicitly listed
    invoices that are not payable are an error, never silently dropped;
 3. **re-verification of every invoice** (:func:`paycheck.policy.verification.payment_problems`): both approval
-   signatures against their stored public keys, the statements *rebuilt from current database values* and
-   byte-compared, dual control, acknowledgement coverage, call-back for held invoices. Any problem refuses the
-   whole batch: the transaction rolls back, ``security.signature_invalid`` is appended per affected invoice in a
-   separate committed transaction, and the caller gets ``500 INTEGRITY_FAILURE``;
-4. payees decrypted in memory, the CSV rendered (:mod:`paycheck.export.csvfile`), written ``0600`` under
-   ``settings.exports_dir`` named by its SHA-256, the canonical manifest signed (:mod:`paycheck.export.manifest`);
+   signatures (key owned by the approver and valid when signed - F2), the statements *rebuilt from current database
+   values* and byte-compared, dual control, acknowledgement coverage, the call-backs (two independent confirmers for
+   a payee-changing invoice, checker neither a confirmer nor a corrector - F4/F5) and the payee mandate's **signed
+   activation** (F1). Any problem refuses the whole batch: the transaction rolls back, ``security.signature_invalid``
+   is appended per affected invoice in a separate committed transaction, and the caller gets
+   ``500 INTEGRITY_FAILURE``;
+4. payees decrypted in memory, the CSV rendered (:mod:`paycheck.export.csvfile`), **encrypted at rest** with
+   AES-256-GCM (``FieldContext("payment_batch", "file", <batch public id>)``) and written ``0600`` under
+   ``settings.exports_dir`` named by the ciphertext's SHA-256; the canonical manifest - whose ``file_sha256`` is the
+   plaintext's digest - is signed (:mod:`paycheck.export.manifest`);
 5. ``payment_batch`` + ``payment_batch_item`` rows (DB-5: one batch per invoice, item terms = authorised terms,
    payee mandate ACTIVE), invoices AUTHORISED -> BATCHED, ``export.created``. Audit last.
 
 A concurrent second export waits on the row locks and then finds no AUTHORISED invoices (``409``); the
 ``UNIQUE (invoice_id)`` on batch items is the database backstop against double payment.
 
-``download`` re-reads the file (``O_NOFOLLOW``, bounded), re-verifies its SHA-256 and the manifest signature and
-the manifest's file digest before serving it, and audits ``export.downloaded``.
+``download`` re-reads the file (``O_NOFOLLOW``, bounded), checks the ciphertext against its name, decrypts it
+(GCM authentication binds it to the batch), re-verifies the plaintext's SHA-256 against the batch and the manifest
+signature before serving it, and audits ``export.downloaded``. (Batches written before files were encrypted are
+named by the plaintext digest and read as before.) Once the retention schedule has
+deleted the file (rule ``payment_export``, ``payment_batch.file_purged_at``; :mod:`paycheck.retention`) a download is
+refused with ``404`` and audited as ``export.download_refused``; the batch, its manifest and signature remain.
 """
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -37,6 +46,7 @@ import psycopg
 
 from paycheck.api.schemas import ExportView, UserRef
 from paycheck.contracts import InvoiceState
+from paycheck.crypto.aead import FieldContext, decrypt_field_bytes, encrypt_field
 from paycheck.crypto.signing import key_fingerprint
 from paycheck.db.repositories import fetch_all, fetch_one
 from paycheck.errors import ConfigurationError, IntegrityFailure, NotFound, StateConflict, ValidationFailed
@@ -68,6 +78,11 @@ class _BatchRefused(Exception):
 
 def export_store(context: WorkflowContext) -> ContentStore:
     return ContentStore(context.settings.exports_dir, max_bytes=MAX_EXPORT_BYTES)
+
+
+def file_context(batch_public_id: str) -> FieldContext:
+    """AAD of an encrypted payment file: a file copied to another batch fails authentication."""
+    return FieldContext("payment_batch", "file", batch_public_id)
 
 
 def _lock_invoices(conn: psycopg.Connection[Any], invoice_ids: list[str]) -> list[InvoiceRow]:
@@ -176,7 +191,7 @@ def _create(context: WorkflowContext, principal: Principal, wanted: list[str], p
         problems: dict[str, list[str]] = {}
         for invoice in invoices:
             # Integrity first: a tampered invoice is a security event, never merely "not payable".
-            found = payment_problems(conn, context.signing, invoice, approvals_for(conn, invoice.invoice_id),
+            found = payment_problems(conn, context, invoice, approvals_for(conn, invoice.invoice_id),
                                      callbacks_for(conn, invoice.invoice_id))
             if found:
                 problems[invoice.public_id] = found
@@ -195,10 +210,12 @@ def _create(context: WorkflowContext, principal: Principal, wanted: list[str], p
         payable.sort(key=lambda p: p.invoice.public_id)
         content = render_csv(p.line for p in payable)
         file_sha = sha256_hex(content)
-        store = export_store(context)
-        if not store.put_named(file_sha, content):
-            store.get_named(file_sha, expected_sha256=file_sha)  # identical file from a rolled-back attempt
         batch_public_id = new_public_id()
+        sealed = encrypt_field(context.keyring, content, file_context(batch_public_id))
+        storage_name = sha256_hex(sealed)  # random nonce: every attempt writes a new name
+        store = export_store(context)
+        if not store.put_named(storage_name, sealed):  # pragma: no cover - a 256-bit collision
+            store.get_named(storage_name, expected_sha256=storage_name)
         total = sum(p.line.amount_pence for p in payable)
         manifest = build_manifest({
             "batch_id": batch_public_id,
@@ -222,7 +239,7 @@ def _create(context: WorkflowContext, principal: Principal, wanted: list[str], p
             "file_sha256, manifest, signature, signing_key_id, storage_name) "
             "VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING batch_id",
             (batch_public_id, principal.user_id, now, payment_date, len(payable), total, bytes.fromhex(file_sha),
-             manifest, signature, key_id, file_sha),
+             manifest, signature, key_id, storage_name),
         )
         if batch is None:  # pragma: no cover
             raise IntegrityFailure(detail="payment batch insert returned no row")
@@ -257,6 +274,19 @@ class BatchRow:
     signature: bytes
     signing_key_id: str
     storage_name: str
+    file_purged_at: datetime | None
+
+
+_BATCH_BY_PUBLIC_ID = (
+    "SELECT batch_id, public_id::text AS public_id, created_by, created_at, payment_date, item_count, total_pence, "
+    "file_sha256, manifest, signature, signing_key_id, storage_name, file_purged_at FROM payment_batch "
+    "WHERE public_id = %s::uuid"
+)
+_RECENT_BATCHES = (
+    "SELECT batch_id, public_id::text AS public_id, created_by, created_at, payment_date, item_count, total_pence, "
+    "file_sha256, manifest, signature, signing_key_id, storage_name, file_purged_at FROM payment_batch "
+    "ORDER BY created_at DESC, batch_id DESC LIMIT %s"
+)
 
 
 def _batch(row: dict[str, Any]) -> BatchRow:
@@ -264,15 +294,14 @@ def _batch(row: dict[str, Any]) -> BatchRow:
                     created_at=row["created_at"], payment_date=row["payment_date"], item_count=int(row["item_count"]),
                     total_pence=int(row["total_pence"]), file_sha256=bytes(row["file_sha256"]),
                     manifest=bytes(row["manifest"]), signature=bytes(row["signature"]),
-                    signing_key_id=str(row["signing_key_id"]), storage_name=str(row["storage_name"]))
+                    signing_key_id=str(row["signing_key_id"]), storage_name=str(row["storage_name"]),
+                    file_purged_at=row["file_purged_at"])
 
 
 def get_batch(conn: psycopg.Connection[Any], public_id: str) -> BatchRow:
     if not valid_public_id(public_id):
         raise NotFound()
-    row = fetch_one(conn, "SELECT batch_id, public_id::text AS public_id, created_by, created_at, payment_date, item_count, "
-                          "total_pence, file_sha256, manifest, signature, signing_key_id, storage_name "
-                          "FROM payment_batch WHERE public_id = %s::uuid", (public_id,))
+    row = fetch_one(conn, _BATCH_BY_PUBLIC_ID, (public_id,))
     if row is None:
         raise NotFound()
     return _batch(row)
@@ -303,9 +332,7 @@ def batch_view(context: WorkflowContext, batch: BatchRow, creator: UserRef) -> E
 
 def list_batches(context: WorkflowContext, *, limit: int = 200) -> list[ExportView]:
     with context.database.connection() as conn:
-        rows = fetch_all(conn, "SELECT batch_id, public_id::text AS public_id, created_by, created_at, payment_date, "
-                               "item_count, total_pence, file_sha256, manifest, signature, signing_key_id, storage_name "
-                               "FROM payment_batch ORDER BY created_at DESC, batch_id DESC LIMIT %s", (limit,))
+        rows = fetch_all(conn, _RECENT_BATCHES, (limit,))
         batches = [_batch(r) for r in rows]
         users = user_refs(conn, [b.created_by for b in batches])
     return [batch_view(context, b, users[b.created_by]) for b in batches if b.created_by in users]
@@ -322,10 +349,17 @@ def download(context: WorkflowContext, principal: Principal, public_id: str) -> 
     """The CSV, after re-verifying file digest and manifest signature; audited (``export.downloaded``)."""
     with context.database.connection() as conn:
         batch = get_batch(conn, public_id)
+    if batch.file_purged_at is not None:
+        with context.database.transaction() as conn:
+            context.audit.append(conn, action="export.download_refused", actor_user_id=principal.user_id,
+                                 object_type="payment_batch", object_id=batch.public_id,
+                                 details={"reason": "retention_purged"})
+        raise NotFound("The payment file was deleted under the retention schedule; the batch record, its signed "
+                       "manifest and signature remain.", detail="payment file purged by retention")
     problem = None
     content = b""
     try:
-        content = export_store(context).get_named(batch.storage_name, expected_sha256=batch.file_sha256.hex())
+        content = _read_file(context, batch)
     except (IntegrityFailure, NotFound):
         problem = "file_digest"
     if problem is None and not manifest_valid(context, batch):
@@ -343,6 +377,21 @@ def download(context: WorkflowContext, principal: Principal, public_id: str) -> 
         raise IntegrityFailure("The payment file failed its integrity check and was not served.",
                                detail=f"export download refused: {problem}")
     return f"payment-batch-{batch.public_id}.csv", content
+
+
+def _read_file(context: WorkflowContext, batch: BatchRow) -> bytes:
+    """The plaintext CSV, verified: ciphertext digest = name, GCM bound to the batch, plaintext digest = batch."""
+    store = export_store(context)
+    if hmac.compare_digest(batch.storage_name, batch.file_sha256.hex()):  # written before files were encrypted
+        return store.get_named(batch.storage_name, expected_sha256=batch.file_sha256.hex())
+    sealed = store.get_named(batch.storage_name, expected_sha256=batch.storage_name)
+    try:
+        content = decrypt_field_bytes(context.keyring, sealed, file_context(batch.public_id))
+    except UnicodeDecodeError as exc:  # a malformed key id in the header: tampering, like a failed GCM tag
+        raise IntegrityFailure(detail="payment file ciphertext header is malformed") from exc
+    if not hmac.compare_digest(hashlib.sha256(content).digest(), batch.file_sha256):
+        raise IntegrityFailure(detail="decrypted payment file does not match the batch digest")
+    return content
 
 
 def signature_document(context: WorkflowContext, public_id: str) -> dict[str, Any]:

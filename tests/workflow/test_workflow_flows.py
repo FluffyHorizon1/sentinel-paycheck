@@ -19,7 +19,9 @@ from paycheck.db.repositories import fetch_all, fetch_one
 from paycheck.errors import SeparationOfDutiesViolation, StateConflict, ValidationFailed
 from paycheck.export.service import create_batch, download
 from paycheck.ingest.service import ingest_invoice
+from paycheck.ledger import repository as repo
 from paycheck.policy import approvals, callbacks, corrections
+from paycheck.policy.activation import activation_problems
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
 from tests.workflow.workflow_kit import (
@@ -99,7 +101,7 @@ def test_benign_invoice_is_paid_after_dual_control(workflow, ledger, clerk, appr
 
 
 def test_bank_change_is_held_verified_by_callback_and_activates_the_new_mandate(workflow, ledger, clerk, clerk2, approver,
-                                                                                 clock):
+                                                                                 approver2, clock):
     clock.advance(hours=1)
     result = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(
         sort_code=NEW_BANK["sort_code"], account_number=NEW_BANK["account_number"], invoice_number="ASH-1044"))
@@ -120,6 +122,19 @@ def test_bank_change_is_held_verified_by_callback_and_activates_the_new_mandate(
                               contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
                               spoke_to="Jo Example", checklist=ALL_CHECKS, notes="Confirmed new account by phone",
                               state_version=invoice.state_version)
+    once = _invoice(workflow, result.invoice_public_id)
+    assert once.state is InvoiceState.HELD  # new payee: a second, independent confirmation is required (F4)
+    with pytest.raises(SeparationOfDutiesViolation):  # the same person cannot confirm twice ...
+        callbacks.record_callback(workflow, clerk2.principal(), result.invoice_public_id,
+                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
+                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
+    with pytest.raises(SeparationOfDutiesViolation):  # ... and the uploader cannot confirm at all
+        callbacks.record_callback(workflow, clerk.principal(), result.invoice_public_id,
+                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
+                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
+    callbacks.record_callback(workflow, approver2.principal(), result.invoice_public_id,
+                              contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
+                              spoke_to="Sam Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
     assert _invoice(workflow, result.invoice_public_id).state is InvoiceState.VERIFIED
 
     _approve(workflow, clerk, result.invoice_public_id, clock, stage=1)
@@ -134,14 +149,26 @@ def test_bank_change_is_held_verified_by_callback_and_activates_the_new_mandate(
     assert mandates[ledger.mandate_id]["status"] == "SUPERSEDED"
     new = mandates[done.payee_mandate_id]
     assert new["status"] == "ACTIVE" and new["activated_by"] == approver.user_id and new["source"] == "INVOICE"
+    with workflow.database.connection() as conn:  # the checker signed the activation (F1)
+        assert activation_problems(conn, workflow, repo.get_mandate(conn, done.payee_mandate_id)) == []
 
-    # The next invoice with the new details is no longer a bank change.
+    # The next invoice with the new details is no longer a bank change - but the mandate has never been paid yet, so
+    # it is held as UNPROVEN_MANDATE (P-2) until the first payment has been made.
     clock.advance(days=1)
     follow = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(
         sort_code=NEW_BANK["sort_code"], account_number=NEW_BANK["account_number"], invoice_number="ASH-1045",
         total_pence=99_000))
     follow_row = _invoice(workflow, follow.invoice_public_id)
     assert not follow_row.bank_details_changed and follow_row.payee_mandate_id == done.payee_mandate_id
+    assert follow_row.state is InvoiceState.HELD and ReasonCode.UNPROVEN_MANDATE in _required(workflow, follow.invoice_public_id)
+    create_batch(workflow, approver.principal(), invoice_ids=[done.public_id],
+                 payment_date=clock.now().date() + timedelta(days=2), password=approver.password,
+                 totp_code=approver.next_totp(clock))
+    clock.advance(days=1)
+    proven = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(
+        sort_code=NEW_BANK["sort_code"], account_number=NEW_BANK["account_number"], invoice_number="ASH-1046",
+        total_pence=131_000))
+    assert proven.state is InvoiceState.READY  # paid once: proven
 
 
 def test_fraudulent_bank_change_denied_on_callback_rejects_invoice_and_mandate(workflow, ledger, clerk, clock):
@@ -180,7 +207,8 @@ def test_callback_must_use_a_number_on_file(workflow, ledger, db, owner_conn, ke
 
 
 @pytest.mark.security
-def test_separation_of_duties_is_enforced_with_precise_errors(workflow, core, ledger, clerk, approver, approver2, clock):
+def test_separation_of_duties_is_enforced_with_precise_errors(workflow, core, ledger, clerk, clerk2, approver, approver2,
+                                                              clock):
     manager = create_user(core, "manager.isla", Role.FINANCE_CLERK, Role.FINANCE_APPROVER)
     # (1) the same approver cannot give both signatures
     first = ingest_invoice(workflow, clerk.principal(),
@@ -200,10 +228,11 @@ def test_separation_of_duties_is_enforced_with_precise_errors(workflow, core, le
     third = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(
         invoice_number="ASH-2003", sort_code=NEW_BANK["sort_code"], account_number=NEW_BANK["account_number"], seed=3,
         total_pence=120_300))
-    held = _invoice(workflow, third.invoice_public_id)
-    callbacks.record_callback(workflow, approver2.principal(), third.invoice_public_id,
-                              contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                              spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=held.state_version)
+    for caller in (approver2, clerk2):
+        held = _invoice(workflow, third.invoice_public_id)
+        callbacks.record_callback(workflow, caller.principal(), third.invoice_public_id,
+                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
+                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=held.state_version)
     _approve(workflow, clerk, third.invoice_public_id, clock, stage=1)
     with pytest.raises(SeparationOfDutiesViolation, match="call-back"):
         _approve(workflow, approver2, third.invoice_public_id, clock, stage=2,

@@ -23,6 +23,7 @@ import { Icon } from '../../components/Icon';
 import { isConflict } from '../../lib/errors';
 import { formatCountdown, formatDateTime, formatMoney } from '../../lib/format';
 import { CALLBACK_OUTCOME_DESCRIPTIONS, CALLBACK_OUTCOME_LABELS, CHECKLIST_KEYS, CHECKLIST_LABELS } from '../../lib/labels';
+import { callbackProgress } from './callbackRules';
 import type { RevealController } from './useReveal';
 
 const EMPTY_CHECKLIST: CallbackChecklist = {
@@ -64,6 +65,8 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const invoicePrintsPhone = invoice.fields.some((field) => field.name === 'phone' && field.value);
+  const progress = callbackProgress(invoice);
+  const independent = progress && progress.required > 1 && !progress.complete ? progress : null;
 
   const validate = (): Errors => {
     const next: Errors = {};
@@ -94,7 +97,8 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
         notes: notes.trim() === '' ? null : notes.trim(),
         state_version: invoice.state_version,
       });
-      onUpdated(updated, `Callback recorded: ${CALLBACK_OUTCOME_LABELS[outcome]}.`);
+      const progress = outcome === 'CONFIRMED' ? callbackProgress(updated) : null;
+      onUpdated(updated, `Callback recorded: ${CALLBACK_OUTCOME_LABELS[outcome]}.${progress && !progress.complete ? ` ${progress.text}` : ''}`);
     } catch (reason) {
       if (isConflict(reason)) onConflict();
       else setFailure(reason);
@@ -136,6 +140,12 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
           </p>
         ) : null}
       </Alert>
+      {independent ? (
+        <p className="callout">
+          <Icon name="user" /> This is independent call-back {Math.min(independent.confirmed + 1, independent.required)} of {independent.required}.{' '}
+          It counts only if you did not upload this invoice and have not already confirmed a call-back for it.
+        </p>
+      ) : null}
       <ErrorSummary errors={summary} />
       {failure ? <ErrorAlert error={failure} title="The callback could not be recorded" /> : null}
       {contacts.length === 0 ? (

@@ -3,112 +3,167 @@
     {
       "feature": "bank_details_changed",
       "group": "behaviour",
-      "importance": 0.333197
-    },
-    {
-      "feature": "interval_ratio_log",
-      "group": "behaviour",
-      "importance": 0.024015
-    },
-    {
-      "feature": "urgency_score",
-      "group": "email",
-      "importance": 0.015914
-    },
-    {
-      "feature": "amount_robust_z",
-      "group": "behaviour",
-      "importance": 0.010624
+      "importance": 0.035653
     },
     {
       "feature": "duplicate_suspect",
       "group": "behaviour",
-      "importance": 0.010161
+      "importance": 0.024146
     },
     {
-      "feature": "iban_inconsistent",
-      "group": "document",
-      "importance": 0.008244
-    },
-    {
-      "feature": "bank_change_language",
-      "group": "email",
-      "importance": 0.00618
+      "feature": "amount_robust_z",
+      "group": "behaviour",
+      "importance": 0.015868
     },
     {
       "feature": "pdf_producer_changed",
       "group": "document",
-      "importance": 0.006097
+      "importance": 0.014207
     },
     {
-      "feature": "pdf_metadata_anomaly",
-      "group": "document",
-      "importance": 0.005977
-    },
-    {
-      "feature": "invoice_number_anomaly",
-      "group": "behaviour",
-      "importance": 0.004098
-    },
-    {
-      "feature": "phone_mismatch",
-      "group": "document",
-      "importance": 0.00405
-    },
-    {
-      "feature": "amount_near_threshold",
-      "group": "behaviour",
-      "importance": 0.002669
-    },
-    {
-      "feature": "lookalike_score",
+      "feature": "urgency_score",
       "group": "email",
-      "importance": 0.002411
+      "importance": 0.011162
     },
     {
-      "feature": "reply_to_mismatch",
-      "group": "email",
-      "importance": 0.002347
-    },
-    {
-      "feature": "days_since_mandate_change_log",
+      "feature": "interval_ratio_log",
       "group": "behaviour",
-      "importance": 0.002098
-    },
-    {
-      "feature": "extraction_min_conf",
-      "group": "document",
-      "importance": 0.001909
+      "importance": 0.006818
     },
     {
       "feature": "amount_log10",
       "group": "behaviour",
-      "importance": 0.001005
+      "importance": 0.00568
     },
     {
-      "feature": "dmarc_fail",
+      "feature": "history_count_log",
+      "group": "behaviour",
+      "importance": 0.003154
+    },
+    {
+      "feature": "invoice_number_anomaly",
+      "group": "behaviour",
+      "importance": 0.003131
+    },
+    {
+      "feature": "round_amount",
+      "group": "behaviour",
+      "importance": 0.002424
+    },
+    {
+      "feature": "hour_cos",
+      "group": "temporal",
+      "importance": 0.002336
+    },
+    {
+      "feature": "bank_change_language",
       "group": "email",
-      "importance": 0.000948
+      "importance": 0.001544
     },
     {
       "feature": "pdf_incremental_updates",
       "group": "document",
-      "importance": 0.000269
+      "importance": 0.001462
     },
     {
-      "feature": "payee_seen_other_supplier",
+      "feature": "pdf_visual_mismatch",
+      "group": "document",
+      "importance": 0.00124
+    },
+    {
+      "feature": "reply_to_mismatch",
+      "group": "email",
+      "importance": 0.000941
+    },
+    {
+      "feature": "spf_fail",
+      "group": "email",
+      "importance": 0.000827
+    },
+    {
+      "feature": "dkim_aligned_pass",
+      "group": "email",
+      "importance": 0.000699
+    },
+    {
+      "feature": "extraction_min_conf",
+      "group": "document",
+      "importance": 0.000621
+    },
+    {
+      "feature": "amount_near_threshold",
       "group": "behaviour",
-      "importance": 0.000162
+      "importance": 0.000428
     },
     {
-      "feature": "hour_sin",
+      "feature": "dmarc_policy_strength",
+      "group": "email",
+      "importance": 0.000402
+    },
+    {
+      "feature": "lookalike_score",
+      "group": "email",
+      "importance": 0.000393
+    },
+    {
+      "feature": "iban_inconsistent",
+      "group": "document",
+      "importance": 0.000231
+    },
+    {
+      "feature": "off_hours",
       "group": "temporal",
-      "importance": 0.000113
+      "importance": 0.000198
+    },
+    {
+      "feature": "days_since_mandate_change_log",
+      "group": "behaviour",
+      "importance": 0.000161
+    },
+    {
+      "feature": "dmarc_fail",
+      "group": "email",
+      "importance": 0.00016
+    },
+    {
+      "feature": "phone_mismatch",
+      "group": "document",
+      "importance": 0.000119
+    },
+    {
+      "feature": "header_anomaly_count",
+      "group": "email",
+      "importance": 0.000104
     },
     {
       "feature": "display_name_spoof",
       "group": "email",
-      "importance": 4.8e-05
+      "importance": 6.9e-05
+    },
+    {
+      "feature": "domain_age_unknown",
+      "group": "email",
+      "importance": 4.6e-05
+    },
+    {
+      "feature": "mandate_changes_180d",
+      "group": "behaviour",
+      "importance": 2.4e-05
+    },
+    {
+      "feature": "weekend",
+      "group": "temporal",
+      "importance": 3e-06
+    },
+    {
+      "feature": "return_path_mismatch",
+      "group": "email",
+      "importance": 0.0
+    },
+    {
+      "feature": "free_webmail_sender",
+      "group": "email",
+      "importance": 0.0
     },
     {
       "feature": "pdf_active_content",
@@ -116,126 +171,81 @@
       "importance": 0.0
     },
     {
-      "feature": "free_webmail_sender",
-      "group": "email",
-      "importance": -7e-06
-    },
-    {
-      "feature": "vat_mismatch_ledger",
+      "feature": "pdf_metadata_anomaly",
       "group": "document",
-      "importance": -1.7e-05
-    },
-    {
-      "feature": "weekend",
-      "group": "temporal",
-      "importance": -2.1e-05
-    },
-    {
-      "feature": "return_path_mismatch",
-      "group": "email",
-      "importance": -2.1e-05
+      "importance": 0.0
     },
     {
       "feature": "vat_invalid",
       "group": "document",
-      "importance": -4.5e-05
+      "importance": 0.0
     },
     {
-      "feature": "header_anomaly_count",
-      "group": "email",
-      "importance": -8.9e-05
-    },
-    {
-      "feature": "round_amount",
-      "group": "behaviour",
-      "importance": -0.000136
-    },
-    {
-      "feature": "ocr_used",
+      "feature": "bank_details_invalid",
       "group": "document",
-      "importance": -0.000161
-    },
-    {
-      "feature": "off_hours",
-      "group": "temporal",
-      "importance": -0.000307
-    },
-    {
-      "feature": "spf_fail",
-      "group": "email",
-      "importance": -0.000377
-    },
-    {
-      "feature": "spf_pass",
-      "group": "email",
-      "importance": -0.000409
-    },
-    {
-      "feature": "hour_cos",
-      "group": "temporal",
-      "importance": -0.000636
-    },
-    {
-      "feature": "supplier_unmatched",
-      "group": "behaviour",
-      "importance": -0.00087
+      "importance": 0.0
     },
     {
       "feature": "no_active_mandate",
       "group": "behaviour",
-      "importance": -0.001064
+      "importance": 0.0
     },
     {
-      "feature": "history_count_log",
+      "feature": "payee_seen_other_supplier",
       "group": "behaviour",
-      "importance": -0.001067
+      "importance": 0.0
     },
     {
-      "feature": "dmarc_pass",
-      "group": "email",
-      "importance": -0.001091
-    },
-    {
-      "feature": "dmarc_policy_strength",
-      "group": "email",
-      "importance": -0.001104
-    },
-    {
-      "feature": "dkim_present",
-      "group": "email",
-      "importance": -0.00113
-    },
-    {
-      "feature": "sender_domain_known",
-      "group": "email",
-      "importance": -0.001144
-    },
-    {
-      "feature": "dkim_aligned_pass",
-      "group": "email",
-      "importance": -0.001425
-    },
-    {
-      "feature": "domain_age_unknown",
-      "group": "email",
-      "importance": -0.001688
-    },
-    {
-      "feature": "mandate_changes_180d",
+      "feature": "supplier_unmatched",
       "group": "behaviour",
-      "importance": -0.001834
+      "importance": 0.0
+    },
+    {
+      "feature": "vat_mismatch_ledger",
+      "group": "document",
+      "importance": -3.7e-05
+    },
+    {
+      "feature": "spf_pass",
+      "group": "email",
+      "importance": -0.000129
+    },
+    {
+      "feature": "ocr_used",
+      "group": "document",
+      "importance": -0.000133
     },
     {
       "feature": "email_missing",
       "group": "email",
-      "importance": -0.001894
+      "importance": -0.000233
+    },
+    {
+      "feature": "sender_domain_known",
+      "group": "email",
+      "importance": -0.000313
+    },
+    {
+      "feature": "hour_sin",
+      "group": "temporal",
+      "importance": -0.000339
     },
     {
       "feature": "domain_age_log",
       "group": "email",
-      "importance": -0.003074
+      "importance": -0.000482
+    },
+    {
+      "feature": "dkim_present",
+      "group": "email",
+      "importance": -0.000496
+    },
+    {
+      "feature": "dmarc_pass",
+      "group": "email",
+      "importance": -0.000847
     }
   ],
-  "model_candidate": "rf(max_depth=12,min_samples_leaf=1)",
+  "model_candidate": "rf(max_depth=6,min_samples_leaf=1)",
   "scoring": "average_precision (test)"
 }

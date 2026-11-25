@@ -1,7 +1,7 @@
 # Handoff: email provenance verifier (`paycheck.provenance`)
 
-**Status:** complete (version 1.1: ARC boundary trust for T43, address matching, settings wiring). 704 tests
-(703 pass, 1 environment-dependent skip) in 15–30 s on the shared host. `ruff check` and `bandit -q -r` report nothing on
+**Status:** complete (version 1.2: ARC boundary trust for T43, address matching, settings wiring, and
+attachment digests for F9). 748 tests (747 pass, 1 environment-dependent skip) in 15–30 s on the shared host. `ruff check` and `bandit -q -r` report nothing on
 `paycheck/provenance` and `tests/provenance`. The verifier agrees with `data/corpus/expectations.jsonl` on every
 compared field for all 920 corpus emails. No shared file was edited. `authres` was installed for tests only
 (section 8).
@@ -10,12 +10,12 @@ compared field for all 920 corpus emails. No shared file was edited. `authres` w
 
 | Module | API |
 |---|---|
-| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.1.0"`; `NEW_DOMAIN_DAYS = 90` |
+| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.2.0"`; `NEW_DOMAIN_DAYS = 90`; fills `attachment_sha256` |
 | `dns` | `FixtureResolver(records, servfail)`, `.from_dict(doc)`, `.from_path(p)`; `LiveResolver(nameservers=None, timeout_s=2.0, retries=1, max_cname_chain=8)`; `CountingResolver(inner, max_queries=128, time_budget_s=10.0)` with `.stage(reserve=, max_queries=, time_budget_s=) -> StageResolver`; `resolver_from_settings(settings)` (uses `dns_nameservers`, `dns_timeout_s`); `stage_time_budget(settings, spf=False)` |
 | `registry` | `FixtureRegistry(domains)`, `.from_dict`, `.from_path`; `RdapRegistry(bootstrap=None, client=None, timeout_s=3.0, max_bytes=256 KiB)`; `NullRegistry()`; `registry_from_settings(settings)` (switches on `settings.effective_registry_mode`) |
 | `arc` | `verify_arc(raw, resolver, *, now) -> ArcVerdict(status, instances, sealer, sealed_at, aar, reason)` (RFC 8617 s5.2); `claimed_sealer(headers)` |
 | `trust` | `assess_boundary(raw, parsed, boundary, settings, resolver, *, now) -> BoundaryAssessment(trust, evidence, contradiction, reason)` |
-| `message` | `parse_message(raw, settings) -> ParsedMessage`; `parse_address_list(value)`; `decode_rfc2047`; `find_embedded_addresses` |
+| `message` | `parse_message(raw, settings) -> ParsedMessage` (incl. `attachment_sha256`); `parse_address_list(value)`; `decode_rfc2047`; `find_embedded_addresses`; `decode_payload(data, cte)`; `is_attachment(...)`; `parameter(params, name)` (RFC 2231) |
 | `received` | `parse_received(field)`; `find_boundary(headers, boundary_hosts) -> Boundary` |
 | `authres` | `evaluate_trust(headers, trusted_ids, trusted_index)`; `parse_authentication_results(field)` |
 | `spf` | `check_spf(ip, mail_from, helo, resolver, *, now, receiver) -> SpfEvaluation` (`.outcome() -> SpfOutcome`) |
@@ -204,6 +204,23 @@ against unsealed mail in `uploaded-headers` mode.
   instead of trusting either reading.
 * Encoded words are never decoded inside an addr-spec (RFC 2047 s5). The decoded From value is still scanned
   for embedded addresses, which catches Mailsploit-style tricks.
+* **Attachment digests (F9).** `attachment_sha256` lists distinct lower-case hex SHA-256 values in MIME order,
+  at most 100.
+  * **What counts as an attachment.** A leaf part counts if any of these hold:
+    * its Content-Disposition is `attachment`;
+    * its disposition is unrecognised, which RFC 2183 s2.8 says to treat as an attachment;
+    * it names a non-blank file, through Content-Disposition `filename` or the legacy Content-Type `name`,
+      after RFC 2231 extended-value and continuation decoding.
+  * **Decoding.** Payloads are decoded exactly:
+    * base64 per RFC 2045 s6.8: characters outside the alphabet are ignored and the first `=` ends the data.
+      Python's `a2b_base64` keeps decoding past padding, so it is not used;
+    * quoted-printable;
+    * 7bit/8bit/binary as-is, without the CRLF before the boundary (RFC 2046 s5.1.1).
+  * **Skipped:** unknown transfer encodings (opaque per RFC 2045 s6.4), truncated base64 and empty payloads.
+  * **Attached messages.** An attached `message/rfc822` is hashed if it is an attachment itself, and is
+    walked for its own attachments (base64-wrapped ones too).
+  * **Bounds.** The depth/part bounds apply; attachments past them are not listed, which is fail-closed.
+    Decoding a 1.4 MB attachment takes about 17 ms.
 
 **Headers.**
 * Mismatches use the PSL organisation.
@@ -269,9 +286,13 @@ text.
 
 ## 5. Verification evidence
 
-* **Tests:** 704 in total. SPF 110, lookalike 81, analyse 75, DKIM 73, message 64, DNS 58, ARC 48, domains 37,
-  DMARC 37, received 31, registry 27, trust 26, language 23, fuzz 9 (2,700 hypothesis cases), corpus 3,
-  performance 2. Also included: the RFC 7208 Appendix A and s7.4 vectors and the RFC 8463 vector. ARC
+* **Tests:** 748 in total. SPF 110, lookalike 81, analyse 75, DKIM 73, message 64, DNS 58, ARC 48,
+  attachments 43, domains 37, DMARC 37, received 31, registry 27, trust 26, language 23, fuzz 9 (2,700
+  hypothesis cases), corpus 4, performance 2.
+* **Attachment cross-check:** attachment digests are compared with the standard library's MIME parser on
+  messages generated by `EmailMessage`. That covers base64, quoted-printable, 7bit and RFC 2231 names. The
+  suite runs 200 cases; outside it, 12,000 seeded and 3,000 randomised cases found one discrepancy, now fixed:
+  a filename that decodes to whitespace. Another 3,000 mutation cases ran clean. Also included: the RFC 7208 Appendix A and s7.4 vectors and the RFC 8463 vector. ARC
   seals come from an independent RFC 8617 sealer in the testkit (RSA and Ed25519), cross-checked with dkimpy
   `arc_verify`, and from `dkim.arc_sign`.
 * **Environment-aware tests:** two tests skip depending on the environment:
@@ -281,7 +302,8 @@ text.
   The `dkim.arc_sign` tests use `importorskip("authres")`.
 * **Corpus conformance:** 920 emails, 0 mismatches on SPF result, IP and identity, per-signature DKIM,
   aligned-DKIM, DMARC result and policy, From and Reply-To, and A-R counts. Every corpus email reports
-  `boundary_trust="uploaded"` (now asserted). Benign rates: LOOKALIKE, DMARC_FAIL, DISPLAY_NAME_SPOOF and
+  `boundary_trust="uploaded"` (now asserted). Each email lists exactly one attachment digest, and it equals
+  the manifest `document_sha256` for all 920 (also re-hashed from the document files). Benign rates: LOOKALIKE, DMARC_FAIL, DISPLAY_NAME_SPOOF and
   SENDER_DOMAIN_UNKNOWN are all 0%. Spoofs: SPF_FAIL 100%, DMARC_FAIL 80%; the rest publish no DMARC record.
 * **Fuzzing:** randomised campaigns outside the suite, run under a time and memory watchdog, found a real
   **infinite loop** in version 1: a 437-byte input put a `:` after an angle-addr in the address tokenizer. It

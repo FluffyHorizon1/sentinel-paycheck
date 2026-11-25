@@ -64,7 +64,8 @@ describe('dev server with the mock API', () => {
     const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
     const problems = collectProblems(page);
     await page.goto(`${base}/login`);
-    await page.getByLabel('Username').fill('clerk.amy');
+    // Dan, not Amy: Amy uploaded ACM-1047, so she may not make its call-back.
+    await page.getByLabel('Username').fill('clerk.dan');
     await page.getByLabel('Password', { exact: true }).fill('paycheck-demo');
     await shot(page, '01-login');
     await page.getByRole('button', { name: 'Continue' }).click();
@@ -175,6 +176,13 @@ describe('dev server with the mock API', () => {
     await page.getByRole('heading', { level: 1, name: 'Review the extracted fields' }).waitFor();
     await page.locator('.page-viewer__image').waitFor();
     await shot(page, '25-tampered-review');
+
+    // Dan uploaded HCC-554, whose first independent call-back Amy confirmed: progress shown, his call-back greyed out.
+    await page.getByRole('link', { name: 'Approval queue' }).click();
+    await page.getByRole('link', { name: 'HCC-554' }).click();
+    await page.getByText('1 of 2 independent call-backs confirmed').waitFor();
+    expect(await page.getByRole('button', { name: 'Record callback' }).getAttribute('aria-disabled')).toBe('true');
+    await shot(page, '26-callback-progress');
     expect(problems).toEqual([]);
     await page.close();
   });

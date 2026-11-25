@@ -38,7 +38,7 @@ import type { MockDatabase, MockInvoice, MockMandate, MockSupplier, MockUser } f
 import { renderPageSvg, svgDataUrl } from './pageImage';
 import { mockQrSvg } from './qr';
 import type { FullBank } from './util';
-import { hexFrom, maskBank, maskEmail, maskPhone, MOCK_SENTINEL, prng, revealBank, uuidFrom } from './util';
+import { hexFrom, maskBank, maskEmail, maskName, maskPhone, MOCK_SENTINEL, prng, revealBank, uuidFrom } from './util';
 
 export interface MockServerOptions {
   /** Artificial latency per request (ms). 0 in tests. */
@@ -85,7 +85,7 @@ const errors = {
   invalidCredentials: () => new HttpError(401, 'INVALID_CREDENTIALS', 'The credentials supplied were not accepted.'),
   mfaRequired: () => new HttpError(403, 'MFA_REQUIRED', 'Multi-factor authentication must be completed first.'),
   forbidden: () => new HttpError(403, 'FORBIDDEN', 'You do not have permission to perform this action.'),
-  sod: () => new HttpError(403, 'SEPARATION_OF_DUTIES', 'This action would break separation of duties.'),
+  sod: (message = 'This action would break separation of duties.') => new HttpError(403, 'SEPARATION_OF_DUTIES', message),
   csrf: () => new HttpError(403, 'CSRF_FAILED', 'The request failed cross-site request forgery validation.'),
   notFound: () => new HttpError(404, 'NOT_FOUND', 'The requested resource was not found.'),
   conflict: () => new HttpError(409, 'STATE_CONFLICT', 'The invoice is no longer in a state that allows this action.'),
@@ -269,6 +269,7 @@ export function createMockServer(options: MockServerOptions = {}) {
         if (field.name === 'sort_code') value = maskBank({ sort_code: value, account_number: null, iban: null, account_name: null }).sort_code;
         else if (field.name === 'account_number') value = maskBank({ sort_code: null, account_number: value, iban: null, account_name: null }).account_number;
         else if (field.name === 'iban') value = maskBank({ sort_code: null, account_number: null, iban: value, account_name: null }).iban;
+        else if (field.name === 'account_name') value = maskName(value);
         else if (field.name === 'phone') value = maskPhone(value);
         else if (field.name === 'email') value = maskEmail(value);
       } else if (revealed && value !== null && field.name === 'sort_code') {
@@ -282,12 +283,19 @@ export function createMockServer(options: MockServerOptions = {}) {
     return invoice.approvals.find((a) => a.stage === 1 && !a.invalidated && a.decision === 'APPROVE');
   }
 
-  function verifierId(invoice: MockInvoice): string | null {
-    return invoice.callbacks.find((c) => c.outcome === 'CONFIRMED' && !c.invalidated)?.performed_by.id ?? null;
+  /** Everyone with a live CONFIRMED call-back on this invoice. */
+  function verifiers(invoice: MockInvoice): Set<string> {
+    return new Set(invoice.callbacks.filter((c) => c.outcome === 'CONFIRMED' && !c.invalidated).map((c) => c.performed_by.id));
+  }
+
+  /** Confirmations that count: one per person, never the uploader's (two-person call-back rule). */
+  function independentConfirmations(invoice: MockInvoice): number {
+    const uploader = invoice.uploaded_by?.id;
+    return [...verifiers(invoice)].filter((id) => id !== uploader).length;
   }
 
   function stage2Blocked(invoice: MockInvoice, user: MockUser): boolean {
-    return liveStage1(invoice)?.approver.id === user.id || invoice.uploaded_by?.id === user.id || verifierId(invoice) === user.id;
+    return liveStage1(invoice)?.approver.id === user.id || invoice.uploaded_by?.id === user.id || verifiers(invoice).has(user.id);
   }
 
   function allowedActions(invoice: MockInvoice, user: MockUser): AllowedAction[] {
@@ -341,6 +349,8 @@ export function createMockServer(options: MockServerOptions = {}) {
       callbacks: invoice.callbacks,
       approvals: invoice.approvals,
       allowed_actions: allowedActions(invoice, user),
+      callbacks_required: invoice.callbacks_required,
+      callbacks_confirmed: Math.min(invoice.callbacks_required, independentConfirmations(invoice)),
       required_acknowledgements: invoice.required_acknowledgements,
       state_version: invoice.state_version,
     };
@@ -591,7 +601,7 @@ export function createMockServer(options: MockServerOptions = {}) {
       fields: failed ? [] : buildFields({ supplierName: 'Acme Office Supplies Ltd', number: `ACM-${n}`, date, due: new Date(now() + 30 * 86_400_000).toISOString().slice(0, 10), amount, vat: 'GB980780684', bank: ledger, phone: '+441174960101', source: ocr ? 'ocr' : 'text-layer', ...(ocr ? { low: { account_number: 0.62, total_amount: 0.57 } } : {}) }),
       incoming: failed ? null : ledger, callbacks: [], approvals: [], required_acknowledgements: [],
       lines: [{ description: 'Stationery and office supplies', amount: `£${(amount / 120).toFixed(2)}` }, { description: 'VAT at 20%', amount: `£${(amount / 600).toFixed(2)}` }],
-      scanned: ocr, file_name: name,
+      scanned: ocr, file_name: name, callbacks_required: 0,
     };
     db.invoices.push(invoice);
     audit(user, 'invoice.uploaded', 'invoice', id, { media_type: invoice.document?.media_type ?? 'unknown', email_attached: email instanceof Blob });
@@ -668,13 +678,23 @@ export function createMockServer(options: MockServerOptions = {}) {
     const keys: (keyof CallbackChecklist)[] = ['used_number_on_file', 'ignored_invoice_contact_details', 'confirmed_sort_code', 'confirmed_account_number', 'confirmed_account_name', 'confirmed_amount'];
     if (!outcome || !['CONFIRMED', 'DENIED', 'NO_ANSWER'].includes(outcome) || spokeTo.length < 1 || spokeTo.length > 200) throw errors.invalid();
     if (outcome === 'CONFIRMED' && !keys.every((k) => checklist[k] === true)) throw errors.invalid('A confirmed callback needs every checklist item.');
+    // Independent call-backs: never the uploader, and one confirmation per person.
+    if (invoice.callbacks_required > 0 && invoice.uploaded_by?.id === user.id) {
+      throw errors.sod('You uploaded this invoice; a colleague must make the call-back.');
+    }
+    if (outcome === 'CONFIRMED' && verifiers(invoice).has(user.id)) {
+      throw errors.sod('You have already confirmed a call-back for this invoice; a different colleague must make the next one.');
+    }
     invoice.callbacks.push({
       id: uuidFrom(random), outcome: outcome as 'CONFIRMED' | 'DENIED' | 'NO_ANSWER', performed_by: ref(user), performed_at: iso(),
       contact: contactView(contact), checks: Object.fromEntries(keys.map((k) => [k, checklist[k] === true])), invalidated: false,
     });
     audit(user, 'callback.recorded', 'invoice', invoice.id, { outcome, contact_id: contact.id });
-    if (outcome === 'CONFIRMED') transition(invoice, 'VERIFIED', user);
-    else if (outcome === 'DENIED') {
+    if (outcome === 'CONFIRMED') {
+      // The invoice stays in the call-back flow until enough independent confirmations exist.
+      if (independentConfirmations(invoice) >= Math.max(1, invoice.callbacks_required)) transition(invoice, 'VERIFIED', user);
+      else invoice.state_version += 1;
+    } else if (outcome === 'DENIED') {
       transition(invoice, 'REJECTED', user);
       audit(null, 'security.callback_denied', 'invoice', invoice.id, { severity: 'critical' });
     } else {
@@ -691,7 +711,15 @@ export function createMockServer(options: MockServerOptions = {}) {
     const decision = str(body['decision']);
     if ((stage !== 1 && stage !== 2) || (decision !== 'APPROVE' && decision !== 'REJECT')) throw errors.invalid();
     const allowed = allowedActions(invoice, user);
-    if (stage === 2 && invoice.state === 'STAGE1_APPROVED' && user.roles.includes(A) && stage2Blocked(invoice, user)) throw errors.sod();
+    if (stage === 2 && invoice.state === 'STAGE1_APPROVED' && user.roles.includes(A) && stage2Blocked(invoice, user)) {
+      throw errors.sod(
+        liveStage1(invoice)?.approver.id === user.id
+          ? 'You gave the stage-1 approval; a different approver must give the stage-2 approval.'
+          : invoice.uploaded_by?.id === user.id
+            ? 'You uploaded this invoice; a different approver must give the stage-2 approval.'
+            : 'You confirmed a call-back for this invoice; a different approver must give the stage-2 approval.',
+      );
+    }
     if (!allowed.includes(stage === 1 ? 'approve_stage1' : 'approve_stage2')) throw stage === 2 && !user.roles.includes(A) ? errors.forbidden() : errors.conflict();
     stepUp(user, body);
     const acknowledged = Array.isArray(body['acknowledged_reasons']) ? (body['acknowledged_reasons'] as ReasonCode[]) : [];
@@ -733,6 +761,7 @@ export function createMockServer(options: MockServerOptions = {}) {
     invoice.incoming = { sort_code: '309950', account_number: '45127788', iban: null, account_name: 'MOORGATE FACILITIES GRP' };
     invoice.risk = riskView(now(), 68, [{ code: 'SUPPLIER_UNMATCHED', title: 'Supplier not recognised', severity: 'high', source: 'rule', contribution: 0.6, detail: 'No ledger supplier matches “Moorgate Facilities Group”.' }]);
     invoice.hold_required = true;
+    invoice.callbacks_required = 2; // an unmatched supplier's payee has never been paid
     invoice.lines = [{ description: 'Facilities management, November', amount: '£3,437.50' }, { description: 'VAT at 20%', amount: '£687.50' }];
     transition(invoice, 'RECEIVED', user);
     transition(invoice, 'HELD', null);
@@ -889,7 +918,13 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok({
       ok: !tampered, events_checked: db.audit.length, head_seq: head?.seq ?? 0, head_hash: head?.hash ?? '0'.repeat(64), checkpoints_checked: db.checkpoints.length,
       last_checkpoint_seq: db.checkpoints[db.checkpoints.length - 1]?.seq ?? null,
-      problems: tampered ? [{ seq: 17, kind: 'hash_mismatch', message: 'Stored hash does not match the recomputed hash.' }, { seq: 18, kind: 'link_broken', message: 'prev_hash does not equal the hash of event 17.' }] : [],
+      problems: tampered
+        ? [
+            { seq: 17, kind: 'hash_mismatch', message: 'Stored hash does not match the recomputed hash.' },
+            { seq: 18, kind: 'link_broken', message: 'prev_hash does not equal the hash of event 17.' },
+            { seq: 21, kind: 'mac_invalid', message: 'The event MAC does not verify: it was not written by the application.' },
+          ]
+        : [],
       verified_at: iso(),
     });
   });

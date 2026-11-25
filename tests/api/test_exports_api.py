@@ -20,9 +20,19 @@ def _workflow(app):
     app.state.workflow = WorkflowContext.from_core(app.state.security, document_analyser=SHARED_ANALYSER)
 
 
-def _authorise(clerk_client, approver_client, clerk, approver, clock, document):
+CHECKS = {"used_number_on_file": True, "ignored_invoice_contact_details": True, "confirmed_sort_code": True,
+          "confirmed_account_number": True, "confirmed_account_name": True, "confirmed_amount": True}
+
+
+def _authorise(clerk_client, approver_client, clerk, approver, clock, document, callers=()):
+    """Upload, the independent call-backs a hold needs (``callers``: clients of two other users), stage 1, stage 2."""
     invoice = clerk_client.post("/api/invoices", files={"document": ("i.pdf", document, "application/pdf")}).json()["invoice"]
-    assert invoice["state"] == "READY", invoice["risk"]["reasons"]
+    for caller in callers:
+        assert invoice["state"] == "HELD", invoice["risk"]["reasons"]
+        invoice = caller.post(f"/api/invoices/{invoice['id']}/callback", json={
+            "contact_id": invoice["callback_contacts"][0]["id"], "outcome": "CONFIRMED", "spoke_to": "Accounts",
+            "checklist": CHECKS, "state_version": invoice["state_version"]}).json()
+    assert invoice["state"] == ("VERIFIED" if callers else "READY"), invoice["risk"]["reasons"]
     stage1 = clerk_client.post(f"/api/invoices/{invoice['id']}/approvals", json={
         "stage": 1, "decision": "APPROVE", "password": clerk.password, "totp_code": clerk.next_totp(clock),
         "state_version": invoice["state_version"]}).json()
@@ -39,7 +49,7 @@ def _export(client, user, clock, ids=()):
                                              "totp_code": user.next_totp(clock)})
 
 
-def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, approver, approver2, clock):
+def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, clerk2, approver, approver2, clock):
     clerk_client, approver_client = login(clerk), login(approver)
     supplier = clerk_client.post("/api/suppliers", json={
         "legal_name": "Gannet Logistics Ltd", "vat_number": "GB123456782", "domains": ["gannet-logistics.co.uk"],
@@ -52,10 +62,11 @@ def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, approver, ap
                                      json={"password": approver.password, "totp_code": approver.next_totp(clock)})
     assert activated.status_code == 200, activated.text
     clock.advance(minutes=5)  # history is strictly before the invoice: the mandate must already be in force
+    # A supplier-page mandate is unproven until paid once (P-2): its first invoice needs two independent call-backs.
     _authorise(clerk_client, login(approver2), clerk, approver2, clock,
                invoice_pdf(supplier_name="Gannet Logistics Ltd", vat_number="GB123456782", company_number=None,
                            phone="0113 496 0456", sort_code=None, account_number=None, account_name=None,
-                           invoice_number="=1+1", total_pence=55_500))
+                           invoice_number="=1+1", total_pence=55_500), callers=(login(clerk2), approver_client))
     batch = _export(approver_client, approver, clock)
     assert batch.status_code == 201, batch.text
     content = approver_client.get(f"/api/exports/{batch.json()['id']}/file").content.decode("utf-8")
@@ -94,10 +105,15 @@ def test_download_reverifies_the_file_and_double_export_conflicts(login, clerk, 
     assert _export(approver_client, approver, clock).status_code == 409  # nothing left to pay
     listed = approver_client.get("/api/exports").json()
     assert [b["id"] for b in listed] == [view["id"]] and listed[0]["signature_valid"]
-    path = settings.exports_dir / view["file_sha256"]
-    path.write_bytes(path.read_bytes().replace(b"888.00", b"988.00"))
+    with db.connection() as conn:
+        stored = fetch_all(conn, "SELECT storage_name FROM payment_batch")[0]["storage_name"]
+    path = settings.exports_dir / stored
+    sealed = path.read_bytes()
+    assert stored != view["file_sha256"] and b"888.00" not in sealed and b"ASHCOMBE" not in sealed  # encrypted at rest
+    assert b"888.00" in approver_client.get(f"/api/exports/{view['id']}/file").content  # decrypted on download
+    path.write_bytes(sealed[:-1] + bytes([sealed[-1] ^ 1]))
     tampered = approver_client.get(f"/api/exports/{view['id']}/file")
     assert tampered.status_code == 500 and tampered.json()["error"]["code"] == "INTEGRITY_FAILURE"
     with db.connection() as conn:
         actions = [r["action"] for r in fetch_all(conn, "SELECT action FROM audit_event WHERE object_type = 'payment_batch'")]
-    assert actions == ["export.created", "security.signature_invalid"]
+    assert actions == ["export.created", "export.downloaded", "security.signature_invalid"]

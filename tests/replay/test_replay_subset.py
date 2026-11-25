@@ -11,7 +11,11 @@ import pytest
 
 from paycheck.auth.core import SecurityCore
 from paycheck.db.repositories import fetch_all, fetch_one
+from paycheck.ledger import repository as repo
 from paycheck.ml.datasets import FeatureDataset
+from paycheck.policy.activation import activation_problems
+from paycheck.policy.context import WorkflowContext
+from paycheck.policy.records import callbacks_for
 from paycheck.replay import run_replay
 from paycheck.replay.seed import seed_ledger
 from tests.workflow.workflow_kit import SHARED_ANALYSER
@@ -51,4 +55,24 @@ def test_seed_then_replay_forty_invoices(settings, db, owner_conn, tmp_path):
         batches = fetch_one(conn, "SELECT count(*) AS n FROM payment_batch")
     assert {r["state"] for r in frauds} <= {"REJECTED", "HELD"}
     assert paid["n"] > 0 and batches["n"] == summary.batches > 0
+    # Every simulated step passed the real controls (e.g. no held invoice lacked an independent second caller) ...
+    assert decisions["errors"] == {}
+    workflow = WorkflowContext.from_core(core, load_model=False)
+    with db.connection() as conn:
+        # ... every payable mandate carries a verifying signed activation (F1) ...
+        active = [repo.get_mandate(conn, int(r["mandate_id"]))
+                  for r in fetch_all(conn, "SELECT mandate_id FROM bank_mandate WHERE status = 'ACTIVE'")]
+        assert active and all(activation_problems(conn, workflow, m) == [] for m in active if m is not None)
+        # ... and each payment to bank details that were new when it was analysed had two independent call-backs and
+        # a checker who was neither the uploader nor a confirmer (F3/F4).
+        changed = fetch_all(conn, "SELECT DISTINCT i.invoice_id, i.uploaded_by, a.approver_id AS checker FROM invoice i "
+                                  "JOIN assessment_reason r ON r.assessment_id = i.current_assessment_id "
+                                  "JOIN approval a ON a.invoice_id = i.invoice_id AND a.stage = 2 "
+                                  "AND a.invalidated_at IS NULL WHERE i.state = 'BATCHED' "
+                                  "AND r.reason_code IN ('BANK_DETAILS_CHANGED', 'UNPROVEN_MANDATE')")
+        for row in changed:
+            confirmers = {c.performed_by for c in callbacks_for(conn, int(row["invoice_id"]))
+                          if c.live and c.outcome == "CONFIRMED"}
+            assert len(confirmers - {row["uploaded_by"]}) >= 2 and row["checker"] not in confirmers | {row["uploaded_by"]}
+    decisions["payee_changes_paid"] = len(changed)
     print(json.dumps({k: v for k, v in decisions.items() if k != "decisions_at_analysis"}, indent=1))

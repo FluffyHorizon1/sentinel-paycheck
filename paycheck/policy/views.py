@@ -40,7 +40,6 @@ from paycheck.api.schemas import (
     SupplierSummary,
     UserRef,
 )
-from paycheck.auth.signing import ApprovalSigningService
 from paycheck.banking import BankDetails
 from paycheck.contracts import REASON_CATALOG, FieldName, ProvenanceReport, ReasonCode
 from paycheck.crypto.keys import Keyring
@@ -51,11 +50,22 @@ from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.phone import mask_phone
 from paycheck.policy.actions import allowed_actions
+from paycheck.policy.activation import activation_verified
 from paycheck.policy.assessment import required_acknowledgements
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import InvoiceRow
 from paycheck.policy.masking import bank_view, display_field, mandate_diff
-from paycheck.policy.records import CHECKLIST_KEYS, ApprovalRow, CallbackRow, approvals_for, callbacks_for, user_refs
+from paycheck.policy.records import (
+    CHECKLIST_KEYS,
+    ApprovalRow,
+    CallbackRow,
+    approvals_for,
+    callbacks_for,
+    callbacks_required,
+    confirming_users,
+    term_correctors,
+    user_refs,
+)
 from paycheck.policy.verification import approval_valid
 from paycheck.risk.rules import LOW_CONFIDENCE_THRESHOLD
 
@@ -276,36 +286,40 @@ def callback_views(conn: psycopg.Connection[Any], keyring: Keyring, callbacks: l
     return views
 
 
-def approval_views(conn: psycopg.Connection[Any], signing: ApprovalSigningService, invoice: InvoiceRow,
+def approval_views(conn: psycopg.Connection[Any], context: WorkflowContext, invoice: InvoiceRow,
                    approvals: list[ApprovalRow], users: dict[int, UserRef]) -> list[ApprovalView]:
+    signing = context.signing
     views: list[ApprovalView] = []
     for approval in approvals:
         approver = users.get(approval.approver_id)
-        public_key = signing.public_key(conn, approval.signing_key_id)
-        if approver is None or public_key is None:
+        if approver is None:
             continue
+        # Certified keys only (security core); an approval made with a planted key stays visible, marked invalid.
+        public_key = signing.public_key(conn, approval.signing_key_id)
         views.append(ApprovalView(
             id=approval.public_id,
             stage=approval.stage,  # type: ignore[arg-type]
             decision=approval.decision,  # type: ignore[arg-type]
             approver=approver,
             signed_at=approval.signed_at,
-            signature_valid=approval_valid(conn, signing, invoice, approval),
-            key_fingerprint=signing.fingerprint(public_key),
+            signature_valid=approval_valid(conn, context, invoice, approval),
+            key_fingerprint=signing.fingerprint(public_key) if public_key is not None else "uncertified",
             acknowledged=[_REASONS[c] for c in approval.acknowledged if c in _REASONS],
             invalidated=not approval.live,
         ))
     return views
 
 
-def _ledger_mandate(conn: psycopg.Connection[Any], keyring: Keyring,
+def _ledger_mandate(conn: psycopg.Connection[Any], context: WorkflowContext,
                     supplier_id: int | None) -> tuple[BankDetails | None, datetime | None]:
+    """The supplier's *verified* mandate: an ACTIVE mandate whose signed activation does not verify is shown as no
+    mandate (finding F1) - it must never appear as the trusted side of the bank-details comparison."""
     if supplier_id is None:
         return None, None
     active = repo.active_mandate(conn, supplier_id)
-    if active is None:
+    if active is None or not activation_verified(conn, context, active):
         return None, None
-    return repo.decrypt_mandate(keyring, active), active.activated_at
+    return repo.decrypt_mandate(context.keyring, active), active.activated_at
 
 
 # ----------------------------------------------------------------------------------------------- invoices
@@ -317,8 +331,12 @@ def invoice_detail(conn: psycopg.Connection[Any], context: WorkflowContext, prin
     users = user_refs(conn, [invoice.uploaded_by, *(a.approver_id for a in approvals), *(c.performed_by for c in callbacks)])
     supplier = supplier_refs(conn, [invoice.supplier_id]).get(invoice.supplier_id) if invoice.supplier_id else None
     stored = load_fields(conn, keyring, invoice_id=invoice.invoice_id, invoice_public_id=invoice.public_id)
-    ledger, since = _ledger_mandate(conn, keyring, invoice.supplier_id)
+    ledger, since = _ledger_mandate(conn, context, invoice.supplier_id)
     incoming = incoming_details(stored)
+    required = callbacks_required(conn, invoice_id=invoice.invoice_id, mandate_id=invoice.payee_mandate_id,
+                                  assessment_id=invoice.current_assessment_id, hold_required=invoice.hold_required)
+    confirmed = confirming_users(callbacks, mandate_id=invoice.payee_mandate_id, amount_pence=invoice.amount_pence,
+                                 uploader=invoice.uploaded_by)
     contacts = ([contact_view(keyring, c) for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)]
                 if invoice.supplier_id else [])
     reasons = top_reasons(conn, [invoice.current_assessment_id]).get(invoice.current_assessment_id or -1, [])
@@ -333,8 +351,11 @@ def invoice_detail(conn: psycopg.Connection[Any], context: WorkflowContext, prin
                                   revealed=False, ledger_since=since),
         callback_contacts=contacts,
         callbacks=callback_views(conn, keyring, callbacks, users),
-        approvals=approval_views(conn, context.signing, invoice, approvals, users),
-        allowed_actions=allowed_actions(principal, invoice, approvals, callbacks),
+        approvals=approval_views(conn, context, invoice, approvals, users),
+        allowed_actions=allowed_actions(principal, invoice, approvals, callbacks,
+                                        term_correctors(conn, invoice.invoice_id)),
+        callbacks_required=required,
+        callbacks_confirmed=len(confirmed),
         required_acknowledgements=required_acknowledgements(conn, invoice.current_assessment_id),
         state_version=invoice.state_version,
     )
@@ -348,7 +369,7 @@ def reveal_view(conn: psycopg.Connection[Any], context: WorkflowContext, invoice
     """
     keyring = context.keyring
     stored = load_fields(conn, keyring, invoice_id=invoice.invoice_id, invoice_public_id=invoice.public_id)
-    ledger, since = _ledger_mandate(conn, keyring, invoice.supplier_id)
+    ledger, since = _ledger_mandate(conn, context, invoice.supplier_id)
     incoming = incoming_details(stored)
     contacts: list[RevealedContactView] = []
     if purpose == "callback" and invoice.supplier_id is not None:

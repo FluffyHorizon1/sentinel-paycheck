@@ -70,7 +70,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 __all__ = ["ANALYSER_VERSION", "NEW_DOMAIN_DAYS", "analyse_message"]
 
-ANALYSER_VERSION = "paycheck-provenance/1.1.0"  # 1.1: ARC boundary trust (T43), address matching, DNS stages
+ANALYSER_VERSION = "paycheck-provenance/1.2.0"  # 1.1: ARC (T43), address match, DNS stages; 1.2: attachment digests (F9)
 NEW_DOMAIN_DAYS = 90
 _FAILING_DKIM = frozenset({AuthResult.FAIL, AuthResult.PERMERROR, AuthResult.TEMPERROR, AuthResult.NEUTRAL, AuthResult.POLICY})
 
@@ -387,6 +387,7 @@ def analyse_message(
         lookalike=lookalike,
         domain_intel=intel,
         matched_supplier_id=matched,
+        attachment_sha256=parsed.attachment_sha256,
         reason_codes=reasons,
         analysed_at=now,
         analyser_version=ANALYSER_VERSION,

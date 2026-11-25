@@ -10,6 +10,9 @@ O(1) memory in the number of events) and recomputes, for each event,
 * that the payload is canonical JSON with exactly the contract keys and that the indexed columns
   (``seq, occurred_at, actor_user_id, action, object_type, object_id``) agree with it (``hash_mismatch``), so
   editing a column to hide an event from filtered queries is detected even though columns are not hashed;
+* the payload's **MAC** under the key ring's ``audit-event-mac`` key (``mac_invalid``): an event appended or
+  rewritten by anyone without the key ring - the application role's credentials used directly, or a superuser
+  recomputing every hash - is reported even where no checkpoint covers it yet;
 * the **chained hash** ``c_n = SHA-256("PCAUDIT1" || c_{n-1} || payload_n)`` computed from the payloads alone,
   starting at the 32-zero-byte genesis value.
 
@@ -29,7 +32,6 @@ line covers only already-committed events.
 
 from __future__ import annotations
 
-import json
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -41,16 +43,16 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from paycheck.api.schemas import ChainProblem, ChainVerificationView
-from paycheck.audit.chain import GENESIS_HASH, event_hash
+from paycheck.audit.chain import GENESIS_HASH, event_hash, mac_problem, parse_payload, payload_problem
 from paycheck.audit.checkpoints import Checkpoint, checkpoint_signature_problem, list_checkpoints, read_witness
 from paycheck.auth.clock import Clock, SystemClock
-from paycheck.canonical import CanonicalEncodingError, canonical_json
 from paycheck.crypto.keys import Keyring
 from paycheck.db.repositories import fetch_one
 
-ProblemKind = Literal["hash_mismatch", "link_broken", "gap", "checkpoint_invalid", "checkpoint_mismatch", "truncated"]
+ProblemKind = Literal[
+    "hash_mismatch", "link_broken", "gap", "checkpoint_invalid", "checkpoint_mismatch", "truncated", "mac_invalid"
+]
 MAX_REPORTED_PROBLEMS = 100
-_PAYLOAD_KEYS = frozenset({"seq", "occurred_at", "actor_user_id", "action", "object_type", "object_id", "details"})
 
 
 @dataclass(frozen=True)
@@ -96,32 +98,6 @@ class _Collector:
             self.problems.append(Problem(seq, kind, message))
         elif len(self.problems) == MAX_REPORTED_PROBLEMS:
             self.problems.append(Problem(None, kind, "further problems omitted (see problems_total)"))
-
-
-def _payload_problem(row: dict[str, Any], payload: bytes) -> str | None:
-    """Return why ``payload`` is malformed or disagrees with its row's indexed columns, else ``None``."""
-    try:
-        body = json.loads(payload)
-        if canonical_json(body) != payload:
-            return "payload is not in canonical JSON form"
-    except (ValueError, CanonicalEncodingError):
-        return "payload is not valid canonical JSON"
-    if not isinstance(body, dict) or set(body) != _PAYLOAD_KEYS or not isinstance(body["details"], dict):
-        return "payload does not have the audit payload structure"
-    try:
-        occurred = datetime.fromisoformat(body["occurred_at"])
-    except (TypeError, ValueError):
-        return "payload occurred_at is not an ISO-8601 timestamp"
-    if (
-        body["seq"] != row["seq"]
-        or body["action"] != row["action"]
-        or body["object_type"] != row["object_type"]
-        or body["object_id"] != row["object_id"]
-        or body["actor_user_id"] != row["actor_user_id"]
-        or occurred != row["occurred_at"]
-    ):
-        return "indexed columns disagree with the hashed payload"
-    return None
 
 
 def verify_chain(
@@ -206,9 +182,14 @@ def _verify(
                 found.add(seq, "link_broken", f"prev_hash of seq {seq} does not match the hash of seq {seq - 1}")
             if event_hash(stored_prev, payload) != stored_hash:
                 found.add(seq, "hash_mismatch", f"stored hash of seq {seq} does not match its payload")
-            payload_issue = _payload_problem(row, payload)
+            body = parse_payload(payload)
+            payload_issue = body if isinstance(body, str) else payload_problem(row, body)
             if payload_issue is not None:
                 found.add(seq, "hash_mismatch", f"seq {seq}: {payload_issue}")
+            if not isinstance(body, str):
+                mac_issue = mac_problem(keyring, body)
+                if mac_issue is not None:
+                    found.add(seq, "mac_invalid", f"seq {seq}: {mac_issue}")
             chained = event_hash(chained, payload)
             for checkpoint in authentic.get(seq, ()):
                 seqs_present_with_checkpoint.add(seq)

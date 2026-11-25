@@ -23,7 +23,7 @@ Guarantees
   ``401 UNAUTHENTICATED`` / ``403 MFA_REQUIRED``), checks the permission (any-of) against the role sets in
   :mod:`paycheck.auth.rbac`, audits a refusal as ``access.denied`` (ASVS 7.2.2) and returns the
   :class:`~paycheck.interfaces.Principal`. Roles are re-read on every request, so revocation is immediate.
-* For unsafe methods the CSRF header is compared, in constant time, with the session's stored hash (the
+* For unsafe methods the CSRF header is compared, in constant time, with the session's stored MAC (the
   middleware has already checked it against the cookie-derived value).
 * While a session is in stage ``password_change_required`` every guarded route answers
   ``403 PASSWORD_CHANGE_REQUIRED``; only session, logout and :func:`require_account_holder` (password change)
@@ -145,9 +145,9 @@ def optional_session(request: Request) -> SessionContext | None:
         context is not None
         and request.method.upper() not in SAFE_METHODS
         and (request.method.upper(), request.url.path) not in CSRF_EXEMPT
-        and not context.csrf_matches(request.headers.get(CSRF_HEADER))
+        and not core.sessions.csrf_matches(context, request.headers.get(CSRF_HEADER))
     ):
-        raise CsrfFailed(detail="CSRF header does not match the session's stored hash")
+        raise CsrfFailed(detail="CSRF header does not match the session's stored MAC")
     setattr(request.state, _SESSION_STATE, (context,))
     return context
 

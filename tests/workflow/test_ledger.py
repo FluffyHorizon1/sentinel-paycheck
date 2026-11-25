@@ -24,6 +24,7 @@ from paycheck.errors import IntegrityFailure
 from paycheck.ledger import history_for, match_supplier, supplier_directory
 from paycheck.ledger import repository as repo
 from paycheck.ledger.matching import match_by_name, normalise_name
+from paycheck.policy.activation import sign_import_activation
 from tests.workflow.workflow_kit import ACME, FRAUD_BANK, NEW_BANK, seed_supplier
 
 pytestmark = pytest.mark.db
@@ -110,9 +111,11 @@ def test_history_uses_only_rows_strictly_before_as_of(db, owner_conn, keyring, a
                                  account_name="X")
     with db.transaction() as conn:
         repo.supersede_mandate(conn, acme.mandate_id, at=as_of + timedelta(days=1))
-    repo.insert_mandate(owner_conn, keyring, supplier_id=acme.supplier_id, details=newer, status="ACTIVE",
-                        source="HISTORICAL_IMPORT", proposed_by=None, proposed_at=as_of + timedelta(days=1),
-                        activated_at=as_of + timedelta(days=1))
+    with owner_conn.transaction():  # an ACTIVE mandate needs its signed activation (migration 0006)
+        imported = repo.insert_mandate(owner_conn, keyring, supplier_id=acme.supplier_id, details=newer, status="ACTIVE",
+                                       source="HISTORICAL_IMPORT", proposed_by=None, proposed_at=as_of + timedelta(days=1),
+                                       activated_at=as_of + timedelta(days=1))
+        sign_import_activation(owner_conn, keyring, imported, evidence={"import": "test"})
     with db.connection() as conn:
         history = history_for(conn, keyring, acme.supplier_id, as_of=as_of, incoming_payee=None)
         later = history_for(conn, keyring, acme.supplier_id, as_of=as_of + timedelta(days=2), incoming_payee=None)

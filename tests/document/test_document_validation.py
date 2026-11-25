@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from paycheck.contracts import ExtractedField, ExtractionResult, FieldName, MediaType, PdfTriage
-from paycheck.document.limits import MAX_WORKER_OUTPUT_BYTES, PREVIEW_MAX_DIMENSION
+from paycheck.contracts import ExtractedField, ExtractionResult, FieldName, MediaType, PdfTriage, SensitiveRegion
+from paycheck.document.limits import MAX_SENSITIVE_REGIONS, MAX_WORKER_OUTPUT_BYTES, PREVIEW_MAX_DIMENSION
 from paycheck.document.protocol import PARSER_VERSION, DocumentSandboxFailure, FailureReason
 from paycheck.document.validate import check_png, validate_worker_output
 from paycheck.errors import SandboxFailure
@@ -25,9 +25,9 @@ DOCUMENT = b"%PDF-1.7 the bytes the parent actually sent"
 SHA = hashlib.sha256(DOCUMENT).hexdigest()
 
 
-def _png(width: int = 40, height: int = 56) -> bytes:
+def _png(width: int = 40, height: int = 56, *, color: str = "white") -> bytes:
     out = io.BytesIO()
-    Image.new("RGB", (width, height), "white").save(out, format="PNG")
+    Image.new("RGB", (width, height), color).save(out, format="PNG")
     return out.getvalue()
 
 
@@ -40,9 +40,12 @@ def _output(**extraction_overrides: Any) -> dict[str, Any]:
         file_sha256=SHA, media_type=MediaType.PDF, size_bytes=len(DOCUMENT), page_count=1,
         triage=PdfTriage(pdf_version="1.7", page_count=1, keyword_counts={"/Page": 1, "%%EOF": 1}, risk_flags=()),
         fields={FieldName.SORT_CODE: field, FieldName.IBAN: iban}, phone_numbers=("+441632960123",),
+        sensitive_regions=(SensitiveRegion(page=0, bbox=(0.1, 0.5, 0.3, 0.52), kind="sort_code"),
+                           SensitiveRegion(page=0, bbox=(0.08, 0.48, 0.45, 0.6), kind="bank_block")),
         text_chars=1200, parser_version=PARSER_VERSION, warnings=("deskewed",),
     )
-    data = {"protocol": 1, "extraction": result.model_dump(mode="json"), "page_images": [base64.b64encode(_png()).decode()]}
+    data = {"protocol": 1, "extraction": result.model_dump(mode="json"), "page_images": [base64.b64encode(_png()).decode()],
+            "redacted_page_images": [base64.b64encode(_png(color="black")).decode()]}
     data["extraction"].update(extraction_overrides)
     return data
 
@@ -67,6 +70,7 @@ def test_valid_output_is_accepted() -> None:
     analysis = _validate(_output())
     assert analysis.extraction.fields[FieldName.SORT_CODE].value == "601613"
     assert analysis.page_images[0].startswith(b"\x89PNG")
+    assert analysis.redacted_page_images == (_png(color="black"),)  # carried through, bytes untouched
 
 
 def test_schema_violation() -> None:
@@ -245,3 +249,111 @@ def test_visual_check_only_on_money_fields() -> None:
                            visual_check="verified").model_dump(mode="json")
     bad["extraction"]["fields"]["invoice_number"] = extra
     assert _reason(bad) is FailureReason.SCHEMA_VIOLATION
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Sensitive regions (redaction, control C32)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _regions(*regions: dict[str, Any]) -> dict[str, Any]:
+    out = _output()
+    out["extraction"]["sensitive_regions"].extend(regions)
+    return out
+
+
+def test_regions_are_accepted_and_kept() -> None:
+    analysis = _validate(_regions({"page": 0, "bbox": [0.6, 0.1, 0.8, 0.12], "kind": "phone"}))
+    assert {r.kind for r in analysis.extraction.sensitive_regions} == {"sort_code", "bank_block", "phone"}
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        {"page": 1, "bbox": [0.1, 0.1, 0.2, 0.2], "kind": "iban"},  # page == page_count
+        {"page": -1, "bbox": [0.1, 0.1, 0.2, 0.2], "kind": "iban"},  # contract: page >= 0
+        {"page": 0, "bbox": [0.3, 0.1, 0.2, 0.2], "kind": "iban"},  # x1 < x0
+        {"page": 0, "bbox": [0.1, 0.2, 0.2, 0.2], "kind": "iban"},  # empty (zero height)
+        {"page": 0, "bbox": [-0.1, 0.1, 0.2, 0.2], "kind": "iban"},  # outside the unit square
+        {"page": 0, "bbox": [0.1, 0.1, 1.01, 0.2], "kind": "iban"},
+        {"page": 0, "bbox": [0.1, 0.1, 0.2], "kind": "iban"},  # not four numbers
+        {"page": 0, "bbox": [0.1, 0.1, 0.2, 0.2], "kind": "vat_number"},  # not a confidential kind
+        {"page": 0, "bbox": [0.1, 0.1, 0.2, 0.2], "kind": "iban", "value": "GB29NWBK60161331926819"},  # no extras
+    ],
+)
+def test_malformed_regions_are_rejected(region: dict[str, Any]) -> None:
+    assert _reason(_regions(region)) is FailureReason.SCHEMA_VIOLATION
+
+
+def test_non_finite_region_coordinates_are_rejected() -> None:
+    raw = json.dumps(_regions({"page": 0, "bbox": [0.1, 0.1, 0.5, 0.2], "kind": "email"})).encode()
+    raw = raw.replace(b"[0.1, 0.1, 0.5, 0.2]", b"[0.1, 0.1, 1e999, 0.2]")  # json and pydantic read 1e999 as inf
+    assert b"1e999" in raw
+    assert _reason(raw) is FailureReason.SCHEMA_VIOLATION
+
+
+def test_region_count_is_capped() -> None:
+    many = [{"page": 0, "bbox": [0.0, k / 1000, 0.1, k / 1000 + 0.0005], "kind": "phone"} for k in range(MAX_SENSITIVE_REGIONS)]
+    assert _reason(_regions(*many)) is FailureReason.SCHEMA_VIOLATION  # 2 + 500 > 500
+    assert _validate(_regions(*many[: MAX_SENSITIVE_REGIONS - 2]))
+    limit = ExtractionResult.model_fields["sensitive_regions"].metadata
+    assert any(getattr(m, "max_length", None) == MAX_SENSITIVE_REGIONS for m in limit)  # one bound, two places
+
+
+def test_located_confidential_field_must_lie_inside_a_region() -> None:
+    bad = _output()
+    bad["extraction"]["sensitive_regions"] = [{"page": 0, "bbox": [0.1, 0.5, 0.29, 0.52], "kind": "sort_code"}]
+    assert _reason(bad) is FailureReason.SCHEMA_VIOLATION  # the region stops short of the field's box
+    bad["extraction"]["sensitive_regions"] = []
+    assert _reason(bad) is FailureReason.SCHEMA_VIOLATION
+    good = _output()
+    good["extraction"]["sensitive_regions"] = [{"page": 0, "bbox": [0.0, 0.4, 0.5, 0.6], "kind": "bank_block"}]
+    assert _validate(good)  # redaction is kind-agnostic: any covering region on the page will do
+    total = ExtractedField(name=FieldName.TOTAL_AMOUNT, value="131250", raw="1,312.50", confidence=0.9, source="text-layer",
+                           validation="valid", page=0, bbox=(0.7, 0.3, 0.8, 0.32)).model_dump(mode="json")
+    good["extraction"]["fields"]["total_amount"] = total
+    assert _validate(good)  # not confidential: no region required
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Redacted previews (rendered in the sandbox; the parent only walks them - control C44)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _with_redacted(*blobs: bytes | str) -> dict[str, Any]:
+    out = _output()
+    out["redacted_page_images"] = [b if isinstance(b, str) else base64.b64encode(b).decode() for b in blobs]
+    return out
+
+
+def test_one_redacted_preview_per_page_is_required() -> None:
+    assert _reason(_with_redacted()) is FailureReason.BAD_PREVIEW  # none: never an unredacted fallback
+    assert _reason(_with_redacted(_png(), _png())) is FailureReason.BAD_PREVIEW  # more than pages
+    missing = _output()
+    del missing["redacted_page_images"]
+    assert _reason(missing) is FailureReason.SCHEMA_VIOLATION
+
+
+@pytest.mark.parametrize("size", [(41, 56), (40, 55), (56, 40)])
+def test_redacted_preview_must_have_the_preview_dimensions(size: tuple[int, int]) -> None:
+    assert _reason(_with_redacted(_png(*size))) is FailureReason.BAD_PREVIEW
+
+
+def test_redacted_preview_gets_the_full_png_walk() -> None:
+    good = _png(color="black")
+    ihdr_end = 8 + 25
+    for blob in (good[:29] + bytes([good[29] ^ 0xFF]) + good[30:],  # bad CRC
+                 good[:ihdr_end] + _chunk(b"tEXt", b"Comment\x00<script>") + good[ihdr_end:],  # text chunk
+                 good + b"PK\x05\x06" + b"\0" * 18):  # trailing data
+        assert _reason(_with_redacted(blob)) is FailureReason.BAD_PREVIEW
+    assert _reason(_with_redacted("not base64!!")) in (FailureReason.BAD_PREVIEW, FailureReason.SCHEMA_VIOLATION)
+
+
+def test_both_image_sets_share_one_bound(monkeypatch) -> None:
+    from paycheck.document import validate
+
+    total = len(_png()) + len(_png(color="black"))
+    monkeypatch.setattr(validate, "IMAGES_TOTAL_MAX_BYTES", total - 1)
+    assert _reason(_output()) is FailureReason.BAD_PREVIEW
+    monkeypatch.setattr(validate, "IMAGES_TOTAL_MAX_BYTES", total)
+    assert _validate(_output())

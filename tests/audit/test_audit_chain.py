@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import UTC, datetime
 
@@ -40,7 +41,7 @@ def test_lock_key_is_the_documented_constant():
     assert AUDIT_CHAIN_LOCK_KEY == int.from_bytes(b"PCAUDIT1", "big") == 0x5043415544495431
 
 
-def test_append_matches_the_trigger_contract(db, audit_log):
+def test_append_matches_the_trigger_contract(db, audit_log, keyring):
     moment = datetime(2026, 11, 25, 13, 0, 0, 123456, tzinfo=UTC)
     with db.transaction() as conn:
         record = audit_log.append(conn, action="test.contract", actor_user_id=None, object_type="invoice",
@@ -53,7 +54,13 @@ def test_append_matches_the_trigger_contract(db, audit_log):
     assert bytes(row["prev_hash"]) == bytes(32)
     assert record.hash_hex == hashlib.sha256(b"PCAUDIT1" + bytes(32) + payload).hexdigest() == bytes(row["hash"]).hex()
     body = json.loads(payload)
-    assert set(body) == {"seq", "occurred_at", "actor_user_id", "action", "object_type", "object_id", "details"}
+    assert set(body) == {"seq", "occurred_at", "actor_user_id", "action", "object_type", "object_id", "details", "mac"}
+    # The MAC: HMAC-SHA-256 under the key ring's audit-event-mac key over the canonical payload without "mac".
+    unsealed = {key: value for key, value in body.items() if key != "mac"}
+    expected_mac = hmac.new(keyring.subkey("audit-event-mac"),
+                            json.dumps(unsealed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(),
+                            hashlib.sha256).hexdigest()
+    assert body["mac"] == expected_mac
     assert body["occurred_at"] == "2026-11-25T13:00:00.123456+00:00"
     assert body["details"] == {"count": 3, "flag": True, "tags": ["a", "b"], "nested": {"k": None}}
     # canonical: sorted keys, no whitespace

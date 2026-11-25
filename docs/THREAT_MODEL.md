@@ -107,20 +107,20 @@ L = likelihood, I = impact (1–5); R = L×I before controls; *Res.* = residual 
 | T02 | P3 | Lookalike / cousin / homoglyph / IDN domain (ADV1) | 5 | 5 | 25 | C03 skeleton + edit-distance + TLD-swap + embedding detection; C04 rule R4; C05 domain-age feature | Low |
 | T03 | P3/P6 | Genuine supplier mailbox compromised (ADV2) — authentication passes | 4 | 5 | 20 | **C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3)**; C07 behavioural model | Low–Med |
 | T04 | P3 | Attacker-injected `Authentication-Results: pass` headers | 4 | 4 | 16 | C08 honour only trusted authserv-id above the boundary `Received` (RFC 8601 §5) | Very Low |
-| T05 | P2 | Phished staff password | 3 | 4 | 12 | C09 TOTP MFA; C10 Argon2id + breached-password blocklist; C11 lockout | Med (AiTM relays TOTP → FIDO2 recommended) |
+| T05 | P2 | Phished staff password | 3 | 4 | 12 | C09 TOTP MFA; C10 Argon2id + breached-password blocklist; administrator-set passwords must be changed at the next login — after the second factor when an authenticator is enrolled (session stage `password_change_required`, migration 0010); C11 lockout | Med (AiTM relays TOTP → FIDO2 recommended) |
 | T06 | P2 | Session hijack or fixation | 3 | 4 | 12 | C12 `__Host-` cookie, Secure/HttpOnly/SameSite=Strict, token rotation on stage change, hashed tokens, idle/absolute expiry | Low |
 | T07 | P6 | Callback to the fraudster's number printed on the invoice | 4 | 5 | 20 | C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 `PHONE_MISMATCH` warning | Low |
-| T08 | P6 | Approval forged in another approver's name | 2 | 5 | 10 | C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper; C16 step-up password + fresh TOTP | Low |
-| T43 | P3 | Forged boundary `Received`/`Return-Path` in an uploaded .eml (insider, or a clerk tricked into uploading an attacker-supplied .eml) makes SPF — and SPF-aligned DMARC — pass | 3 | 3 | 9 | C57 `provenance_trust_mode=arc-required`: boundary headers trusted only under a valid ARC seal (RFC 8617) from our own MTA, otherwise SPF is reported unverifiable and DMARC needs aligned DKIM; `boundary_trust` shown to the operator; C06 is independent of email authentication | Low (arc-required) / Med (uploaded-headers mode) |
+| T08 | P6 | Approval forged in another approver's name | 2 | 5 | 10 | C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper, created only when the user sets their own password and revoked on an administrator reset, MFA reset or deactivation; C16 step-up password + fresh TOTP | Low |
+| T43 | P3 | Forged boundary `Received`/`Return-Path` in an uploaded .eml (insider, or a clerk tricked into uploading an attacker-supplied .eml) makes SPF — and SPF-aligned DMARC — pass | 3 | 3 | 9 | C57 `provenance_trust_mode=arc-required` (implemented, opt-in; the default is `uploaded-headers`): boundary headers trusted only under a valid ARC seal (RFC 8617) from a sealer in `arc_trusted_sealers`, bound to the boundary MTA, otherwise SPF is reported unverifiable and DMARC needs aligned DKIM; `boundary_trust` shown to the operator; C06 is independent of email authentication | Low (arc-required) / Med (uploaded-headers mode) |
 
 ### Tampering
 | ID | Element | Threat | L | I | R | Controls | Res. |
 |---|---|---|---|---|---|---|---|
-| T09 | P4 | Genuine PDF edited to change bank details (ADV1/2) | 4 | 5 | 20 | C17 PDF forensics (incremental updates, producer change, metadata); C18 IBAN ↔ sort-code consistency (R6); C06 | Low |
+| T09 | P4 | Genuine PDF edited to change bank details (ADV1/2) | 4 | 5 | 20 | C17 PDF forensics (incremental updates, producer change, metadata) and a visual cross-check of the text layer against the rendered page (rule R13 `PDF_VISUAL_MISMATCH`); C18 IBAN ↔ sort-code consistency (R6) and bank-detail validity (R12); C06 | Low |
 | T10 | D1/P6 | Payment terms changed after sign-off (ADV3/5) | 3 | 5 | 15 | C19 DB-4 term freeze + approval invalidation; **C20 statements bind amount, payee MAC, supplier, assessment; export re-verifies signatures and rebuilds statements** | Very Low |
 | T11 | D1 | Ciphertext swapped between rows/columns (ADV5) | 2 | 5 | 10 | C21 AES-256-GCM with AAD = table/column/public_id | Very Low |
-| T12 | D1/P8 | Audit history altered or deleted (ADV5) | 3 | 4 | 12 | C22 append-only triggers + privileges; C23 DB-verified hash chain; C24 Ed25519-signed checkpoints with app-held key + external witness | Low (window after last checkpoint) |
-| T13 | D4 | Model bundle swapped or modified (ADV8) | 2 | 4 | 8 | C25 signed manifest pinning file hashes; key held offline; C26 no pickle in serving (CWE-502) | Very Low |
+| T12 | D1/P8 | Audit history altered or deleted (ADV5) | 3 | 4 | 12 | C22 append-only triggers + privileges; C23 DB-verified hash chain; C24 Ed25519-signed checkpoints with app-held key + witness file (`checkpoints/witness.jsonl`, a local stand-in for an external witness: copy it off-host) | Low (window after last checkpoint) |
+| T13 | D4 | Model bundle swapped or modified (ADV8) | 2 | 4 | 8 | C25 signed manifest pinning file hashes, verified before parsing; key held offline; rollback allow-list of manifest digests (`PAYCHECK_MODEL_ALLOWED_SHA256`); C26 no pickle in serving (CWE-502) | Very Low |
 | T14 | D6/TB7 | Export file altered before bank upload | 2 | 5 | 10 | C27 signed manifest + SHA-256, re-verified on download | Med (bank portal does not check our signature → reconcile totals) |
 | T15 | P2 | Cross-site request forgery | 3 | 4 | 12 | C28 SameSite=Strict + per-session CSRF token + Origin/Sec-Fetch-Site checks | Very Low |
 | T16 | P6/D1 | Race on dual approval / double payment | 3 | 5 | 15 | C29 `SELECT … FOR UPDATE` + `state_version`; partial unique index one live approval per stage; `UNIQUE(invoice_id)` on batch items; DB-1/DB-2 | Very Low |
@@ -135,12 +135,12 @@ L = likelihood, I = impact (1–5); R = L×I before controls; *Res.* = residual 
 ### Information disclosure
 | ID | Element | Threat | L | I | R | Controls | Res. |
 |---|---|---|---|---|---|---|---|
-| T20 | D1 | Bank details from a database dump | 3 | 5 | 15 | C21 field encryption; C31 keyed blind indexes (HMAC) — unkeyed hashes of 10^14-space identifiers are brute-forceable | Low |
-| T21 | P2 | Unnecessary viewing of bank details | 4 | 3 | 12 | C32 masked by default, purpose-bound audited reveal, auto re-mask, rate limit | Low |
+| T20 | D1 | Bank details from a database dump | 3 | 5 | 15 | C21 field encryption, including operator free text (migration 0004); payment CSVs deleted 90 days after export (migration 0005); C31 keyed blind indexes (HMAC) — unkeyed hashes of 10^14-space identifiers are brute-forceable | Low |
+| T21 | P2 | Unnecessary viewing of bank details | 4 | 3 | 12 | C32 masked by default, purpose-bound audited reveal, auto re-mask, rate limit; page previews redacted server-side — confidential regions painted black inside the sandbox — and served redacted by default; the unredacted page only within the same user's audited reveal window (`bank_details.page_revealed`) | Low |
 | T22 | P2 | Error responses leak internals or submitted secrets | 3 | 3 | 9 | C33 sanitised error handlers (no validation-input echo, request-id only) | Very Low |
 | T23 | P2 | IDOR / enumeration | 3 | 4 | 12 | C34 UUID public ids, per-request authorisation, 404 for not-permitted | Very Low |
-| T24 | logs | PII in logs or the immutable audit trail | 3 | 4 | 12 | C35 audit PII guard, redacted `BankDetails` repr, PII-free reason codes | Very Low |
-| T25 | browser | XSS exfiltrating data | 2 | 4 | 8 | C36 React escaping, no `dangerouslySetInnerHTML`, strict CSP, no tokens in JS-readable storage | Very Low |
+| T24 | logs | PII in logs or the immutable audit trail | 3 | 4 | 12 | C35 audit PII guard, redacted `BankDetails` repr, PII-free reason codes; audit events and the access logs of the API and nginx record the client's /24 or /48 network, never the full address | Very Low |
+| T25 | browser | XSS exfiltrating data | 2 | 4 | 8 | C36 React escaping, no `dangerouslySetInnerHTML`, strict CSP with Trusted Types enforced (`require-trusted-types-for 'script'; trusted-types 'none'`), no tokens in JS-readable storage | Very Low |
 | T26 | browser | Hostile PDF executed by the browser's viewer | 3 | 4 | 12 | C37 raw PDF never served; sandbox-rendered PNG previews only | Very Low |
 | T27 | P2 | Username enumeration via login timing | 3 | 2 | 6 | C38 uniform errors + dummy Argon2 verification | Very Low |
 
@@ -156,7 +156,7 @@ L = likelihood, I = impact (1–5); R = L×I before controls; *Res.* = residual 
 ### Elevation of privilege
 | ID | Element | Threat | L | I | R | Controls | Res. |
 |---|---|---|---|---|---|---|---|
-| T33 | P4 | Parser RCE through a malicious PDF (ADV7) | 3 | 5 | 15 | **C44 separate process/container: no network, no secrets, non-root, `no_new_privs`, read-only rootfs, seccomp default, output treated as untrusted and schema-validated** | Low |
+| T33 | P4 | Parser RCE through a malicious PDF (ADV7) | 3 | 5 | 15 | **C44 separate process/container: no network, no secrets, non-root, `no_new_privs`, read-only rootfs, seccomp default, output treated as untrusted and schema-validated**; previews and their redacted versions rendered in the sandbox and never decoded by the API, whose image contains no PDF, OCR or image library; parser-service peers checked with `SO_PEERCRED` | Low |
 | T34 | P2/D1 | SQL injection | 2 | 5 | 10 | C45 parameterised SQL only (Semgrep rule); C46 least-privilege role with column grants | Very Low |
 | T35 | P2 | Broken access control | 3 | 5 | 15 | C47 deny-by-default RBAC on every route; C48 DB triggers re-check roles and SoD | Very Low |
 | T36 | P2 | Toxic role combination / self-escalation | 2 | 5 | 10 | C49 DB-7 toxic pairs; admins cannot change their own roles; role grants audited | Med (one admin can create two colluding identities → dual control on privileged grants recommended) |
@@ -200,7 +200,9 @@ Database-enforced invariants (defence in depth; hold even if the application lay
 DB-1 legal state transitions · DB-2 dual control with distinct maker/checker, checker ≠ uploader, checker ≠ callback
 verifier · DB-3 callback to a verified number for the exact payee mandate and amount · DB-4 payment-term freeze ·
 DB-5 single payment per invoice · DB-6 append-only, DB-verified hash chain · DB-7 toxic role pairs · DB-8 dual-control
-mandate activation · DB-9 historical imports by the owner role only. (Definitions: `db/migrations/0001_core.sql`.)
+mandate activation · DB-9 historical imports by the owner role only · DB-10 a stage-2 approval acknowledges every
+reason code its risk assessment requires (deferred constraint trigger). (Definitions: `db/migrations/0001_core.sql`;
+DB-10 in `0003_workflow.sql`; the schema is described in [`DATA_MODEL.md`](DATA_MODEL.md).)
 
 The control → implementation → verification matrix is maintained in [`docs/TRACEABILITY.md`](TRACEABILITY.md).
 
@@ -212,8 +214,8 @@ The control → implementation → verification matrix is maintained in [`docs/T
 | Two colluding insiders (T41) | Rotation of duties, periodic callback sampling by the security auditor, anomaly review of approver pairs |
 | One administrator can mint colluding identities (T36) | Dual control on privileged role grants; HR-driven provisioning |
 | Telephone-number takeover at the supplier | Confirmation of Payee (Pay.UK) name check at the bank as a second, independent verification |
-| Events after the last checkpoint (T12) | Lower `audit_checkpoint_every`; ship checkpoints to WORM storage (e.g. S3 Object Lock) |
+| Events after the last checkpoint (T12) | Lower `audit_checkpoint_every`; verify before each scheduled checkpoint, because a checkpoint signs the head without re-verifying ([`OPERATIONS.md`](OPERATIONS.md) §5); ship checkpoints to WORM storage (e.g. S3 Object Lock) |
 | Export crosses to the bank by hand (T14) | Reconcile bank-portal totals against the signed manifest; Open Banking payment initiation (out of scope) |
 | Key ring held by the application (TB5) | Cloud KMS/HSM envelope encryption; separate KMS keys per purpose |
 | Synthetic training data (T40/A6) | Re-train and re-evaluate on consented, real but de-identified client data before production use |
-| Uploaded email headers are forgeable (T43) | Seal inbound mail with ARC at the boundary MTA and run `arc-required`, or ingest directly from the mailbox (IMAP/JMAP) instead of user uploads |
+| Uploaded email headers are forgeable (T43) | Seal inbound mail with ARC at the boundary MTA and run `arc-required` (implemented: `PAYCHECK_PROVENANCE_TRUST_MODE=arc-required` with `PAYCHECK_ARC_TRUSTED_SEALERS`), or ingest directly from the mailbox (IMAP/JMAP) instead of user uploads |

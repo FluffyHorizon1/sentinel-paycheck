@@ -13,7 +13,7 @@ import { DefinitionList, Hash, PageHeader, Section, TableRegion } from '../../co
 import { Pagination } from '../../components/Pagination';
 import { formatDateTime, formatInteger, pluralise } from '../../lib/format';
 import { useApi, usePageTitle } from '../../lib/hooks';
-import { AUDIT_ACTION_LABELS, CHAIN_PROBLEM_LABELS } from '../../lib/labels';
+import { AUDIT_ACTION_LABELS, CHAIN_PROBLEM_LABELS, lookup } from '../../lib/labels';
 import { AuditEventsTable } from './AuditEventsTable';
 
 const PAGE_SIZE = 50;
@@ -51,8 +51,9 @@ function ChainPanel() {
   return (
     <div className="panel">
       <p>
-        Recomputes every event hash, checks each link to the previous event and verifies the signed checkpoints. The database also
-        rejects any update or deletion of audit events.
+        Recomputes every event hash, checks each link to the previous event, checks each event&apos;s authentication code (proof
+        that PayCheck itself wrote it) and verifies the signed checkpoints. The database also rejects any update or deletion of
+        audit events.
       </p>
       <button type="button" className="button button--primary" disabled={busy} onClick={() => void verify()}>
         <Icon name="shield-check" />
@@ -66,6 +67,12 @@ function ChainPanel() {
           ) : (
             <Alert tone="danger" title={`Integrity problems found: ${result.problems.length}`}>
               <p>Treat this as a security incident. Do not create a new checkpoint until it has been investigated.</p>
+              {result.problems.some((problem) => problem.kind === 'mac_invalid') ? (
+                <p>
+                  At least one event was not written by PayCheck: someone with direct database access inserted or rewrote it, so the
+                  chain&apos;s hashes alone cannot be trusted for those events.
+                </p>
+              ) : null}
             </Alert>
           )}
           <DefinitionList
@@ -93,7 +100,7 @@ function ChainPanel() {
                     <tr key={`${problem.kind}-${problem.seq ?? 'none'}-${index}`}>
                       <td>{problem.seq === null ? '–' : `#${problem.seq}`}</td>
                       <td>
-                        <Icon name="octagon" /> {CHAIN_PROBLEM_LABELS[problem.kind]}
+                        <Icon name="octagon" /> {lookup(CHAIN_PROBLEM_LABELS, problem.kind) ?? problem.kind}
                       </td>
                       <td>{problem.message}</td>
                     </tr>

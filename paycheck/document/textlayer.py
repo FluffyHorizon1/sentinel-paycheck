@@ -29,6 +29,22 @@ only removed from under later rectangles are reported in :attr:`TextLayer.occlud
 Not detectable from pdfminer's model: render mode 3 (invisible) text, clipping paths and transparency/blend
 modes (``ExtGState`` ``ca``/``BM`` are not tracked, so a later fill is assumed opaque). The visual cross-check
 (:mod:`paycheck.document.visual`) covers these by OCR'ing the rendered pixels under every money field.
+
+Frame
+-----
+Coordinates are relative to the **visible page**: the CropBox clipped to the MediaBox (ISO 32000-1 s14.11.2 - page
+contents are clipped to the crop box when displayed or printed). That is the area PDFium renders, so text-layer
+boxes, the visual cross-check's crops and the previews share one frame, and a glyph outside the crop box is
+*off-page* (hidden) instead of being read as if a viewer showed it. pdfplumber reports positions relative to the
+MediaBox; for ``/Rotate``'d pages its CropBox is not mapped into the rotated frame (pdfplumber 0.11), so those
+pages keep the MediaBox frame - their text layer is distrusted and the page is OCR'd from the rendering anyway.
+
+Concealed glyphs
+----------------
+Glyphs the model drops are not discarded: they are grouped into words (:attr:`TextLayer.concealed`) so that
+redaction (:mod:`paycheck.document.regions`, control C32) also covers what was printed but judged hidden - an
+overlay invoice's original bank details, and anything a blind spot above (transparency) actually leaves visible.
+They never reach field extraction. Glyphs entirely outside the visible page are not kept (nothing to redact).
 """
 
 from __future__ import annotations
@@ -74,6 +90,7 @@ class TextLayer:
     truncated_pages: set[int] = field(default_factory=set)
     page_count: int = 0
     rotated_pages: set[int] = field(default_factory=set)
+    concealed: dict[int, tuple[Word, ...]] = field(default_factory=dict)  # page -> words of dropped glyphs
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -166,14 +183,31 @@ class Visibility:
     hidden: int = 0  # low contrast, tiny, off-page, under an image
     occluded: int = 0  # under a later opaque rectangle
     complex_page: bool = False
+    concealed: list[dict[str, Any]] = field(default_factory=list)  # dropped glyphs that lie on the page
 
 
 def _clip(box: Box, width: float, height: float) -> Box:
     return max(box[0], 0.0), max(box[1], 0.0), min(box[2], width), min(box[3], height)
 
 
-def visible_chars(objects: Sequence[dict[str, Any]], width: float, height: float) -> Visibility:
-    """Apply the visibility model to pdfplumber layout objects given **in content order**."""
+def _off_page(box: Box, width: float, height: float) -> bool:
+    return box[2] <= 0 or box[0] >= width or box[3] <= 0 or box[1] >= height
+
+
+def visible_chars(
+    objects: Sequence[dict[str, Any]], width: float, height: float, *, origin: tuple[float, float] = (0.0, 0.0)
+) -> Visibility:
+    """Apply the visibility model to pdfplumber layout objects given **in content order**.
+
+    ``origin`` is the top-left corner of the visible page in the objects' coordinates (see "Frame" above); the
+    returned char dicts are pdfplumber's own (unshifted).
+    """
+    ox, oy = origin
+
+    def shifted(obj: dict[str, Any]) -> Box:
+        x0, top, x1, bottom = _box(obj)
+        return x0 - ox, top - oy, x1 - ox, bottom - oy
+
     verdict = Visibility()
     paints: list[_Paint] = []
     chars: list[tuple[int, dict[str, Any]]] = []
@@ -182,21 +216,25 @@ def visible_chars(objects: Sequence[dict[str, Any]], width: float, height: float
         if kind == "char":
             chars.append((seq, obj))
         elif kind == "rect" and obj.get("fill"):
-            paints.append(_Paint(seq, _clip(_box(obj), width, height), luminance(obj.get("non_stroking_color")), False))
+            paints.append(_Paint(seq, _clip(shifted(obj), width, height), luminance(obj.get("non_stroking_color")), False))
         elif kind == "image" and _image_is_opaque(obj):
-            paints.append(_Paint(seq, _clip(_box(obj), width, height), None, True))
+            paints.append(_Paint(seq, _clip(shifted(obj), width, height), None, True))
     if len(paints) > MAX_PAINTS_PER_PAGE:
         verdict.complex_page = True
         verdict.hidden = len(chars)
+        verdict.concealed = [char for _, char in chars if not _off_page(shifted(char), width, height)]
         return verdict
     index = _PaintIndex(p for p in paints if p.box[0] < p.box[2] and p.box[1] < p.box[3])
     for seq, char in chars:
-        glyph = _box(char)
-        x0, top, x1, bottom = glyph
+        glyph = shifted(char)
+        _, top, _, bottom = glyph
         counts = any(ch.isalnum() for ch in str(char.get("text", "")))  # see module docstring
-        tiny = float(char.get("size") or (bottom - top)) < MIN_VISIBLE_FONT_SIZE
-        if tiny or x1 <= 0 or x0 >= width or bottom <= 0 or top >= height:
+        if _off_page(glyph, width, height):
             verdict.hidden += counts
+            continue
+        if float(char.get("size") or (bottom - top)) < MIN_VISIBLE_FONT_SIZE:
+            verdict.hidden += counts
+            verdict.concealed.append(char)
             continue
         near = index.near(glyph)
         later = [p for p in near if p.seq > seq and _covered_fraction(glyph, p.box) >= OCCLUSION_FRACTION]
@@ -205,6 +243,7 @@ def visible_chars(objects: Sequence[dict[str, Any]], width: float, height: float
                 verdict.hidden += counts
             else:
                 verdict.occluded += counts
+            verdict.concealed.append(char)
             continue
         below = [p for p in near if p.seq < seq and _covered_fraction(glyph, p.box) >= BACKGROUND_FRACTION]
         background = max(below, key=lambda p: p.seq) if below else None
@@ -213,6 +252,7 @@ def visible_chars(objects: Sequence[dict[str, Any]], width: float, height: float
             fg = luminance(char.get("non_stroking_color"))
             if fg is not None and abs(fg - bg) < MIN_CONTRAST:
                 verdict.hidden += counts
+                verdict.concealed.append(char)
                 continue
         verdict.visible.append(char)
     return verdict
@@ -254,12 +294,47 @@ def read_text_layer(data: bytes, *, max_pages: int, deadline: float) -> TextLaye
     return result
 
 
-def _page_words(page: Any, index: int, result: TextLayer) -> PageText:
+def visible_frame(page: Any) -> Box:
+    """The displayed area of a pdfplumber page in its own coordinates: CropBox clipped to the MediaBox."""
+    m0, m1, m2, m3 = (float(v) for v in page.mediabox)
+    if page.rotation % 360:
+        return (m0, m1, m2, m3)  # see "Frame" in the module docstring
+    c0, c1, c2, c3 = (float(v) for v in page.cropbox)
+    x0, top, x1, bottom = max(m0, c0), max(m1, c1), min(m2, c2), min(m3, c3)
+    if x1 - x0 < 1.0 or bottom - top < 1.0:
+        return (m0, m1, m2, m3)  # degenerate crop box: the worker's render-size check decides
+    return (x0, top, x1, bottom)
+
+
+def _words(chars: list[dict[str, Any]], origin: tuple[float, float], index: int, result: TextLayer, *,
+           findings: bool) -> list[Word]:
+    """Group glyphs into normalised words in the visible-page frame (bounded)."""
     from pdfplumber.utils import extract_words
 
-    width, height = float(page.width), float(page.height)
+    ox, oy = origin
+    raw_words = extract_words(chars, x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False, use_text_flow=False)
+    words: list[Word] = []
+    for raw in raw_words:
+        text, had_format, mixed = normalise_word(str(raw.get("text", "")))
+        if not text:
+            continue
+        if findings:  # warnings describe the text a reader sees, not concealed glyphs
+            result.format_char_words += had_format
+            result.mixed_script_words += mixed
+        if len(words) >= MAX_WORDS_PER_PAGE:
+            if findings:
+                result.truncated_pages.add(index)
+            break
+        words.append(Word(text, float(raw["x0"]) - ox, float(raw["top"]) - oy, float(raw["x1"]) - ox,
+                          float(raw["bottom"]) - oy, 1.0))
+    return words
+
+
+def _page_words(page: Any, index: int, result: TextLayer) -> PageText:
+    x0, top, x1, bottom = visible_frame(page)
+    width, height = x1 - x0, bottom - top
     objects = list(page.iter_layout_objects(page.layout._objs))  # content order, Form XObjects inlined
-    verdict = visible_chars(objects, width, height)
+    verdict = visible_chars(objects, width, height, origin=(x0, top))
     if verdict.hidden or verdict.complex_page:
         result.hidden_text_pages.add(index)
         result.hidden_chars += verdict.hidden
@@ -270,16 +345,9 @@ def _page_words(page: Any, index: int, result: TextLayer) -> PageText:
     if len(chars) > MAX_CHARS_PER_PAGE:
         result.truncated_pages.add(index)
         chars = chars[:MAX_CHARS_PER_PAGE]
-    raw_words = extract_words(chars, x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False, use_text_flow=False)
-    words: list[Word] = []
-    for raw in raw_words:
-        text, had_format, mixed = normalise_word(str(raw.get("text", "")))
-        if not text:
-            continue
-        result.format_char_words += had_format
-        result.mixed_script_words += mixed
-        if len(words) >= MAX_WORDS_PER_PAGE:
-            result.truncated_pages.add(index)
-            break
-        words.append(Word(text, float(raw["x0"]), float(raw["top"]), float(raw["x1"]), float(raw["bottom"]), 1.0))
+    words = _words(chars, (x0, top), index, result, findings=True)
+    if verdict.concealed:
+        concealed = _words(verdict.concealed[:MAX_CHARS_PER_PAGE], (x0, top), index, result, findings=False)
+        if concealed:
+            result.concealed[index] = tuple(concealed)
     return PageText(index=index, width=width, height=height, words=tuple(words), source="text-layer")

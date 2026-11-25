@@ -15,7 +15,9 @@ Controls (threats T26, T39 and CWE-22/59/377):
   raises :class:`~paycheck.errors.IntegrityFailure` instead of being parsed or served.
 
 The raw PDF is never served to browsers (T26/C37); only sandbox-rendered PNG previews are, and only through the
-invoice they belong to (``pages/<document sha256>/<n>.png``).
+invoice they belong to: ``pages/<document sha256>/<n>.redacted.png`` by default and ``<n>.png`` (unredacted) inside an
+audited reveal window. Both are rendered *inside* the sandbox; this module stores and returns their bytes and never
+decodes an image (control C44: no hostile-content decoder in the process that holds the key ring).
 """
 
 from __future__ import annotations
@@ -175,23 +177,44 @@ class ContentStore:
 
 
 class PageStore:
-    """Sandbox-rendered PNG previews ``<pages_dir>/<document sha256>/<n>.png`` (0-based page index), and their
-    cached redacted renderings ``<n>.redacted-<key>.png`` (:mod:`paycheck.ingest.redaction`)."""
+    """Sandbox-rendered PNG previews of a document, 0-based page index ``n``:
+
+    * ``<pages_dir>/<document sha256>/<n>.png`` - the page as rendered;
+    * ``<pages_dir>/<document sha256>/<n>.redacted.png`` - the same page with every confidential region blacked out,
+      also rendered inside the sandbox (``DocumentAnalysis.redacted_page_images``). The default view serves only
+      these; a document without them has no redacted preview, and :meth:`load_redacted` fails closed.
+    """
 
     MAX_PAGE_BYTES = 2 * 1024 * 1024
+    REDACTED_SUFFIX = ".redacted.png"
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
-    def save(self, document_sha256: str, images: tuple[bytes, ...]) -> int:
+    def _check_images(self, images: tuple[bytes, ...]) -> None:
+        for image in images:
+            if not image.startswith(PNG_SIGNATURE) or len(image) > self.MAX_PAGE_BYTES:
+                raise IntegrityFailure(detail="page preview is not a bounded PNG")
+
+    def save(self, document_sha256: str, images: tuple[bytes, ...], *, redacted: tuple[bytes, ...] = ()) -> int:
+        """Store the previews and, when the sandbox supplied them, one redacted preview per page.
+
+        Exclusive creation: an existing file is kept (dedupe), so the first analysis of a document wins, while a
+        document stored before redacted previews existed gains them when it is analysed again. Everything is checked
+        before anything is written; a redacted set that does not have one preview per page is an
+        :class:`~paycheck.errors.IntegrityFailure` (the analysis fails as ``bad_preview``).
+        """
         _check_name(document_sha256)
+        if redacted and len(redacted) != len(images):
+            raise IntegrityFailure(detail="redacted previews do not match the pages one to one")
+        self._check_images(images)
+        self._check_images(redacted)
         folder = ensure_private_dir(ensure_private_dir(self.directory) / document_sha256)
         written = 0
         for index, image in enumerate(images):
-            if not image.startswith(PNG_SIGNATURE) or len(image) > self.MAX_PAGE_BYTES:
-                raise IntegrityFailure(detail="page preview is not a bounded PNG")
-            if _write_new(folder, f"{index}.png", image):
-                written += 1
+            written += int(_write_new(folder, f"{index}.png", image))
+        for index, image in enumerate(redacted):
+            written += int(_write_new(folder, f"{index}{self.REDACTED_SUFFIX}", image))
         return written
 
     def load(self, document_sha256: str, page: int) -> bytes:
@@ -203,34 +226,19 @@ class PageStore:
             raise IntegrityFailure(detail="stored page preview is not a PNG")
         return data
 
-    @staticmethod
-    def _redacted_name(page: int, key: str) -> str:
-        if not 0 <= page < 1000 or not NAME_RE.fullmatch(key):
-            raise ValueError("redacted previews are named by page index and a hex SHA-256 key")
-        return f"{page}.redacted-{key}.png"
-
-    def load_redacted(self, document_sha256: str, page: int, key: str) -> bytes | None:
-        """The cached redacted rendering ``<n>.redacted-<key>.png`` (``key`` binds the regions), or ``None``."""
+    def load_redacted(self, document_sha256: str, page: int) -> bytes:
+        """The stored redacted preview of ``page``. Missing (e.g. a document analysed before the sandbox rendered
+        redacted previews) is :class:`~paycheck.errors.NotFound` - never a fallback to the unredacted page."""
         _check_name(document_sha256)
+        if not 0 <= page < 1000:
+            raise NotFound()
         try:
-            data = _read_bounded(self.directory / document_sha256 / self._redacted_name(page, key), self.MAX_PAGE_BYTES)
-        except NotFound:
-            return None
+            data = _read_bounded(self.directory / document_sha256 / f"{page}{self.REDACTED_SUFFIX}", self.MAX_PAGE_BYTES)
+        except NotFound as exc:
+            raise NotFound("The redacted page preview is unavailable.", detail="no stored redacted preview") from exc
         if not data.startswith(PNG_SIGNATURE):
-            raise IntegrityFailure(detail="cached redacted preview is not a PNG")
+            raise IntegrityFailure(detail="stored redacted preview is not a PNG")
         return data
-
-    def save_redacted(self, document_sha256: str, page: int, key: str, image: bytes) -> bool:
-        """Cache a redacted rendering next to its original (0600, exclusive create; ``False`` if already cached).
-
-        It lives in the document's preview folder, so retention's :meth:`delete` removes it with the originals.
-        """
-        _check_name(document_sha256)
-        name = self._redacted_name(page, key)
-        if not image.startswith(PNG_SIGNATURE) or len(image) > self.MAX_PAGE_BYTES:
-            raise IntegrityFailure(detail="redacted preview is not a bounded PNG")
-        folder = ensure_private_dir(ensure_private_dir(self.directory) / document_sha256)
-        return _write_new(folder, name, image)
 
     def delete(self, document_sha256: str) -> bool:
         _check_name(document_sha256)

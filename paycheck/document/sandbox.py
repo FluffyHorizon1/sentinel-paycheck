@@ -491,4 +491,5 @@ def analyse_document(data: bytes, *, settings: Settings) -> DocumentAnalysis:
     return DocumentAnalysis(
         extraction=analysis.extraction.model_copy(update={"duration_ms": elapsed_ms}),
         page_images=analysis.page_images,
+        redacted_page_images=analysis.redacted_page_images,
     )

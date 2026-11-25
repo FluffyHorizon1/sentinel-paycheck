@@ -53,6 +53,13 @@ MIN_CROP_DPI: Final = 100
 MAX_CROP_DPI: Final = 600
 UNCONFIRMED_CAP: Final = 0.3
 OVERRIDE_FACTOR: Final = 0.8
+# Crop padding in multiples of the value's box height. To the right by ~3 characters: a forged value drawn over a
+# shorter genuine one is wider than the genuine word's box (parsers are anchored at the start, so trailing
+# neighbours in the crop are harmless). The left pad stays tiny: a word space can be narrower than 0.3 em, and
+# clipping the preceding label's colon produces a spurious leading glyph (the OCR strip adds its own margin).
+CROP_PAD_LEFT: Final = 0.1
+CROP_PAD_RIGHT: Final = 3.0
+CROP_PAD_Y: Final = 0.3
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,22 +78,23 @@ def _dpi_for(cand: Candidate, text_px: float) -> float:
     return max(MIN_CROP_DPI, min(MAX_CROP_DPI, text_px * 72.0 / height_pt))
 
 
+def crop_box(cand: Candidate) -> tuple[float, float, float, float]:
+    """The page area (page units, top-left origin) the cross-check reads for a candidate - what a viewer sees there."""
+    x0, top, x1, bottom = cand.box
+    h = max(bottom - top, 1.0)
+    return (x0 - CROP_PAD_LEFT * h, top - CROP_PAD_Y * h, x1 + CROP_PAD_RIGHT * h, bottom + CROP_PAD_Y * h)
+
+
 def _crop(page: pdfium.PdfPage, cand: Candidate, dpi: float) -> Image.Image | None:
     width, height = page.get_size()
     if abs(width - cand.page_width) > 1.0 or abs(height - cand.page_height) > 1.0:
         return None  # text-layer and render geometry disagree (e.g. CropBox != MediaBox): do not guess
-    x0, top, x1, bottom = cand.box
-    h = max(bottom - top, 1.0)
-    # Extend to the right by ~3 characters: a forged value drawn over a shorter genuine one is wider than the
-    # genuine word's box. Parsers are anchored at the start, so trailing neighbours in the crop are harmless.
-    # The left pad stays tiny: a word space can be narrower than 0.3 em, and clipping the preceding label's
-    # colon produces a spurious leading glyph (the OCR strip adds its own white margin).
-    pad_left, pad_right, pad_y = 0.1 * h, 3.0 * h, 0.3 * h
-    crop = (
-        max(0.0, x0 - pad_left),
-        max(0.0, height - (bottom + pad_y)),
-        max(0.0, width - (x1 + pad_right)),
-        max(0.0, top - pad_y),
+    x0, top, x1, bottom = crop_box(cand)
+    crop = (  # margins to cut from the left, bottom, right and top of the rendered page
+        max(0.0, x0),
+        max(0.0, height - bottom),
+        max(0.0, width - x1),
+        max(0.0, top),
     )
     if crop[0] + crop[2] >= width or crop[1] + crop[3] >= height:
         return None

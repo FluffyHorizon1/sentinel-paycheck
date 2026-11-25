@@ -119,8 +119,8 @@ def test_post_approval_amount_tampering_with_triggers_disabled_is_refused_at_exp
         owner_conn.execute("ALTER TABLE invoice ENABLE TRIGGER invoice_guard")
     invoice = _invoice(workflow, tampered)
     with workflow.database.connection() as conn:
-        signatures = [approval_valid(conn, workflow.signing, invoice, a) for a in approvals_for(conn, invoice.invoice_id)]
-        problems = payment_problems(conn, workflow.signing, invoice, approvals_for(conn, invoice.invoice_id), [])
+        signatures = [approval_valid(conn, workflow, invoice, a) for a in approvals_for(conn, invoice.invoice_id)]
+        problems = payment_problems(conn, workflow, invoice, approvals_for(conn, invoice.invoice_id), [])
     assert signatures == [False, False]  # the signature still verifies, but the statement no longer matches
     assert "statement_mismatch" in problems
 
@@ -163,5 +163,5 @@ def test_forged_signature_bytes_are_detected(workflow, authorised, owner_conn):
         owner_conn.execute("ALTER TABLE approval ENABLE TRIGGER approval_guard")
     invoice = _invoice(workflow, authorised[0])
     with workflow.database.connection() as conn:
-        problems = payment_problems(conn, workflow.signing, invoice, approvals_for(conn, invoice.invoice_id), [])
+        problems = payment_problems(conn, workflow, invoice, approvals_for(conn, invoice.invoice_id), [])
     assert "signature_invalid" in problems

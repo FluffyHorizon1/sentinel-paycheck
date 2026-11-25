@@ -217,8 +217,10 @@ def seed_supplier(
     activated_at: datetime | None = None,
     history: list[tuple[str, int, datetime]] | None = None,
 ) -> SeededSupplier:
-    """Supplier + domain + callback contact (application role) and an ACTIVE historical mandate plus optional
-    paid history (owner role, as ``paycheck seed`` does: DB-9 allows HISTORICAL_IMPORT only for the owner)."""
+    """Supplier + domain + callback contact (application role) and an ACTIVE historical mandate with its signed
+    import activation plus optional paid history (owner role, as ``paycheck seed`` does: DB-9 allows
+    HISTORICAL_IMPORT only for the owner). Without ``history`` the mandate has never been paid, so its first invoice
+    is held for two call-backs (policy P-2)."""
     from paycheck.ledger import repository as repo
     from paycheck.ledger.repository import new_public_id
 
@@ -232,9 +234,13 @@ def seed_supplier(
         contact = repo.add_contact(conn, keyring, supplier_id=supplier.supplier_id, label="Accounts office", phone=phone,
                                    contact_name="Jo Example", verified_by=None, verified_at=created)
     details = BankDetails.from_raw(sort_code=sort_code, account_number=account_number, account_name=account_name)
-    mandate = repo.insert_mandate(owner_conn, keyring, supplier_id=supplier.supplier_id, details=details,
-                                  status="ACTIVE", source="HISTORICAL_IMPORT", proposed_by=None,
-                                  proposed_at=created, activated_at=created + timedelta(hours=1))
+    from paycheck.policy.activation import sign_import_activation
+
+    with owner_conn.transaction():  # the activation record is required at commit (migration 0006)
+        mandate = repo.insert_mandate(owner_conn, keyring, supplier_id=supplier.supplier_id, details=details,
+                                      status="ACTIVE", source="HISTORICAL_IMPORT", proposed_by=None,
+                                      proposed_at=created, activated_at=created + timedelta(hours=1))
+        sign_import_activation(owner_conn, keyring, mandate, evidence={"import": "test-kit"})
     for number, amount, submitted in history or []:
         owner_conn.execute(
             "INSERT INTO invoice (public_id, source, supplier_id, invoice_number, invoice_date, amount_pence, "

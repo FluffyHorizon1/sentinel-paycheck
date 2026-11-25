@@ -6,8 +6,10 @@ leakage-free history, features and risk engine as a live upload. The humans are 
 decisions** taken from the manifest so that the ledger evolves realistically (genuine bank changes become the
 supplier's mandate one working day later; fraudulent proposals are rejected):
 
-* a HELD invoice is called back by a finance clerk on a number **on file** with the manifest's
-  ``callback_outcome`` (what the genuine supplier would say): ``CONFIRMED`` -> VERIFIED, ``DENIED`` -> REJECTED with
+* a HELD invoice is called back by a finance clerk other than the uploader on a number **on file** with the
+  manifest's ``callback_outcome`` (what the genuine supplier would say): ``CONFIRMED`` -> VERIFIED - after a second,
+  independent call-back by another clerk when the payee changes (PROPOSED or never-paid mandate, findings F3/F4) -
+  ``DENIED`` -> REJECTED with
   the proposed mandate rejected; an invoice that cannot be called back (no supplier, payee or number on file) is
   rejected by the clerk;
 * stage 1 by the uploading clerk; stage 2 on the next working day by a *different* person, a finance approver, who
@@ -59,6 +61,7 @@ from paycheck.policy import approvals, callbacks
 from paycheck.policy.assessment import required_acknowledgements
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
+from paycheck.policy.records import callbacks_for
 
 logger = logging.getLogger("paycheck.replay")
 
@@ -137,6 +140,23 @@ class SimUser:
             step = time_step(clock.now())
         self.last_step = step
         return code_for_step(self.totp_secret, step)
+
+
+def rekey_users(context: WorkflowContext, users: list[SimUser]) -> None:
+    """Give every finance user a fresh certified signing key dated at the simulated start.
+
+    ``verify_user_signature`` accepts a signature only from a key valid *when it was made* (finding F2), and the
+    keys ``paycheck seed`` created are dated at real time - after every simulated sign-off of a historical corpus. So
+    each simulated signer's live key is revoked and replaced, at the simulated clock's time, before the replay starts
+    (development databases only; the users' passwords come from the seed's credentials file).
+    """
+    for user in users:
+        if not user.roles & {Role.FINANCE_CLERK, Role.FINANCE_APPROVER}:
+            continue
+        wrapped = context.signing.prepare_new_key(user_public_id=user.public_id, password=user.password)
+        with context.database.transaction() as conn:
+            context.signing.revoke(conn, user.user_id, now=context.clock.now())
+            context.signing.store_new_key(conn, user.user_id, wrapped)
 
 
 def load_users(context: WorkflowContext, path: Path) -> list[SimUser]:
@@ -296,7 +316,14 @@ class Simulator:
         if invoice.state is not InvoiceState.HELD:
             return
         uploader = self._uploader[invoice_id]
-        caller = next(c for c in self.clerks if c.user_id != uploader.user_id)
+        with self.context.database.connection() as conn:
+            confirmed_by = {c.performed_by for c in callbacks_for(conn, invoice.invoice_id)
+                            if c.live and c.outcome == "CONFIRMED"}
+        callers = [c for c in self.clerks if c.user_id != uploader.user_id and c.user_id not in confirmed_by]
+        if not callers:
+            self.summary.errors["callback:no_independent_clerk"] += 1
+            return
+        caller = callers[0]
         contacts = []
         if invoice.supplier_id is not None:
             with self.context.database.connection() as conn:
@@ -316,7 +343,11 @@ class Simulator:
             self.context, caller.principal(), invoice_id, contact_public_id=contacts[0].public_id, outcome=outcome,
             spoke_to="Accounts team (simulated)", checklist=checklist, notes=None, state_version=invoice.state_version))
         if confirmed:
-            self._push(self._later(self.clock.now(), 30, row.manifest_id + "s1"), "stage1", (invoice_id, row))
+            after = self._state(invoice_id).state
+            if after is InvoiceState.HELD:  # payee-changing: a second, independent call-back is required (F4)
+                self._push(self._later(self.clock.now(), 20, row.manifest_id + "cb2"), "callback", (invoice_id, row))
+            elif after is InvoiceState.VERIFIED:
+                self._push(self._later(self.clock.now(), 30, row.manifest_id + "s1"), "stage1", (invoice_id, row))
 
     def _sign(self, user: SimUser, invoice_id: str, *, stage: int, decision: ApprovalDecision) -> Any:
         invoice = self._state(invoice_id)

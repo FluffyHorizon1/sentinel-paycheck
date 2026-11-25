@@ -151,10 +151,12 @@ def test_detail_shows_risk_reasons_fields_and_actions(login, clerk, approver, le
     assert invoice["state"] == "HELD" and invoice["mandate_diff"]["changed"]
     codes = [r["code"] for r in invoice["risk"]["reasons"]]
     assert "BANK_DETAILS_CHANGED" in codes and "BANK_DETAILS_CHANGED" in invoice["required_acknowledgements"]
-    assert invoice["allowed_actions"] == ["reveal", "correct_fields", "record_callback", "reject"]
+    assert invoice["allowed_actions"] == ["reveal", "correct_fields", "reject"]  # the uploader cannot call back (F4)
+    assert (invoice["callbacks_required"], invoice["callbacks_confirmed"]) == (2, 0)
     fields = {f["name"]: f for f in invoice["fields"]}
     assert fields["account_number"]["value"] == "****7788" and fields["total_amount"]["value"] == "131250"
     assert fields["sort_code"]["visual_check"] in ("verified", "not-applicable")
     approver_view = login(approver).get(f"/api/invoices/{invoice['id']}").json()
     assert "correct_fields" not in approver_view["allowed_actions"]  # approvers do not correct fields
+    assert "record_callback" in approver_view["allowed_actions"]
     clock.advance(timedelta(minutes=1))

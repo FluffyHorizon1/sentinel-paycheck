@@ -1,9 +1,51 @@
 # Handoff: quarantined, sandboxed PDF/OCR invoice parser (`paycheck.document`)
 
-Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete; `ruff check paycheck/document tests/document`,
-`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (267 tests, ~1.5-2 min on the shared host).
+Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete (round 3); `ruff check paycheck/document tests/document`,
+`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (323 tests, ~70 s on the shared host).
 
-## 0. Round 2 (lead requests, 2026-11-25)
+## 0. Change log
+
+### Round 4 (lead request, 2026-11-25): redacted previews rendered inside the sandbox (control C44)
+
+| # | Request | Resolution |
+|---|---|---|
+| 1 | Move the redaction geometry into a document-owned module; the worker paints the redacted previews | New `paycheck/document/redact.py` holds the geometry, identical to the workflow's former `paycheck.ingest.redaction` (since removed by its owner): `normalise_box` (malformed box -> `WHOLE_PAGE`), `pixel_rect`, `PAD_MIN_PX` 4 / `PAD_FRACTION` 0.35, `FILL`, `REDACTED_FIELDS` = `ENCRYPTED_FIELDS`. A field whose page is known but whose box is missing paints the whole page. Per page the worker paints the union of the `sensitive_regions` and the located confidential field boxes, on the **exact bitmap the preview PNG encodes**. One redacted PNG per preview -> `DocumentAnalysis.redacted_page_images` (s6.5). |
+| 2 | Parent validation | `redacted_page_images` is **required**: one per page, the same PNG walk as the previews, the **identical IHDR width/height** as that page's preview, <= 24 MiB per set and <= 32 MiB for both sets; any violation -> `DocumentSandboxFailure` (`bad_preview` / `schema_violation`). The parent never decodes an image. |
+| 3 | Socket protocol / service | The service forwards the worker's validated JSON, which now carries both sets, and the client re-validates it. `analyse_document` returns the redacted set in both modes (it was rebuilding `DocumentAnalysis` and would have dropped it). The response bound is the new output cap. |
+| 4 | Tests | `test_document_redact.py` (15); validation (6): count, dimensions, PNG walk, missing key, joint bound; pixel checks on 6 end-to-end paths (text layer, 2-page, F4 overlay, PNG and JPEG OCR, unix socket) using an oracle written from the geometry spec (s9). |
+| 5 | Output cap for two sets | `MAX_WORKER_OUTPUT_BYTES` 40 -> **48 MiB** (32 MiB of PNG x 4/3 base64 = 42.7 MiB, plus < 1 MiB of extraction); `IMAGES_TOTAL_MAX_BYTES` 32 MiB for both sets; `PREVIEW_TOTAL_MAX_BYTES` stays 24 MiB per set. A redacted PNG is about its preview's size (synthetic A4 invoice page: 66 KB vs 103 KB). |
+
+Measured: painting and encoding a redacted A4 preview (910 x 1287) takes 8.9 ms median (16 ms max). The workflow suites
+that use the parser pass (21 tests: `test_invoices_pages`, `test_ingest`, `test_redaction`, `test_retention`); the
+`test_invoices_pages` failure reported in round 3 is resolved now that the workflow serves these bytes.
+
+### Round 3 (lead request, 2026-11-25): `ExtractionResult.sensitive_regions` for redaction (control C32)
+
+| # | Request | Resolution |
+|---|---|---|
+| 1 | Every candidate of the confidential fields, all alternatives | New `regions.py` (s6.4). Every candidate of sort code, account number, IBAN, account name, phone and e-mail (`contracts.ENCRYPTED_FIELDS`) from every origin (right/below/overprint/scan/visual), plus the final selections. A visual override covers the crop its visible value was read from (`visual.crop_box`). |
+| 2 | Every phone number and e-mail address on every page, text layer and OCR alike | `extract.phone_scan` locates **every occurrence** of every number in `phone_numbers`. It uses the smallest word windows on which the same `values.phone_numbers_in` decision yields the number, so the boxes cannot drift from the list. Also covered: an e-mail scan of every line, and unlabelled MOD-97-valid IBANs, `nn-nn-nn` sort codes (not dates) and 8-digit numbers on a line holding a sort code. |
+| 3 | One padded `bank_block` per recognisable labelled block | Labels of at least 2 distinct bank fields, clustered (<= 2.5 line heights apart, <= 12 beside). Each label is taken with its value cell and linked values, padded 0.6 line heights; overlapping blocks are merged. Corpus: exactly one block on each of the 1000 documents. |
+| 4 | F4 overlays: hidden **and** visible value | The text layer now keeps the glyphs the visibility model drops (`TextLayer.concealed`). An *underlay* re-read (concealed words plus the visible words not drawn over them) feeds the same rules. Corpus F4: **93/93** edited field instances on 30 documents have both boxes (s8.1). |
+| 5 | Parent validation | At most 500 regions; each has `page < page_count` and a finite, non-empty box inside the unit square; **every located confidential field must lie inside some region on its page** (s5). |
+| 6 | Tests | `test_document_regions.py` (19), region validation (13), two end-to-end sandbox tests (second IBAN + every phone/e-mail; F4 hidden + visible), region checks added to the text-layer and PNG/JPEG end-to-end tests, and an OCR test for deskewed boxes (s9). |
+
+Two frame defects found and fixed along the way. Both made existing `ExtractedField.bbox` values, and therefore the
+workflow's current redaction, miss the printed text:
+
+* **Deskewed OCR boxes** were reported in the deskewed bitmap's frame. They are now rotated back
+  (`layout.unskew_box`: the axis-aligned box of the rotated box, so it never shrinks). On scans skewed 2.5-4.5
+  degrees, the share of each value's ink inside the padded box is now **100 %** for IBAN, sort code, account and phone;
+  before the fix it was 0-49 % (a phone number at -3.5 degrees was missed completely).
+* **Text-layer coordinates** were relative to the MediaBox, but PDFium renders, and previews show, the **CropBox**. They are
+  now relative to the visible page (CropBox clipped to the MediaBox, ISO 32000-1 s14.11.2). Consequences:
+  * text outside the crop box is off-page (hidden, never read as if shown);
+  * the visual cross-check now also runs on cropped pages;
+  * a page whose visible size pdfplumber and PDFium disagree on is OCR'd.
+
+  No corpus PDF has a CropBox, so corpus results are unchanged.
+
+### Round 2 (lead requests, 2026-11-25)
 
 | # | Request | Resolution |
 |---|---|---|
@@ -25,6 +67,8 @@ from paycheck.document import analyse_document, sniff_media_type
 analysis = analyse_document(data, settings=settings)   # implements paycheck.interfaces.AnalyseDocument
 analysis.extraction    # paycheck.contracts.ExtractionResult (validated in the parent)
 analysis.page_images   # tuple[bytes, ...]: one PNG preview per page, rendered in the sandbox
+analysis.redacted_page_images  # the same previews with every sensitive region / confidential field painted black,
+                               # also rendered in the sandbox: same count and dimensions (store and serve as bytes)
 ```
 
 | Raises | When | API mapping |
@@ -53,13 +97,15 @@ documents cannot be analysed."); `detail` contains only reason, exit status, std
 | `limits.py` | both | every hard bound in one place |
 | `worker.py` | **sandbox** | entry point; self-attestation; orchestrates triage -> text/OCR -> extraction -> visual check -> previews |
 | `triage.py` | sandbox | pdfid-style keyword scan (with `#xx` normalisation), revisions, bounded pypdf object walk, Info/XMP, PDF dates |
-| `textlayer.py` | sandbox | pdfplumber words of *visible* glyphs: content-order visibility model (occlusion, contrast, tiny, off-page) |
-| `ocr.py` | sandbox | tesseract via `pytesseract.image_to_data`; deskew; noise-gated Gaussian denoise; strip OCR for crops |
+| `textlayer.py` | sandbox | pdfplumber words of *visible* glyphs in the visible-page (CropBox) frame: content-order visibility model (occlusion, contrast, tiny, off-page); concealed glyphs kept as words for redaction |
+| `ocr.py` | sandbox | tesseract via `pytesseract.image_to_data`; deskew (angle kept on the page); noise-gated Gaussian denoise; strip OCR for crops |
 | `render.py` | sandbox | PDFium page bitmaps (pixel-budgeted) and bounded PNG previews |
-| `layout.py` | sandbox | positioned words, Unicode normalisation (NFKC, dashes, Cf/Cc removal, mixed-script detection), line building |
+| `layout.py` | sandbox | positioned words, Unicode normalisation (NFKC, dashes, Cf/Cc removal, mixed-script detection), line building, preview-frame boxes (`normalised_bbox`, `unskew_box`) |
 | `values.py` | sandbox | total, pure value parsers (amount -> integer pence via `Decimal`, UK dates, sort code, account, IBAN, VAT, ...) |
-| `extract.py` | sandbox | label vocabulary, candidates, scoring/confidence, corroboration, document-level fields |
+| `extract.py` | sandbox | label vocabulary, candidates, scoring/confidence, corroboration, document-level fields, located phone occurrences |
 | `visual.py` | sandbox | visual cross-check of text-layer money fields against the rendering; populates `visual_check` (s6) |
+| `regions.py` | sandbox | `ExtractionResult.sensitive_regions`: every confidential candidate, phone, e-mail, concealed value and bank block (s6.4) |
+| `redact.py` | sandbox (painting); geometry is pure | redaction geometry (`normalise_box`, `pixel_rect`, padding, fail-closed rules) and the redacted previews (s6.5); importing it never imports Pillow |
 
 ## 3. Data flow
 
@@ -73,7 +119,9 @@ spawn: python -I [-m paycheck.document.worker]  self-check (uid, no_new_privs, R
   PDEATHSIG, RLIMIT_AS last                     -> visible glyphs per page (content-order visibility model, s6.1);
 stdin: PCW1|hdr|len|document  ───────────────►    OCR pages with < 25 visible chars, hidden text, image occlusion or
                                                   /Rotate -> label extraction -> visual cross-check (visual_check)
-stdout (<= 40 MiB) / stderr (counted)  ◄───────  -> PNG previews -> ExtractionResult JSON (ASCII) on a private fd
+                                                  -> sensitive regions (visible pass + concealed-text underlay, s6.4)
+                                                  -> PNG previews + redacted previews (same bitmap, boxes painted)
+stdout (<= 48 MiB) / stderr (counted)  ◄───────  -> ExtractionResult JSON (ASCII) on a private fd
 wall-clock timeout -> killpg(SIGKILL)           PNG/JPEG: Pillow (MAX_IMAGE_PIXELS 40 MP, verify, reopen, 1 frame,
 validate JSON as hostile (s5) -> DocumentAnalysis   EXIF transpose, flatten) -> OCR -> extraction -> preview
 ```
@@ -94,7 +142,7 @@ all rlimits, fresh netns with `ENETUNREACH`, scrubbed env, only fds 0-2 inherite
 | `unshare(CLONE_NEWNET)` (best effort; needs `CAP_SYS_ADMIN`) | exfiltration, SSRF, callbacks from a compromised parser | when unavailable: reported as warning `network-isolation-unavailable` (the worker compares its netns inode with the parent's) |
 | Drop to `nobody` when the parent is root (`setgroups([])`, `setresgid`, `setresuid`, verified) | reading/modifying app code, keys, `/etc/shadow` | non-root deployments: worker shares the API uid (see s11) |
 | `start_new_session` + `killpg(SIGKILL)`; `PR_SET_PDEATHSIG` | runaway workers and their children (tesseract) on timeout; orphans if the API dies | a grandchild that calls `setsid()` itself (use cgroup `pids`/systemd scope) |
-| Wall-clock timeout (`parser_timeout_s`), bounded non-blocking pipe pump | hangs; floods (stdout capped at 40 MiB and aborted, stderr counted, 64 KiB kept only for a hash) | - |
+| Wall-clock timeout (`parser_timeout_s`), bounded non-blocking pipe pump | hangs; floods (stdout capped at 48 MiB and aborted, stderr counted, 64 KiB kept only for a hash) | - |
 | Results only via pipe; parent never reads worker-written files | symlink/hard-link attacks on the parent | - |
 | Worker self-attestation (exit 9) | a regression in `preexec_fn` silently parsing unconfined | - |
 | Bounded concurrency (`Settings.parser_concurrency` workers per process; parser service: fixed acceptor pool of the same size) | fork storms / memory pile-up under upload bursts (CWE-770) | distributed DoS (rate limiting is the API's job) |
@@ -112,10 +160,11 @@ For a heavily threaded API server prefer `sandbox_mode="unix-socket"`: spawning 
 
 ## 5. Parent-side validation (`validate.py`) - every check fails closed
 
-1. Size (<= 40 MiB) and **pure ASCII** (the worker emits `ensure_ascii` JSON; rules out BOM/UTF-16 tricks).
+1. Size (<= 48 MiB) and **pure ASCII** (the worker emits `ensure_ascii` JSON; rules out BOM/UTF-16 tricks).
 2. `json.loads` with **duplicate keys rejected** (CWE-436 interpretation conflict) and `NaN`/`Infinity` rejected; recursion
    bombs caught.
-3. Pydantic **strict** JSON validation of `WorkerOutput{protocol, extraction: ExtractionResult, page_images}`; all models
+3. Pydantic **strict** JSON validation of `WorkerOutput{protocol, extraction: ExtractionResult, page_images,
+   redacted_page_images}` (the redacted set is required: there is no unredacted fallback); all models
    `extra="forbid"`, no lax coercion (`"123"` is not an int).
 4. Identity: `file_sha256` == parent's own hash (`hmac.compare_digest`), media type, size, `parser_version`, page count
    `1..settings.max_pages`, triage present iff PDF.
@@ -127,7 +176,22 @@ For a heavily threaded API server prefer `sandbox_mode="unix-socket"`: spawning 
    real field name); `visual_check` consistent with field, source and flags.
 6. Previews: canonical base64; PNG chunk walk without inflating (signature, lengths, **CRC-32 of every chunk**, IHDR first with
    1..1400 px sides and a legal depth/colour type, chunk allow-list - no `tEXt`/`iTXt`/`zTXt`, IDAT present, **nothing after
-   IEND**); one preview per page; <= 1.5 MiB each, <= 24 MiB total.
+   IEND**); one preview per page; <= 1.5 MiB each, <= 24 MiB total. **Redacted previews:** the same walk, one per page,
+   with exactly the IHDR width and height of that page's preview; <= 24 MiB per set and <= 32 MiB for both sets.
+   Nothing is ever decoded in the parent (C44), so whether the boxes really are black is the worker's guarantee
+   (tested end to end, s9). A compromised worker could emit an unredacted image here, just as it could misreport
+   any value; the isolation layers are what contain that.
+7. Sensitive regions:
+   * at most `MAX_SENSITIVE_REGIONS` (500, the contract's `max_length`, checked again independently);
+   * `0 <= page < page_count`;
+   * box values finite. Strict JSON parsing turns `1e999` into `inf`, so finiteness is checked explicitly (tested);
+   * box non-empty and ordered inside the unit square (`0 <= x0 < x1 <= 1`, same for y);
+   * kind from the contract's Literal;
+   * **every located confidential field (`ENCRYPTED_FIELDS`) inside some region on its page**. Downstream redaction may
+     therefore rely on the regions alone.
+
+   A compromised worker can still *omit* a region: that is the same power as misreporting the document, which
+   validation cannot rule out either.
 
 ## 6. Extraction, confidence model and the visual cross-check
 
@@ -141,12 +205,21 @@ appended by incremental updates last - ISO 32000-1 s8.2: later paint covers earl
 | occluded by a later opaque **rectangle** | >= 60 % of the glyph box covered by a filled rect painted after it | glyph removed, page keeps its text layer (retyped text on top survives); `hidden-text` flag, `hidden-text-layer-ignored` |
 | occluded by a later unmasked **image** | same, image without `/SMask`/`/Mask`/stencil | page OCR'd from the rendering (what is visible is pixels) |
 | low contrast | glyph colour within 0.12 relative luminance of the background painted *before* it (last fill covering >= 50 % of the glyph, else white paper; text on an image is not judged) | page OCR'd |
-| tiny / off-page | < 2 pt, or outside the page box | page OCR'd |
+| tiny / off-page | < 2 pt, or outside the **visible page** (CropBox clipped to the MediaBox) | page OCR'd |
 
 White-on-dark header bands (corpus "modern" template) are correctly visible. Not modelled (pdfminer does not expose
 them): clipping paths, transparency/blend modes (a later fill is assumed opaque), render mode 3 - the visual
 cross-check covers these. Bounds: > 5000 opaque paints on one page -> the page is OCR'd; paints are indexed in a
 32 pt grid so the check is linear in glyphs.
+
+**Frame.** Text-layer coordinates are relative to the visible page. That is what PDFium renders, so text-layer boxes,
+visual-check crops and previews share one frame. For `/Rotate`'d pages pdfplumber 0.11 does not map the CropBox into
+the rotated frame (verified by probing), so those pages keep the MediaBox frame. They are OCR'd anyway. A page whose
+text-layer size differs from PDFium's by more than 1 pt is also distrusted and OCR'd.
+
+**Concealed glyphs.** Every dropped glyph that lies on the visible page is kept and grouped into words
+(`TextLayer.concealed`, bounded like the visible text). It is used *only* for redaction regions (s6.4), never for
+field extraction.
 
 ### 6.2 Labels, parsers, confidence
 
@@ -216,7 +289,53 @@ IBAN was left untouched.
   inferred-from-uk-bank-details` (kept for compatibility; `visual_check` is the structured form)
 * `keyword_counts`: pdfid keywords (`/JS`, `/OpenAction`, `/ObjStm`, ...), structure counts (`obj`, `xref`, `startxref`, `%%EOF`...)
   and `<keyword>#obfuscated`.
-* `bbox`: normalised 0..1, **top-left origin** (the frame of the PNG previews).
+* `bbox`: normalised 0..1, **top-left origin** (the frame of the PNG previews). Text-layer boxes are relative to the
+  visible page (CropBox); OCR boxes are rotated back out of the deskewed frame.
+
+### 6.4 Sensitive regions (`regions.py`) -> `ExtractionResult.sensitive_regions` (redaction, control C32)
+
+The server blacks these regions out in page previews unless the viewer holds an audited reveal
+(`paycheck.ingest.redaction`). The regions cover **everything confidential the sandbox saw**, so redaction no longer
+depends on which candidate won extraction:
+
+| Rule | What becomes a region | Kind |
+|---|---|---|
+| 1 candidates | Every candidate of the six `ENCRYPTED_FIELDS`, all alternatives, every origin (value right of / below a label, overprint, unlabelled scan), plus the final selections (visual overrides, reading-order phone fallback). A **visual override** covers the crop the cross-check read: +3 characters right, +/-0.3 line. The forged value a viewer sees can be wider than the text-layer box it was drawn over. | the field's |
+| 2 unlabelled values | **Every occurrence** of every number in `phone_numbers`: the smallest non-overlapping word windows on which `values.phone_numbers_in` yields that number - the same decision that built the list, so boxes and list cannot drift. A number no window reproduces gets its whole line. Also: an e-mail scan of every line; MOD 97-10-valid IBAN shapes; `nn-nn-nn` that are not `dd-mm-yy` dates; 8-digit numbers on a line that holds a sort code ("...sort code 40 18 20, account 42271818..."). | phone / email / iban / sort_code / account_number |
+| 3 concealed text | Each text-layer page with concealed glyphs is re-read as an **underlay**: its concealed words plus the visible words not drawn over them (>= 30 % overlap of the smaller box). The retyped words are left out, so old and new glyphs do not interleave into one garbled line, and labels stay. Rules 1, 2 and 4 then apply. A page that was OCR'd contributes its whole text layer. This also covers the visibility model's blind spots: a value wrongly judged hidden (e.g. under a transparent "white" box) is still redacted, and over-redacting white paper costs nothing. | as above |
+| 4 bank block | Labels of **>= 2 distinct bank fields** (sort code, account number, IBAN, account name) within 2.5 line heights vertically and 12 horizontally (rows of side-by-side labels). Each label is taken with its value cell (first column run right of it) and its linked candidates (`Candidate.label_box`: values below the label, multi-run values). The block is padded by **0.6 line heights**; overlapping blocks from the visible and underlay passes are merged. A lone label is no block. | bank_block |
+
+* **Frames.** `layout.normalised_bbox` maps text-layer points (visible-page frame) and OCR pixels into the preview
+  frame. For deskewed OCR it rotates the box back. Regions are tight word boxes; the workflow adds its own padding
+  (`max(4 px, 0.35 x height)`), and bank blocks carry their own padding on top of that. Every box is widened to at
+  least 1e-4 each way (a zero-size glyph still gets a region).
+* **Bound.** At most 500. Above that, regions are **merged, never dropped**: first into one box per page and kind,
+  then into one box per page (kind `bank_block` if any bank detail is in the union). One box per page always fits
+  (`HARD_MAX_PAGES` 100 < 500), and a union covers every member, so the bound can only cost over-redaction.
+  Corpus: 5-14 regions per document.
+* **Kinds are advisory.** Redaction should treat every region alike. The parent accepts any covering region for a
+  located field.
+
+### 6.5 Redacted previews (`redact.py`) -> `DocumentAnalysis.redacted_page_images` (controls C32, C44)
+
+Painting happens in the sandbox, so the API process - the one that holds the key ring - never decodes an image (C44;
+Pillow is not in the API image). Per page the worker paints, in solid black, the union of that page's
+`sensitive_regions` and the bbox of every located confidential field (`ENCRYPTED_FIELDS`).
+
+* **Geometry** (the single definition, moved from the workflow):
+  * boxes are normalised (top-left origin, preview frame);
+  * each is padded by `max(4 px, ceil(0.35 x box height in px))` on every side, with inclusive, clamped pixel edges;
+  * a box that is not four finite numbers paints the **whole page**, and so does a field whose page is known but
+    whose box is missing.
+* **Same bitmap.** `render.encode_preview_image` returns the PNG and the exact image it encodes (after any downscale
+  or palette reduction). The boxes are painted on a copy of that image, which is re-encoded at the same size and mode
+  with no fallback of its own. Hence identical dimensions and every pixel outside the padded boxes unchanged; a page
+  with nothing to paint gives byte-identical PNGs.
+* **Palettes.** Previews that are too large for RGB are reduced to at most 255 (then 63) colours, so pure black can
+  always be added. Pillow cannot allocate a 257th colour (verified), and painting a near-black instead would not be
+  the guaranteed fill.
+* **Fail closed.** If the painted image ever exceeded the 1.5 MiB per-preview bound (not observed: flat black
+  compresses better than text), the whole page is painted instead. The unredacted pixels are never the fallback.
 
 ## 7. Static triage
 
@@ -267,6 +386,25 @@ truth is `null` (e.g. no IBAN printed) are not scored, and no value was ever inv
   visible forged values are what was verified.
 * Median in-process time: text PDF 0.19-0.23 s, F4 0.20-0.23 s, scan 1.3-1.4 s.
 
+**Round 3 re-run** (all 1000 documents through `worker.analyse_bytes` **and** the parent validator,
+`/tmp`-only script):
+
+* **Accuracy:** every per-field figure in the table above is unchanged; 0 analysis or validation failures.
+* **Coverage:** every located confidential field lies inside a region of its own kind on all 1000 documents.
+  Exactly one `bank_block` on every document. It contains every located bank field on 967. The other 33 print a
+  *second* occurrence outside the block, which has its own region:
+  * 30: a footer sentence, e.g. "...pay ... sort code 40 18 20, account 42271818..." - both the sort code and the
+    unlabelled account number are regions;
+  * 3: OCR'd IBAN lines whose label was misread - the IBAN is a region via the scan.
+* **F4 (30 documents, 93 edited field instances):** sort code 30/30, account number 30/30, IBAN 16/16, account name
+  17/17 have **both** boxes among the regions of their kind:
+  * the hidden original - located by reading the PDF's *previous revision* with the extractor;
+  * the visible replacement - the extracted field, which equals the manifest truth in every case.
+
+  The 16 documents with an edited IBAN carry exactly two IBAN regions.
+* **Cost:** region work takes a median of 1.8 ms per document (p95 3.0 ms, max 10.3 ms); F4 documents take 8.7 ms
+  median (13.9 ms max) including the underlay re-read.
+
 ### 8.2 Synthetic suites (generated in the tests; every FIXTURES.md label variant and value format)
 
 | Suite | Result | Target |
@@ -291,12 +429,13 @@ for this single-threaded pipeline) is the reliable figure. Final code:
 | Scanned 1-page PDF (render, deskew, denoise, OCR) | **1.62 s** | 1.69 s |
 | PNG scan, 1 page | **1.37 s** | 1.42 s |
 | Hostile: Flate bomb refused / pixel bomb refused | 0.4 s / 0.3 s | parent RSS growth < 64 MiB |
+| Round 3-4 additions per document / page | regions 1.8 ms median (F4 8.7 ms); redacted preview 8.9 ms per page | - |
 
 Target < 3 s per invoice: met for every single-page path; multi-page scans cost ~1.4 s CPU per extra page. Round-2
 performance work: tesseract is fed uncompressed netpbm instead of PNG (-0.25 s per OCR call), and ASCII85 image
 chains are not re-decoded in triage (they cost ~2 s per scanned page in pure-Python ASCII85).
 
-## 9. Tests (`tests/document`, 267 tests; ~1.5-2 min on the shared host)
+## 9. Tests (`tests/document`, 323 tests; ~70 s on the shared host)
 
 `test_document_sniff` (polyglots, signatures, size-first) - `test_document_values` (Hypothesis round-trips for amounts, dates,
 sort codes, IBANs; totality on arbitrary text) - `test_document_triage` (JS/OpenAction, Launch, EmbeddedFile, AA/URI/SubmitForm/XFA,
@@ -315,6 +454,39 @@ Round 2 added: visibility-model unit tests (occlusion vs retyped text, contrast 
 white-on-dark header, image occlusion), incremental white-out tampering in-process and end to end, `visual_check` on
 every path, vocabulary and `visual_check` validation, bombs in unindexed objects and behind filter chains, service
 uid policy/CLI `--allowed-uid`/settings-driven concurrency.
+Round 3 added (35 tests):
+* `test_document_regions` (19, pure), covering:
+  * a second IBAN printed elsewhere, labelled and unlabelled;
+  * every phone occurrence, including an unlabelled repeat, and every e-mail address, against pdfplumber's own word
+    boxes;
+  * every confidential field inside a region of its kind on the 64-invoice synthetic corpus;
+  * F4 overlay: hidden and visible boxes, against the factory's drawing positions;
+  * underlay construction; bank blocks in all four layouts, lone labels and two separate blocks; account number beside
+    a sort code;
+  * `unskew_box` against Pillow's rotation; OCR boxes in the preview frame;
+  * CropBox frame against PDFium's ink;
+  * merge-never-drop bound, de-duplication and widening.
+
+  The phone and overlay tests were mutation-checked: each fails with its mechanism removed.
+* `test_document_validation` (13): region page/box/finiteness (`1e999`)/count/kind/extra keys; located field outside
+  every region.
+* `test_document_sandbox` (2 new, 2 extended): second IBAN + every phone/e-mail end to end; F4 hidden + visible end to
+  end; region assertions on the text-layer and PNG/JPEG end-to-end tests.
+* `test_document_ocr` (1): a 4.5 degree scan's padded boxes cover 100 % of each value's ink (sensitivity: the
+  uncorrected boxes cover < 50 %).
+
+Round 4 added (21 tests):
+* `test_document_redact` (15): `normalise_box` fail-closed cases; `pixel_rect` against an oracle written from the
+  specification (`factory.padded_rect`); page boxes (regions + located confidential fields only; box missing ->
+  whole page); RGB and palette previews painted in place (black added to a palette without it, mode kept, other
+  pixels unchanged); a foreign full palette falls back to RGB; an unencodable redaction becomes a fully painted page;
+  the parent-side modules (`sandbox`, `validate`, `service`, `redact` geometry) import no Pillow, checked in a fresh
+  interpreter.
+* `test_document_validation` (6): redacted count (none, too many), missing key, three dimension mismatches, CRC /
+  text chunk / trailing data, the joint bound.
+* Pixel-level redaction check (`factory.redaction_problems`) on the end-to-end paths: text layer, 2-page (page 2
+  byte-identical), F4 overlay, PNG and JPEG OCR (deskewed), and over the unix socket. Mutation-checked: it fails for
+  an unredacted image, for unpadded boxes and for over-painting.
 
 ### 9.1 DevSecOps failures (docs/handoff/devsecops.md item 8): root causes and fixes
 
@@ -341,6 +513,19 @@ uid policy/CLI `--allowed-uid`/settings-driven concurrency.
 * Fields that move money (`sort_code`, `account_number`, `iban`, `total_amount`) carry their visual-check outcome in
   `visual_check`; `iban_consistent=False` and `contracts.VISUAL_MISMATCH_FLAGS` are strong tampering signals (feature
   `pdf_visual_mismatch`, rule R13).
+* **Redaction previews (round 4).**
+  * Store and serve `DocumentAnalysis.redacted_page_images` as opaque bytes (already done by the workflow: `<n>.redacted.png`).
+  * For any geometry on the server side, import it from `paycheck.document.redact`: the functions are pure, and
+    importing them never imports Pillow.
+  * Keep Pillow out of the API image; a test guards the document package's parent-side imports.
+* **Redaction (workflow, round 3 note, superseded by round 4 for painting).**
+  * Redact `sensitive_regions`. They contain every located confidential field box (enforced by the parent
+    validator), so the per-field boxes add nothing; keeping them in the union is harmless defence in depth.
+  * This closes items 1 and 2 of the workflow's limitation 1: a second IBAN or sort code printed elsewhere, and
+    phone numbers after the first.
+  * It also covers the overlay case "visible value away from the text-layer box", for the cases in s6.4 rule 3.
+  * The pre-existing field boxes were wrong on deskewed scans and on CropBox'd PDFs. Both are fixed (s0), so stored
+    boxes from earlier analyses of such documents should be refreshed by re-analysis.
 
 ## 11. Limitations and residual risks
 
@@ -350,8 +535,22 @@ uid policy/CLI `--allowed-uid`/settings-driven concurrency.
 * OCR: English only; no orientation detection (pages displayed sideways are not auto-rotated); handwriting unsupported;
   multi-column tables with values far from labels on noisy scans can be missed; low-quality scans fail **closed** only as low
   confidence/omissions, not as errors. Numeric dates are always day-first (US invoices would be misread).
-* Visual cross-check needs matching text-layer and PDFium geometry (CropBox == MediaBox); otherwise the field is
-  `visual_check="skipped"` (confidence x0.8). Render-mode-3 detection is indirect (via OCR), not from the content stream.
+* Visual cross-check needs matching text-layer and PDFium geometry. Since round 3 text-layer boxes are CropBox-relative,
+  so this holds for every unrotated page whose visible size both libraries agree on. Pages where they disagree are OCR'd.
+  Render-mode-3 detection is indirect (via OCR), not from the content stream.
+* Redaction regions do **not** cover:
+  * details with no text anywhere, such as vector outlines or images the OCR cannot read;
+  * an account name printed without any label;
+  * hidden text on `/Rotate`'d pages or on pages whose text-layer geometry disagrees with PDFium. Their *visible*
+    content is OCR'd and covered;
+  * values an operator types;
+  * phone numbers in formats `paycheck.phone` does not recognise.
+
+  A redacted preview must therefore still not be presented as "fully redacted".
+* The parent cannot check that a redacted preview really is redacted: that would need an image decoder in the
+  key-holding process, which is exactly what C44 forbids. It checks structure and dimensions only; the pixels are
+  the worker's guarantee (tested end to end). A *compromised* worker could emit unredacted bytes - the same power
+  as misreporting any field - which the isolation layers (s4) contain.
 * Visibility model: clipping paths and transparency/blend modes are not modelled (a later fill is assumed opaque), so a
   semi-transparent highlight painted *over* text would drop that text (failing towards OCR/low confidence, never towards
   hiding a change). Occlusion only considers rectangles and images, not arbitrary filled curves.
@@ -363,6 +562,21 @@ uid policy/CLI `--allowed-uid`/settings-driven concurrency.
 * Synthetic corpus only: real-world label/layout variety will be wider; re-measure on the team corpus (`tools/corpus`).
 
 ## 12. Requested contract changes
+
+Round 4: no contract changes. `DocumentAnalysis.redacted_page_images` is consumed as specified (populated in both sandbox
+modes, validated in the parent).
+
+Round 3: no contract changes. `SensitiveRegion` / `ExtractionResult.sensitive_regions` are consumed as specified.
+**For the workflow/API owner (resolved in round 4 - the workflow now serves the sandbox's redacted bytes and the
+test passes):** `tests/api/test_invoices_pages.py::test_default_preview_has_confidential_regions_blacked_out_in_the_bytes`
+now fails, because the worker populates `sensitive_regions`. Its `expected` image blacks out only the field boxes, but
+the served image also blacks out the regions; the difference is the new padded `bank_block` over the bank labels,
+which is intended. Reproduced: the served bytes equal the original with *fields + `sensitive_regions`* painted, exactly.
+Fix in the test: paint `invoice["fields"]` boxes **and** the recorded `sensitive_regions` of page 0 into `expected`.
+The invoice number and total remain readable. All other workflow and API tests that touch the parser pass
+(`test_redaction`, `test_ingest`, the remaining `test_invoices_pages` tests). `limits.MAX_SENSITIVE_REGIONS`
+mirrors the contract's `max_length` (500), and a test asserts the two are equal. Note for the contract owner: `max_length`
+must stay >= `HARD_MAX_PAGES` (100), or the merge-never-drop guarantee of s6.4 no longer holds.
 
 Round 1 requests 1-6 below were **applied by the lead** (`visual_check`, top-left `bbox` comment, `PDF_VISUAL_MISMATCH` via
 `VISUAL_MISMATCH_FLAGS` + feature `pdf_visual_mismatch` + rule R13, simplified `active_content` incl. submit-form, shared

@@ -9,6 +9,9 @@ Every byte of the message is attacker-controlled, so the parser is written for *
 * the MIME walk is iterative (an explicit stack), so hostile nesting cannot exhaust the interpreter stack
   (``email.feedparser`` and ``email.headerregistry`` both recurse; the latter raises ``RecursionError``
   on deeply nested comments - verified empirically);
+* the same walk, under the same depth, part and size bounds, records the SHA-256 of every attachment's
+  decoded payload (:func:`attachment_digest`). An email can then vouch only for documents it actually
+  carries (finding F9): a genuine signed email must not lend its DKIM/DMARC result to an unrelated PDF;
 * charsets are allow-listed: ``punycode``, ``idna`` and ``utf-7`` are "text encodings" to Python but have
   quadratic decoders or a history of filter-evasion abuse, so unknown charsets decode as UTF-8 with
   replacement characters.
@@ -30,7 +33,9 @@ import contextlib
 import email.header
 import email.policy
 import email.utils
+import hashlib
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -48,6 +53,7 @@ MAX_FIELD_CHARS = 16 * 1024
 MAX_ADDRESS_FIELD_CHARS = 4096
 MAX_MIME_DEPTH = 10
 MAX_MIME_PARTS = 100
+MAX_ATTACHMENTS = 100  # ProvenanceReport.attachment_sha256 bound (one per MIME leaf at most)
 MAX_TEXT_CHARS = 256 * 1024
 MAX_COMMENT_DEPTH = 16
 MAX_MAILBOXES = 32
@@ -150,6 +156,7 @@ class ParsedMessage:
     mime_parts: int = 0
     mime_depth: int = 0
     dkim_signature_count: int = 0
+    attachment_sha256: tuple[str, ...] = ()  # distinct, in MIME order (see attachment_digest)
     _by_name: dict[str, tuple[HeaderField, ...]] = field(default_factory=dict, repr=False)
 
     def fields(self, lname: str) -> tuple[HeaderField, ...]:
@@ -593,6 +600,114 @@ def _decode_transfer(data: bytes, cte: str) -> bytes:
     return data
 
 
+_BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+_NOT_BASE64 = bytes(octet for octet in range(256) if octet not in _BASE64_ALPHABET)  # deleted by bytes.translate
+_MECHANISM_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
+_EXTENDED_VALUE_RE = re.compile(r"\A([^']*)'[^']*'(.*)\Z", re.S)  # RFC 2231 s4: charset'language'value
+MAX_PARAMETER_SECTIONS = 32
+
+
+def _base64_payload(data: bytes) -> bytes | None:
+    """RFC 2045 s6.8 decoding: characters outside the alphabet are ignored and the first "=" ends the data.
+
+    ``None`` when the data ends in a lone sextet, which cannot encode an octet (truncated or corrupt).
+    Python's lenient ``a2b_base64`` is not used: it keeps decoding past padding (``QQ==QQ==`` -> 3 octets).
+    """
+    cleaned = data.translate(None, _NOT_BASE64)
+    end = cleaned.find(b"=")
+    if end >= 0:
+        cleaned = cleaned[:end]
+    remainder = len(cleaned) % 4
+    if remainder == 1:
+        return None
+    try:
+        return base64.b64decode(cleaned + b"=" * ((4 - remainder) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _mechanism(cte: str) -> str:
+    """The Content-Transfer-Encoding mechanism token (RFC 2045 s6.1); an empty value means 7bit (s6.1)."""
+    text = cte.strip().lower()
+    match = _MECHANISM_RE.match(text)
+    return match.group(0) if match else ("7bit" if not text else "")
+
+
+def decode_payload(data: bytes, cte: str) -> bytes | None:
+    """Exact decoded payload of a leaf entity (RFC 2045 s6), or ``None`` if it cannot be decoded.
+
+    An unrecognised mechanism (``x-uuencode``, garbage) means the entity is opaque (RFC 2045 s6.4) and is
+    not decoded. Comments and parameters after the mechanism token are ignored.
+    """
+    mechanism = _mechanism(cte)
+    if mechanism == "base64":
+        return _base64_payload(data)
+    if mechanism == "quoted-printable":
+        try:
+            return binascii.a2b_qp(data)
+        except (binascii.Error, ValueError):
+            return None
+    if mechanism in ("7bit", "8bit", "binary"):
+        return data
+    return None
+
+
+def parameter(params: dict[str, str], name: str) -> str | None:
+    """Parameter ``name`` with RFC 2231 extended values (s4) and continuations (s3) assembled and decoded.
+
+    The extended form wins over a plain one. Charsets go through the same allow-list as body text, so a
+    hostile ``charset'lang'`` prefix cannot select a costly decoder.
+    """
+    if name + "*" in params:
+        sections = [(params[name + "*"], True)]
+    else:
+        sections = []
+        for index in range(MAX_PARAMETER_SECTIONS):
+            if f"{name}*{index}*" in params:
+                sections.append((params[f"{name}*{index}*"], True))
+            elif f"{name}*{index}" in params:
+                sections.append((params[f"{name}*{index}"], False))
+            else:
+                break
+    if not sections:
+        return params.get(name)
+    charset: str | None = None
+    raw = bytearray()
+    for position, (value, extended) in enumerate(sections):
+        if not extended:
+            raw += value.encode("utf-8", "replace")
+            continue
+        if position == 0:
+            match = _EXTENDED_VALUE_RE.match(value)
+            if match is not None:
+                charset, value = match.group(1) or None, match.group(2)
+        raw += urllib.parse.unquote_to_bytes(value)
+    return _decode_bytes(bytes(raw), charset)
+
+
+def _names_a_file(params: dict[str, str], name: str) -> bool:
+    value = parameter(params, name)
+    return bool(value and value.strip())
+
+
+def is_attachment(disposition: str, disposition_params: dict[str, str], content_params: dict[str, str]) -> bool:
+    """Content-Disposition ``attachment``, an unrecognised disposition (treated as attachment, RFC 2183 s2.8),
+    or a part that names a file: Content-Disposition ``filename`` (RFC 2183 s2.3) or the legacy Content-Type
+    ``name`` that many mail clients send instead - after RFC 2231 decoding, and not blank.
+    """
+    if disposition == "attachment" or disposition not in ("inline", ""):
+        return True
+    return _names_a_file(disposition_params, "filename") or _names_a_file(content_params, "name")
+
+
+def attachment_digest(data: bytes, cte: str) -> str | None:
+    """Lower-case hex SHA-256 of an attachment's decoded payload; ``None`` if undecodable or empty."""
+    payload = decode_payload(data, cte)
+    if not payload:
+        return None  # an empty payload carries nothing to vouch for
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _split_multipart(body: bytes, boundary: str) -> list[bytes] | None:
     if not 1 <= len(boundary) <= 70 or not boundary.isascii():  # RFC 2046 s5.1.1
         return None
@@ -623,12 +738,27 @@ def _entity(data: bytes) -> tuple[list[HeaderField], bytes]:
     return headers, body
 
 
-def extract_text(headers: list[HeaderField], body: bytes, anomalies: set[str]) -> tuple[str, int, int]:
-    """Walk the MIME tree iteratively and return (text, parts_seen, max_depth). Bounded and total."""
+@dataclass(frozen=True, slots=True)
+class MimeContent:
+    text: str
+    parts: int
+    depth: int
+    attachment_sha256: tuple[str, ...]
+
+
+def extract_text(headers: list[HeaderField], body: bytes, anomalies: set[str]) -> MimeContent:
+    """Walk the MIME tree iteratively: bounded text for language analysis plus attachment digests. Total.
+
+    Attachments are the leaf parts selected by :func:`is_attachment`, including those inside an attached
+    message (``message/rfc822``), whose own payload is also hashed when it is itself an attachment. Parts
+    beyond the depth or part bounds are not visited, so their attachments are not listed (fail closed: the
+    email then vouches for nothing it may carry there).
+    """
     chunks: list[str] = []
     budget = MAX_TEXT_CHARS
     parts_seen = 0
     max_depth = 0
+    digests: dict[str, None] = {}
     stack: list[tuple[list[HeaderField], bytes, int]] = [(headers, body, 0)]
     while stack:
         part_headers, part_body, depth = stack.pop()
@@ -640,7 +770,7 @@ def extract_text(headers: list[HeaderField], body: bytes, anomalies: set[str]) -
         values = {h.lname: h.value for h in reversed(part_headers)}  # first occurrence wins
         ctype, params = _parse_params(values.get("content-type", "text/plain"))
         cte = values.get("content-transfer-encoding", "7bit").strip().lower()
-        disposition, _ = _parse_params(values.get("content-disposition", "inline"))
+        disposition, disposition_params = _parse_params(values.get("content-disposition", "inline"))
         if ctype.startswith("multipart/"):
             if depth >= MAX_MIME_DEPTH:
                 anomalies.add(Anomaly.MIME_DEPTH)
@@ -653,11 +783,20 @@ def extract_text(headers: list[HeaderField], body: bytes, anomalies: set[str]) -
                 sub_headers, sub_body = _entity(piece)
                 stack.append((sub_headers, sub_body, depth + 1))
             continue
+        attached = is_attachment(disposition, disposition_params, params)
+        if attached and len(digests) < MAX_ATTACHMENTS:
+            digest = attachment_digest(part_body, cte)
+            if digest is not None:
+                digests.setdefault(digest)
         if ctype == "message/rfc822":
             if depth >= MAX_MIME_DEPTH:
                 anomalies.add(Anomaly.MIME_DEPTH)
                 continue
-            inner_block, inner_body, _ = _split_header_block(part_body)
+            # RFC 2046 s5.2.1 allows only 7bit/8bit/binary here, but some clients base64 an attached message
+            encapsulated = part_body
+            if _mechanism(cte) in ("base64", "quoted-printable"):
+                encapsulated = decode_payload(part_body, cte) or b""
+            inner_block, inner_body, _ = _split_header_block(encapsulated)
             local: set[str] = set()
             inner_headers = parse_headers(inner_block, local, limit=64)
             stack.append((inner_headers, inner_body, depth + 1))
@@ -675,7 +814,7 @@ def extract_text(headers: list[HeaderField], body: bytes, anomalies: set[str]) -
             text = text[:budget]
         chunks.append(text)
         budget -= len(text)
-    return "\n".join(chunks), parts_seen, max_depth
+    return MimeContent("\n".join(chunks), parts_seen, max_depth, tuple(digests))
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -758,7 +897,7 @@ def parse_message(raw: bytes, settings: Settings) -> ParsedMessage:
     subject = sanitise(decode_rfc2047(subject_field.value), 998) if subject_field else ""
 
     top_headers = [h for h in headers if h.lname.startswith("content-") or h.lname == "mime-version"]
-    text, parts, depth = extract_text(top_headers, body, anomalies)
+    content = extract_text(top_headers, body, anomalies)
     return ParsedMessage(
         headers=tuple(headers),
         body=body,
@@ -771,9 +910,10 @@ def parse_message(raw: bytes, settings: Settings) -> ParsedMessage:
         message_id_present=mid_field is not None,
         message_id_domain=mid_domain,
         subject=subject,
-        text=text,
-        mime_parts=parts,
-        mime_depth=depth,
+        text=content.text,
+        mime_parts=content.parts,
+        mime_depth=content.depth,
         dkim_signature_count=len(by_name.get("dkim-signature", [])),
+        attachment_sha256=content.attachment_sha256,
         _by_name={k: tuple(v) for k, v in by_name.items()},
     )

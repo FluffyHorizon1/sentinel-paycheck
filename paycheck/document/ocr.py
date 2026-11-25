@@ -170,12 +170,17 @@ def denoise(gray: Image.Image) -> Image.Image:
 
 
 def ocr_page(image: Image.Image, *, index: int, deadline: float) -> tuple[PageText, float]:
-    """OCR one page bitmap; returns the words and the deskew angle applied."""
+    """OCR one page bitmap; returns the words and the deskew angle applied.
+
+    Word boxes stay in the deskewed frame (line clustering needs level text); the angle is kept on the page
+    (:attr:`PageText.skew`) so every box can be rotated back into the preview frame when it is reported.
+    """
     gray, angle = deskew(image.convert("L"))
     gray = denoise(gray)
     words = [w for w, _, _ in _words(_run(gray, PAGE_CONFIG, deadline))]
     mean = statistics.fmean(w.conf for w in words) if words else None
-    page = PageText(index=index, width=gray.width, height=gray.height, words=tuple(words), source="ocr", ocr_confidence=mean)
+    page = PageText(index=index, width=gray.width, height=gray.height, words=tuple(words), source="ocr",
+                    ocr_confidence=mean, skew=angle)
     return page, angle
 
 

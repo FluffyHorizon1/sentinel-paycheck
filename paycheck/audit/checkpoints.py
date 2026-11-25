@@ -20,6 +20,14 @@ superuser deleting both events and checkpoint rows, which is what lets the verif
 Checkpoints only ever cover **committed** events (see :mod:`paycheck.audit.chain`), so a witness line is true
 from the moment it is written - a later rollback of the transaction that created it cannot make it lie. That
 is why the verifier may treat any disagreement between a witness line and the chain as tampering.
+
+Forged rows
+-----------
+``paycheck_app`` must be able to INSERT into ``audit_checkpoint`` (the application signs checkpoints), and the
+``checkpoint_guard`` trigger can only check ``head_hash`` against the stored event hash, not the signature. A row
+is therefore authentic only if :func:`checkpoint_signature_problem` returns ``None``; readers that act on rows
+(``ChainedAuditLog``, the verifier) check every row they use and ignore - and report - the rest. Since migration
+0012 several rows may share a ``seq``, so a forged row cannot keep the authentic one out.
 """
 
 from __future__ import annotations
@@ -36,7 +44,7 @@ import psycopg
 from paycheck.canonical import canonical_json
 from paycheck.crypto import signing
 from paycheck.crypto.keys import Keyring
-from paycheck.db.repositories import fetch_all, fetch_one
+from paycheck.db.repositories import fetch_all
 from paycheck.errors import ConfigurationError
 
 CHECKPOINT_DOMAIN = b"PAYCHECK-AUDIT-CHECKPOINT-V1"
@@ -67,6 +75,7 @@ class Checkpoint:
     public_key: bytes
     signature: bytes
     source: str = "database"  # "database" or "witness"
+    checkpoint_id: int | None = None  # database rows only
 
     @property
     def key_fingerprint(self) -> str:
@@ -118,6 +127,7 @@ def _from_row(row: dict[str, Any]) -> Checkpoint:
         key_id=row["key_id"],
         public_key=bytes(row["public_key"]),
         signature=bytes(row["signature"]),
+        checkpoint_id=int(row["checkpoint_id"]),
     )
 
 
@@ -132,18 +142,37 @@ def insert_checkpoint(conn: psycopg.Connection[Any], checkpoint: Checkpoint) -> 
         )
 
 
-def get_checkpoint(conn: psycopg.Connection[Any], seq: int) -> Checkpoint | None:
-    row = fetch_one(
-        conn, "SELECT seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint WHERE seq = %s", (seq,)
+def checkpoints_at(conn: psycopg.Connection[Any], seq: int, *, limit: int) -> list[Checkpoint]:
+    """The newest ``limit`` rows at ``seq`` - authentic or not: the application role can INSERT rows, so callers
+    must check each with :func:`checkpoint_signature_problem` (migration 0012 lets an authentic checkpoint coexist
+    with forged rows at the same seq)."""
+    rows = fetch_all(
+        conn,
+        "SELECT checkpoint_id, seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint "
+        "WHERE seq = %s ORDER BY checkpoint_id DESC LIMIT %s",
+        (seq, limit),
     )
-    return None if row is None else _from_row(row)
+    return [_from_row(row) for row in rows]
+
+
+def newest_checkpoints(conn: psycopg.Connection[Any], *, limit: int) -> list[Checkpoint]:
+    """The ``limit`` rows with the highest ``seq`` (newest first), authentic or not."""
+    rows = fetch_all(
+        conn,
+        "SELECT checkpoint_id, seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint "
+        "ORDER BY seq DESC, checkpoint_id DESC LIMIT %s",
+        (limit,),
+    )
+    return [_from_row(row) for row in rows]
 
 
 def list_checkpoints(conn: psycopg.Connection[Any], *, newest_first: bool = True) -> list[Checkpoint]:
     query = (
-        "SELECT seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint ORDER BY seq DESC"
+        "SELECT checkpoint_id, seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint "
+        "ORDER BY seq DESC, checkpoint_id DESC"
         if newest_first
-        else "SELECT seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint ORDER BY seq"
+        else "SELECT checkpoint_id, seq, head_hash, created_at, key_id, public_key, signature FROM audit_checkpoint "
+        "ORDER BY seq, checkpoint_id"
     )
     return [_from_row(row) for row in fetch_all(conn, query)]
 

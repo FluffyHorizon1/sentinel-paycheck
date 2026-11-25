@@ -20,7 +20,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 from paycheck.config import settings_for_tests
-from paycheck.contracts import FieldName, MediaType
+from paycheck.contracts import BANK_FIELDS, ENCRYPTED_FIELDS, FieldName, MediaType
 from paycheck.document import analyse_document
 from paycheck.document.protocol import DocumentSandboxFailure, FailureReason, WorkerRequest, encode_worker_request
 from paycheck.document.sandbox import check_exit, run_worker, sandbox_env, worker_command
@@ -28,7 +28,16 @@ from paycheck.errors import SandboxFailure
 from paycheck.interfaces import AnalyseDocument
 
 from .conftest import pypdf_bytes
-from .factory import image_bytes, make_spec, png_header_only, rasterise, render_invoice
+from .factory import (
+    box_inside,
+    image_bytes,
+    make_spec,
+    png_header_only,
+    printed_boxes,
+    rasterise,
+    redaction_problems,
+    render_invoice,
+)
 
 F = FieldName
 IS_ROOT = os.geteuid() == 0
@@ -175,7 +184,7 @@ def test_oversize_output_is_cut_off_without_buffering_it(doc_settings) -> None:
         run_worker(b"%PDF-1.7", settings=doc_settings, command=[sys.executable, "-I", "-c", flood])
     assert info.value.reason is FailureReason.OUTPUT_TOO_LARGE
     grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
-    assert grown_mib < 200  # the 40 MiB cap held; nothing close to an unbounded read
+    assert grown_mib < 200  # the 48 MiB cap held; nothing close to an unbounded read
 
 
 def test_stderr_is_counted_not_returned(doc_settings) -> None:
@@ -228,6 +237,36 @@ def test_text_layer_invoice_end_to_end(sample_invoice, doc_settings) -> None:
     assert extraction.triage.risk_flags == (), (extraction.triage.risk_flags, extraction.warnings)
     assert len(analysis.page_images) == 1 and analysis.page_images[0].startswith(b"\x89PNG")
     assert 0 < extraction.duration_ms < 10_000
+    for name in ENCRYPTED_FIELDS & set(spec.truth):  # every located confidential value is a region of its kind
+        item = extraction.fields[name]
+        assert any(r.kind == name.value and box_inside(item.bbox, r.bbox) for r in extraction.sensitive_regions), name
+    (block,) = (r for r in extraction.sensitive_regions if r.kind == "bank_block")
+    assert all(box_inside(extraction.fields[name].bbox, block.bbox) for name in BANK_FIELDS)
+    assert redaction_problems(analysis) == []  # painted in the sandbox: black boxes, every other pixel unchanged
+
+
+def test_sensitive_regions_cover_every_candidate_end_to_end(doc_settings) -> None:
+    """Redaction (C32) must not depend on the winner: a second IBAN and every phone number are regions too."""
+    second_iban, phones = "GB82 WEST 1234 5698 7654 32", ("07700 900123", "020 7946 0991")
+    spec = replace(make_spec(6, include_all=True), pages=2,
+                   extra_lines=(f"Alternative account: {second_iban}", f"Out of hours {phones[0]} / {phones[1]}",
+                                f"Sales {phones[0]}", "remittance@example.co.uk"))
+    pdf = render_invoice(spec)
+    analysis = analyse_document(pdf, settings=doc_settings)
+    extraction = analysis.extraction
+    assert len(analysis.redacted_page_images) == extraction.page_count == 2
+    assert redaction_problems(analysis) == []
+    assert analysis.redacted_page_images[0] != analysis.page_images[0]
+    assert analysis.redacted_page_images[1] == analysis.page_images[1]  # nothing confidential on page 2
+    regions = extraction.sensitive_regions
+    expected = {"iban": (spec.printed[F.IBAN], second_iban), "phone": (spec.printed[F.PHONE], *phones),
+                "email": ("remittance@example.co.uk",)}
+    for kind, texts in expected.items():
+        for text in texts:
+            boxes = printed_boxes(pdf, text)
+            assert boxes, text
+            assert all(any(r.kind == kind and box_inside(box, r.bbox) for r in regions) for box in boxes), text
+    assert len(extraction.phone_numbers) == 3 and extraction.fields[F.IBAN].value == spec.truth[F.IBAN]
 
 
 @pytest.mark.security
@@ -415,12 +454,17 @@ def test_raster_upload_end_to_end(doc_settings, fmt: str) -> None:
     spec = make_spec(8, include_all=True)
     scan = rasterise(render_invoice(spec), dpi=200, angle=0.8, noise=6, seed=3)
     data = image_bytes(scan, fmt, **({"quality": 85} if fmt == "JPEG" else {}))
-    extraction = analyse_document(data, settings=doc_settings).extraction
+    analysis = analyse_document(data, settings=doc_settings)
+    extraction = analysis.extraction
+    assert redaction_problems(analysis) == []  # OCR boxes, rotated back out of the deskewed frame
     assert extraction.ocr_used and extraction.triage is None and extraction.page_count == 1
     assert extraction.ocr_mean_confidence is not None and extraction.ocr_mean_confidence > 0.8
     for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN):
         assert extraction.fields[name].value == spec.truth[name]
         assert extraction.fields[name].source == "ocr"
+        item = extraction.fields[name]  # OCR regions too, rotated back out of the deskewed frame
+        assert any(r.kind == name.value and box_inside(item.bbox, r.bbox) for r in extraction.sensitive_regions)
+    assert any(r.kind == "bank_block" for r in extraction.sensitive_regions)
 
 
 @pytest.mark.security
@@ -439,6 +483,32 @@ def test_incremental_update_tampering_end_to_end(doc_settings) -> None:
     assert extraction.triage is not None
     assert {"incremental-update", "hidden-text"} <= set(extraction.triage.risk_flags)
     assert extraction.triage.producer == "PDF Editor 10" and extraction.iban_consistent is False
+
+
+@pytest.mark.security
+def test_overlay_regions_cover_the_hidden_and_the_visible_value_end_to_end(doc_settings) -> None:
+    """Corpus F4 mechanism: the retyped (visible) value and the white-boxed original are both redacted."""
+    from .factory import incremental_overlay
+
+    spec = make_spec(13, include_all=True)
+    positions: dict = {}
+    pdf = render_invoice(spec, positions_out=positions)
+    edits = {F.ACCOUNT_NAME: "J Smith", F.IBAN: "GB33 BUKB 2020 1555 5555 55", F.ACCOUNT_NUMBER: "55779911"}
+    forged = incremental_overlay(pdf, [(*positions[name], text) for name, text in edits.items()])
+    analysis = analyse_document(forged, settings=doc_settings)
+    extraction = analysis.extraction
+    assert extraction.triage is not None and "hidden-text" in extraction.triage.risk_flags
+    assert redaction_problems(analysis) == []
+    width, height = 595.2756, 841.8898
+    for name, text in edits.items():
+        visible = extraction.fields[name]
+        assert visible.value == (text if name is F.ACCOUNT_NAME else text.replace(" ", "")), name
+        same_kind = [r for r in extraction.sensitive_regions if r.kind == name.value]
+        assert any(box_inside(visible.bbox, r.bbox) for r in same_kind), name
+        x, baseline, value_width, size = positions[name]  # where the genuine value was drawn (now white-boxed)
+        hidden = (x / width, (height - baseline - size) / height, (x + value_width) / width, (height - baseline) / height)
+        assert any(r.bbox[0] <= hidden[0] + 1e-4 and r.bbox[2] >= hidden[2] - 1e-4 and r.bbox[1] < hidden[3]
+                   and hidden[1] < r.bbox[3] for r in same_kind), name
 
 
 def test_worker_slots_follow_settings() -> None:

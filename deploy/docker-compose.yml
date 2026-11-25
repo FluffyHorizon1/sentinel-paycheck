@@ -211,6 +211,9 @@ services:
     restart: unless-stopped
     user: "10002:10003"               # own uid; primary group paycheck-ipc owns the socket it creates
     network_mode: none                # loopback only: no exfiltration, no callbacks, no lateral movement, no DNS
+    # SO_PEERCRED allow-list: only the API's uid (10001) may submit documents. Without it the service accepts
+    # only its own uid and every upload would fail closed (ANALYSIS_FAILED).
+    command: ["--socket", "/run/paycheck-parser/parser.sock", "--concurrency", "2", "--allowed-uid", "10001"]
     # Deliberately no `environment` and no `secrets`: nothing in this container is worth stealing.
     volumes:
       - type: volume

@@ -1,0 +1,322 @@
+{
+  "analysis_failed": 0,
+  "benign_holds_by_scenario": {
+    "BENIGN/forwarded_spf_fail": 1,
+    "BENIGN/genuine_bank_change": 25,
+    "BENIGN/off_hours_legitimate": 1,
+    "BENIGN/routine": 3,
+    "BENIGN/scanned_emailed": 2,
+    "BENIGN/scanned_upload": 1
+  },
+  "final_states": {
+    "AUTHORISED": 1,
+    "BATCHED": 849,
+    "REJECTED": 150
+  },
+  "fp_hold_rate_all": {
+    "k": 33,
+    "n": 850,
+    "rate": 0.03882352941176471,
+    "wilson95": [
+      0.02777618151666772,
+      0.05402057144588151
+    ]
+  },
+  "fp_hold_rate_discretionary": {
+    "excludes": [
+      "genuine_bank_change",
+      "new_supplier_first_invoice"
+    ],
+    "k": 8,
+    "mandatory_holds": 25,
+    "n": 850,
+    "rate": 0.009411764705882352,
+    "wilson95": [
+      0.004776649035170607,
+      0.018461223376520786
+    ]
+  },
+  "fraud_scenarios": {
+    "DOCUMENT_TAMPERING/tamper_intercepted": {
+      "k": 12,
+      "n": 12,
+      "rate": 1.0,
+      "wilson95": [
+        0.757505990446902,
+        1.0
+      ]
+    },
+    "DOCUMENT_TAMPERING/tamper_reply_in_thread": {
+      "k": 12,
+      "n": 12,
+      "rate": 1.0,
+      "wilson95": [
+        0.757505990446902,
+        1.0
+      ]
+    },
+    "DOCUMENT_TAMPERING/tamper_upload_no_email": {
+      "k": 6,
+      "n": 6,
+      "rate": 1.0,
+      "wilson95": [
+        0.6096657083436264,
+        1.0
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/duplicate_same_amount": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/duplicate_same_bytes": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/duplicate_same_number": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/inflated_amount": {
+      "k": 0,
+      "n": 5,
+      "rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.43448246865939283
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/round_amount_inflated": {
+      "k": 0,
+      "n": 5,
+      "rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.43448246865939283
+      ]
+    },
+    "DUPLICATE_OR_INFLATED/threshold_avoidance": {
+      "k": 0,
+      "n": 5,
+      "rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.43448246865939283
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_ascii_confusable": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_combosquat": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_homoglyph_idn": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_subdomain_embed": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_tld_swap": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "LOOKALIKE_DOMAIN/lookalike_typo": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "wilson95": [
+        0.5655175313406071,
+        1.0
+      ]
+    },
+    "SPOOFED_DOMAIN/spoof_forged_dkim": {
+      "k": 6,
+      "n": 6,
+      "rate": 1.0,
+      "wilson95": [
+        0.6096657083436264,
+        1.0
+      ]
+    },
+    "SPOOFED_DOMAIN/spoof_none_dkim": {
+      "k": 15,
+      "n": 15,
+      "rate": 1.0,
+      "wilson95": [
+        0.796116696403513,
+        1.0
+      ]
+    },
+    "SPOOFED_DOMAIN/spoof_replayed_dkim": {
+      "k": 6,
+      "n": 6,
+      "rate": 1.0,
+      "wilson95": [
+        0.6096657083436264,
+        1.0
+      ]
+    },
+    "SPOOFED_DOMAIN/spoof_unaligned_dkim": {
+      "k": 3,
+      "n": 3,
+      "rate": 1.0,
+      "wilson95": [
+        0.4385029643606803,
+        1.0
+      ]
+    },
+    "VENDOR_ACCOUNT_TAKEOVER/vat_intercepted_invoice": {
+      "k": 9,
+      "n": 9,
+      "rate": 1.0,
+      "wilson95": [
+        0.700854948272956,
+        1.0
+      ]
+    },
+    "VENDOR_ACCOUNT_TAKEOVER/vat_new_invoice_bank_change": {
+      "k": 11,
+      "n": 11,
+      "rate": 1.0,
+      "wilson95": [
+        0.7411670300055737,
+        1.0
+      ]
+    },
+    "VENDOR_ACCOUNT_TAKEOVER/vat_updated_invoice_bank_change": {
+      "k": 10,
+      "n": 10,
+      "rate": 1.0,
+      "wilson95": [
+        0.7224671969739421,
+        0.9999999999999999
+      ]
+    }
+  },
+  "invoices": 1000,
+  "label": "development corpus A (seed 20261125), rules-only (no model yet), pre-review code",
+  "latency_ms": {
+    "max": 2749,
+    "median": 681,
+    "p95": 1486
+  },
+  "payment_batches": 79,
+  "per_class": {
+    "BENIGN": {
+      "k": 33,
+      "n": 850,
+      "rate": 0.03882352941176471,
+      "wilson95": [
+        0.02777618151666772,
+        0.05402057144588151
+      ]
+    },
+    "DOCUMENT_TAMPERING": {
+      "k": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95": [
+        0.886486605238548,
+        1.0
+      ]
+    },
+    "DUPLICATE_OR_INFLATED": {
+      "k": 15,
+      "n": 30,
+      "rate": 0.5,
+      "wilson95": [
+        0.33154125522739103,
+        0.6684587447726089
+      ]
+    },
+    "LOOKALIKE_DOMAIN": {
+      "k": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95": [
+        0.886486605238548,
+        1.0
+      ]
+    },
+    "SPOOFED_DOMAIN": {
+      "k": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95": [
+        0.886486605238548,
+        1.0
+      ]
+    },
+    "VENDOR_ACCOUNT_TAKEOVER": {
+      "k": 30,
+      "n": 30,
+      "rate": 1.0,
+      "wilson95": [
+        0.886486605238548,
+        1.0
+      ]
+    }
+  },
+  "recall_all_fraud": {
+    "k": 135,
+    "n": 150,
+    "rate": 0.9,
+    "wilson95": [
+      0.8415651877897812,
+      0.9384586164084873
+    ]
+  },
+  "recall_mandate_and_spoofing": {
+    "clopper_pearson_lower95": 0.9697270274225799,
+    "k": 120,
+    "n": 120,
+    "rate": 1.0,
+    "wilson95": [
+      0.9689808331071251,
+      0.9999999999999998
+    ]
+  }
+}

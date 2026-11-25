@@ -322,6 +322,14 @@ export interface InvoiceDetail extends InvoiceSummary {
   approvals: ApprovalView[];
   /** Computed server-side for the caller; the server still enforces every action. */
   allowed_actions: AllowedAction[];
+  /**
+   * Independent CONFIRMED call-backs needed before sign-off: 2 for any payee change or the first payment to a
+   * mandate, by two different people, neither of them the uploader; the stage-2 checker may not be either
+   * confirmer. 0 when no call-back is required.
+   */
+  callbacks_required: number;
+  /** How many of those independent call-backs are recorded. */
+  callbacks_confirmed: number;
   /** The stage-2 approver must tick each of these. */
   required_acknowledgements: ReasonCode[];
   /** Optimistic-concurrency token: send back on state-changing requests. */
@@ -515,7 +523,9 @@ export type ChainProblemKind =
   | 'gap'
   | 'checkpoint_invalid'
   | 'checkpoint_mismatch'
-  | 'truncated';
+  | 'truncated'
+  /** The event's MAC does not verify: it was not written by the application (tampering). */
+  | 'mac_invalid';
 
 export interface ChainProblem {
   seq: number | null;

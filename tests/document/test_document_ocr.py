@@ -133,3 +133,51 @@ def test_rotated_page_is_read_from_its_rendering(doc_settings) -> None:
     assert "rotated-pages-ocr" in extraction.warnings and extraction.ocr_used
     for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN, F.TOTAL_AMOUNT):
         assert extraction.fields[name].value == spec.truth[name]
+
+
+def _ink(image: Image.Image, box: tuple[float, float, float, float]) -> int:
+    """Dark pixels inside a pixel box of a grayscale image."""
+    left, top, right, bottom = (round(v) for v in box)
+    crop = image.crop((max(0, left), max(0, top), min(image.width, right), min(image.height, bottom)))
+    return sum(crop.histogram()[:128]) if crop.width and crop.height else 0
+
+
+@pytest.mark.security
+def test_ocr_boxes_are_rotated_back_onto_the_printed_ink() -> None:
+    """Redaction (C32) on a skewed scan: the reported boxes, padded as the workflow pads them, must cover all of
+    each value's ink. Boxes left in the deskewed frame miss most of it near the edges of the page."""
+    import math
+
+    from paycheck.document.layout import normalised_bbox
+
+    spec = make_spec(3, include_all=True)
+    positions: dict = {}
+    pdf = render_invoice(spec, positions_out=positions)
+    angle, dpi, page_height_pt = 4.5, 200, 841.8898
+    scan = rasterise(pdf, dpi=dpi, angle=angle)
+    page, applied = ocr.ocr_page(scan, index=0, deadline=time.monotonic() + 60)
+    assert applied == pytest.approx(-angle, abs=0.3)
+    extraction = extract([page])
+    width, height = scan.size
+    missed_before = []
+    for name in (F.IBAN, F.SORT_CODE, F.ACCOUNT_NUMBER, F.PHONE):
+        x, baseline, value_width, size = positions[name]
+        scale = dpi / 72
+        corners = [(px * scale, py * scale) for px in (x, x + value_width)
+                   for py in (page_height_pt - baseline - size, page_height_pt - baseline + 0.25 * size)]
+        t = math.radians(-angle)  # where rasterise's rotation moved the printed value
+        moved = [(width / 2 + (cx - width / 2) * math.cos(t) - (cy - height / 2) * math.sin(t),
+                  height / 2 + (cx - width / 2) * math.sin(t) + (cy - height / 2) * math.cos(t)) for cx, cy in corners]
+        truth = (min(p[0] for p in moved), min(p[1] for p in moved), max(p[0] for p in moved), max(p[1] for p in moved))
+
+        def covered(normalised: tuple[float, float, float, float], truth=truth) -> float:
+            box = (normalised[0] * width, normalised[1] * height, normalised[2] * width, normalised[3] * height)
+            pad = max(4 * dpi / 110, 0.35 * (box[3] - box[1]))  # paycheck.ingest.redaction: max(4 px, 0.35 x h)
+            clip = (max(box[0] - pad, truth[0]), max(box[1] - pad, truth[1]), min(box[2] + pad, truth[2]),
+                    min(box[3] + pad, truth[3]))
+            return _ink(scan, clip) / max(1, _ink(scan, truth)) if clip[0] < clip[2] and clip[1] < clip[3] else 0.0
+
+        assert covered(extraction.fields[name].bbox) == pytest.approx(1.0, abs=0.005), name  # type: ignore[arg-type]
+        best = extraction.selections[name].best
+        missed_before.append(covered(normalised_bbox(best.box, best.page_width, best.page_height)))
+    assert min(missed_before) < 0.5  # sensitivity: without rotating back, redaction would leave ink visible

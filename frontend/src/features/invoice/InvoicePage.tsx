@@ -8,6 +8,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { isUuid } from '../../api/client';
 import { api } from '../../api/endpoints';
 import type { AllowedAction, InvoiceDetail } from '../../api/types';
+import { useSession } from '../../auth/session';
 import { useAnnounce } from '../../components/Announcer';
 import { BandBadge, FlagBadge, StateBadge } from '../../components/Badges';
 import { Dialog } from '../../components/Dialog';
@@ -30,6 +31,8 @@ import { MandateDiff } from './MandateDiff';
 import { OverviewTab } from './OverviewTab';
 import { RejectDialog } from './RejectDialog';
 import { RevealBanner, RevealDialog } from './RevealControls';
+import { CallbackProgress } from './CallbackProgress';
+import { CALLBACK_BLOCK_MESSAGES, callbackBlocker, STAGE2_BLOCK_MESSAGES, stage2Blocker } from './callbackRules';
 import { mergeRevealedFields, useReveal } from './useReveal';
 import { contradictsPage } from './VisualCheck';
 
@@ -88,38 +91,65 @@ function ReanalyseDialog({ invoice, onUpdated, onConflict, onClose }: { invoice:
   );
 }
 
-function ActionBar({ invoice, onAction }: { invoice: InvoiceDetail; onAction: (modal: ModalKey) => void }) {
+/**
+ * The server's `allowed_actions` decide which actions work. Where separation of duties stops this user
+ * (call-back by the uploader or by someone who already confirmed; the stage-2 signature by the stage-1
+ * maker, the uploader or a call-back confirmer) the action stays visible but `aria-disabled`, with the
+ * reason beside it, so the user learns why and who must act instead; the server enforces the same rules.
+ */
+function ActionBar({
+  invoice,
+  userId,
+  isApprover,
+  onAction,
+}: {
+  invoice: InvoiceDetail;
+  userId: string | null;
+  isApprover: boolean;
+  onAction: (modal: ModalKey) => void;
+}) {
   const allowed = new Set<AllowedAction>(invoice.allowed_actions);
-  if (allowed.size === 0) {
+  const signsStage2 = allowed.has('approve_stage2');
+  const signLabel = signsStage2 ? ACTION_LABELS.approve_stage2 : ACTION_LABELS.approve_stage1;
+  const callbackBlock = allowed.has('record_callback') ? callbackBlocker(invoice, userId) : null;
+  const signBlock = isApprover && !signsStage2 ? stage2Blocker(invoice, userId) : null;
+  if (allowed.size === 0 && !signBlock) {
     return <p className="text-muted action-bar__none">No actions are available to you at this stage.</p>;
   }
-  const signLabel = allowed.has('approve_stage2') ? ACTION_LABELS.approve_stage2 : ACTION_LABELS.approve_stage1;
   return (
-    <div className="action-bar" role="group" aria-label="Invoice actions">
-      {allowed.has('record_callback') ? (
-        <button
-          type="button"
-          className="button button--primary"
-          onClick={() => {
-            onAction('callback');
-          }}
-        >
-          <Icon name="phone" />
-          <span>{ACTION_LABELS.record_callback}</span>
-        </button>
-      ) : null}
-      {allowed.has('approve_stage1') || allowed.has('approve_stage2') ? (
-        <button
-          type="button"
-          className="button button--primary"
-          onClick={() => {
-            onAction('approve');
-          }}
-        >
-          <Icon name="signature" />
-          <span>{signLabel}</span>
-        </button>
-      ) : null}
+    <>
+      <div className="action-bar" role="group" aria-label="Invoice actions">
+        {allowed.has('record_callback') ? (
+          <button
+            type="button"
+            className="button button--primary"
+            aria-disabled={callbackBlock ? true : undefined}
+            aria-describedby={callbackBlock ? 'action-note-callback' : undefined}
+            onClick={() => {
+              if (!callbackBlock) onAction('callback');
+            }}
+          >
+            <Icon name="phone" />
+            <span>{ACTION_LABELS.record_callback}</span>
+          </button>
+        ) : null}
+        {allowed.has('approve_stage1') || signsStage2 ? (
+          <button
+            type="button"
+            className="button button--primary"
+            onClick={() => {
+              onAction('approve');
+            }}
+          >
+            <Icon name="signature" />
+            <span>{signLabel}</span>
+          </button>
+        ) : signBlock ? (
+          <button type="button" className="button button--primary" aria-disabled="true" aria-describedby="action-note-sign">
+            <Icon name="signature" />
+            <span>{ACTION_LABELS.approve_stage2}</span>
+          </button>
+        ) : null}
       {allowed.has('reveal') ? (
         <button
           type="button"
@@ -162,7 +192,18 @@ function ActionBar({ invoice, onAction }: { invoice: InvoiceDetail; onAction: (m
           <span>{ACTION_LABELS.reject}</span>
         </button>
       ) : null}
-    </div>
+      </div>
+      {callbackBlock ? (
+        <p className="action-note" id="action-note-callback">
+          <Icon name="info" /> <span>{CALLBACK_BLOCK_MESSAGES[callbackBlock]}</span>
+        </p>
+      ) : null}
+      {signBlock ? (
+        <p className="action-note" id="action-note-sign">
+          <Icon name="info" /> <span>{STAGE2_BLOCK_MESSAGES[signBlock]}</span>
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -174,6 +215,7 @@ export function InvoicePage() {
   const load = useCallback((signal: AbortSignal) => api.getInvoice(id, signal), [id]);
   const state = useApi(load);
   const reveal = useReveal(id);
+  const { user, hasAnyRole } = useSession();
   const [modal, setModal] = useState<ModalKey | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const invoice = state.data;
@@ -220,7 +262,18 @@ export function InvoicePage() {
 
   const fields = mergeRevealedFields(invoice.fields, reveal.revealed);
   const diff = reveal.revealed ? reveal.revealed.response.mandate_diff : invoice.mandate_diff;
-  const emailBadge = invoice.email.lookalike ? 'Lookalike' : invoice.email.present ? (invoice.email.findings.length > 0 ? String(invoice.email.findings.length) : undefined) : 'None';
+  // The email's authentication is ignored for a document that was not one of its attachments.
+  const documentNotInEmail =
+    invoice.email.findings.includes('DOCUMENT_NOT_IN_EMAIL') || (invoice.risk?.reasons.some((r) => r.code === 'DOCUMENT_NOT_IN_EMAIL') ?? false);
+  const emailBadge = documentNotInEmail
+    ? 'Ignored'
+    : invoice.email.lookalike
+      ? 'Lookalike'
+      : invoice.email.present
+        ? invoice.email.findings.length > 0
+          ? String(invoice.email.findings.length)
+          : undefined
+        : 'None';
   const pageContradicted = fields.some(contradictsPage);
   const documentBadge =
     invoice.document &&
@@ -255,8 +308,12 @@ export function InvoicePage() {
       ) : null}
       {state.error && !isConflict(state.error) ? <ErrorAlert error={state.error} title="The latest version could not be loaded" onRetry={state.reload} /> : null}
 
+      <CallbackProgress invoice={invoice} />
+
       <ActionBar
         invoice={invoice}
+        userId={user?.id ?? null}
+        isApprover={hasAnyRole(['FINANCE_APPROVER'])}
         onAction={(key) => {
           setNotice(null);
           if (key === 'reveal') setParams({ tab: 'mandate' }, { replace: true });
@@ -300,7 +357,7 @@ export function InvoicePage() {
             <MandateDiff diff={diff} revealed={reveal.revealed !== null} />
           </>
         ) : null}
-        {tab === 'email' ? <EmailTab email={invoice.email} /> : null}
+        {tab === 'email' ? <EmailTab email={invoice.email} documentNotInEmail={documentNotInEmail} /> : null}
         {tab === 'forensics' ? <ForensicsTab document={invoice.document} /> : null}
         {tab === 'audit' ? <InvoiceAudit id={invoice.id} /> : null}
       </Tabs>

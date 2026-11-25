@@ -5,7 +5,11 @@ Token handling (ASVS 3.2.x)
 * The session token is ``secrets.token_urlsafe(32)`` - 256 bits from the OS CSPRNG (ASVS 3.2.2, 3.2.4). It
   travels only in the ``__Host-`` cookie (``Secure; HttpOnly; SameSite=Strict; Path=/``, no ``Domain``;
   ASVS 3.4.1-3.4.5) and is never logged or put in a URL (ASVS 3.1.1).
-* Only ``SHA-256(token)`` is stored, so a database reader cannot hijack sessions (ASVS 3.2.3 storage aspect).
+* Only ``HMAC-SHA-256(k, token)`` is stored, with ``k = keyring.subkey("session-token-mac")`` (ASVS 3.2.3 storage
+  aspect): a database *reader* cannot hijack a session, and a database *writer* - for instance someone holding just
+  the ``paycheck_app`` credentials - cannot insert a usable one, because choosing a token and computing its stored
+  value needs the key ring, which never reaches the database. (With a plain SHA-256 they could.) Rotating the
+  active root key therefore ends every session; users sign in again.
 * **Rotation** (ASVS 3.2.1, session fixation): every stage change - password verified -> MFA verified - and every
   password change replaces the token *in the same row*; the old token stops working at once. Login always
   creates a brand-new session and revokes any session presented with the login request.
@@ -16,7 +20,8 @@ The client must echo a CSRF token in ``X-CSRF-Token`` on unsafe requests. It is 
 token: ``csrf = base64url(HMAC-SHA-256(key=session_token, msg="paycheck-csrf-v1"))``. Properties:
 
 * unpredictable without the HttpOnly session token (HMAC is a PRF keyed with 256 bits);
-* the server stores only ``SHA-256(csrf)`` (the schema's ``csrf_token_hash``) and compares in constant time;
+* the server stores only ``HMAC-SHA-256(k, "csrf|" + csrf)`` (the schema's ``csrf_token_hash``; the same key,
+  domain-separated from the token MAC) and compares in constant time;
 * because it is a function of the cookie, ``GET /api/auth/session`` can hand it to the SPA again after a page
   reload without the server ever storing it, and the middleware can check it statelessly before routing;
 * it rotates automatically whenever the session token rotates.
@@ -82,14 +87,17 @@ FULLY_AUTHENTICATED: AuthenticatedStage = "mfa_verified"
 _TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
 _CSRF_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
 _CSRF_LABEL = b"paycheck-csrf-v1"
+_CSRF_MAC_PREFIX = b"csrf|"  # '|' is outside the base64url alphabet: no token value can collide with it
+SESSION_MAC_PURPOSE = "session-token-mac"
 
 
 def new_session_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def token_digest(token: str) -> bytes:
-    return hashlib.sha256(token.encode("ascii")).digest()
+def token_digest(key: bytes, token: str) -> bytes:
+    """The stored form of a session token: ``HMAC-SHA-256(key, token)``."""
+    return hmac.new(key, token.encode("ascii"), hashlib.sha256).digest()
 
 
 def plausible_token(token: str) -> bool:
@@ -102,8 +110,9 @@ def csrf_token_for(session_token: str) -> str:
     return base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
 
 
-def csrf_digest(csrf_token: str) -> bytes:
-    return hashlib.sha256(csrf_token.encode("ascii")).digest()
+def csrf_digest(key: bytes, csrf_token: str) -> bytes:
+    """The stored form of a CSRF token: ``HMAC-SHA-256(key, "csrf|" + csrf_token)``."""
+    return hmac.new(key, _CSRF_MAC_PREFIX + csrf_token.encode("ascii"), hashlib.sha256).digest()
 
 
 def csrf_matches_session_token(presented: str | None, session_token: str | None) -> bool:
@@ -162,12 +171,6 @@ class SessionContext:
             session_id=self.session.session_id,
         )
 
-    def csrf_matches(self, presented: str | None) -> bool:
-        """Constant-time comparison of the presented header against the stored per-session hash (ASVS 4.2.2)."""
-        if not presented or _CSRF_SHAPE.fullmatch(presented) is None:
-            return False
-        return hmac.compare_digest(csrf_digest(presented), self.session.csrf_token_hash)
-
 
 class PasswordChangeRequired(MfaRequired):
     """403 for every route except session / logout / password change while the stage is
@@ -178,12 +181,28 @@ class PasswordChangeRequired(MfaRequired):
 
 
 class SessionManager:
-    def __init__(self, *, idle: timedelta, absolute: timedelta, pre_mfa: timedelta) -> None:
+    def __init__(self, *, idle: timedelta, absolute: timedelta, pre_mfa: timedelta, token_key: bytes) -> None:
+        """``token_key``: ``keyring.subkey("session-token-mac")`` (at least 32 bytes)."""
         if idle <= timedelta(0) or absolute <= timedelta(0) or pre_mfa <= timedelta(0) or idle > absolute:
             raise ValueError("session lifetimes must be positive and idle <= absolute")
+        if len(token_key) < 32:
+            raise ValueError("the session token MAC key must be at least 32 bytes")
         self.idle = idle
         self.absolute = absolute
         self.pre_mfa = pre_mfa
+        self._key = token_key
+
+    def token_digest(self, token: str) -> bytes:
+        return token_digest(self._key, token)
+
+    def csrf_digest(self, csrf_token: str) -> bytes:
+        return csrf_digest(self._key, csrf_token)
+
+    def csrf_matches(self, context: SessionContext, presented: str | None) -> bool:
+        """Constant-time comparison of the presented header against the stored per-session MAC (ASVS 4.2.2)."""
+        if not presented or _CSRF_SHAPE.fullmatch(presented) is None:
+            return False
+        return hmac.compare_digest(self.csrf_digest(presented), context.session.csrf_token_hash)
 
     def _idle_deadline(self, now: datetime, absolute: datetime, *, created_at: datetime, stage: str) -> datetime:
         deadline = min(now + self.idle, absolute)
@@ -212,10 +231,10 @@ class SessionManager:
         idle = self._idle_deadline(now, absolute, created_at=now, stage=stage)
         session_id = sessions_repo.insert(
             conn,
-            token_hash=token_digest(token),
+            token_hash=self.token_digest(token),
             user_id=user_id,
             stage=stage,
-            csrf_token_hash=csrf_digest(csrf),
+            csrf_token_hash=self.csrf_digest(csrf),
             now=now,
             idle_expires_at=idle,
             absolute_expires_at=absolute,
@@ -234,7 +253,7 @@ class SessionManager:
         """
         if token is None or not plausible_token(token):
             return None
-        digest = token_digest(token)
+        digest = self.token_digest(token)
         row = sessions_repo.get_by_token_hash(conn, digest)
         if row is None or row.revoked_at is not None:
             return None
@@ -287,8 +306,8 @@ class SessionManager:
             conn,
             context.session_id,
             old_token_hash=context.token_hash,
-            token_hash=token_digest(token),
-            csrf_token_hash=csrf_digest(csrf),
+            token_hash=self.token_digest(token),
+            csrf_token_hash=self.csrf_digest(csrf),
             stage=stage,
             now=now,
             idle_expires_at=idle,
@@ -302,11 +321,10 @@ class SessionManager:
     def revoke(conn: psycopg.Connection[Any], session_id: int, *, reason: str, now: datetime) -> bool:
         return sessions_repo.revoke(conn, session_id, reason=reason, now=now)
 
-    @staticmethod
-    def revoke_token(conn: psycopg.Connection[Any], token: str | None, *, reason: str, now: datetime) -> bool:
+    def revoke_token(self, conn: psycopg.Connection[Any], token: str | None, *, reason: str, now: datetime) -> bool:
         if token is None or not plausible_token(token):
             return False
-        row = sessions_repo.get_by_token_hash(conn, token_digest(token))
+        row = sessions_repo.get_by_token_hash(conn, self.token_digest(token))
         return row is not None and sessions_repo.revoke(conn, row.session_id, reason=reason, now=now)
 
     @staticmethod

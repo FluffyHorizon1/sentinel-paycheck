@@ -13,7 +13,7 @@ from paycheck.errors import PayloadTooLarge, UnsupportedMediaType
 from paycheck.ingest.service import ingest_invoice, reanalyse
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
-from tests.workflow.workflow_kit import ACME, SHARED_ANALYSER, invoice_pdf, plain_email, seed_supplier
+from tests.workflow.workflow_kit import ACME, SHARED_ANALYSER, invoice_pdf, monthly_history, plain_email, seed_supplier
 
 pytestmark = pytest.mark.db
 TARGET_MS = 3000  # docs/specs/API.md: synchronous analysis, target < 3 s
@@ -52,7 +52,7 @@ def test_email_evidence_is_stored_without_sender_identity(workflow, db, owner_co
 
 
 def test_sandbox_failure_marks_invoice_failed_and_reanalysis_recovers(core, db, owner_conn, keyring, clerk, clock):
-    seed_supplier(db, owner_conn, keyring)
+    seed_supplier(db, owner_conn, keyring, history=monthly_history(clock.now(), 6))  # paid before: no P-2 hold
 
     def failing(data, *, settings):
         raise DocumentSandboxFailure(FailureReason.TIMEOUT)

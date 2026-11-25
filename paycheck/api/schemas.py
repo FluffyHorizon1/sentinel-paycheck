@@ -298,6 +298,11 @@ class InvoiceDetail(InvoiceSummary):
     callbacks: list[CallbackView]
     approvals: list[ApprovalView]
     allowed_actions: list[AllowedAction]  # computed server-side for the caller; the server still enforces
+    # Independent CONFIRMED call-backs needed before sign-off (2 for any payee change or first payment to a mandate,
+    # by two different people, neither of them the uploader; the stage-2 checker must not be either confirmer, so a
+    # payee change involves at least four distinct people), and how many are recorded.
+    callbacks_required: int = 0
+    callbacks_confirmed: int = 0
     required_acknowledgements: list[ReasonCode]  # stage-2 approver must tick each of these
     state_version: int  # optimistic concurrency token: send back on state-changing requests
 
@@ -457,7 +462,9 @@ class AuditEventView(Response):
 
 class ChainProblem(Response):
     seq: int | None
-    kind: Literal["hash_mismatch", "link_broken", "gap", "checkpoint_invalid", "checkpoint_mismatch", "truncated"]
+    kind: Literal[
+        "hash_mismatch", "link_broken", "gap", "checkpoint_invalid", "checkpoint_mismatch", "truncated", "mac_invalid"
+    ]
     message: str
 
 

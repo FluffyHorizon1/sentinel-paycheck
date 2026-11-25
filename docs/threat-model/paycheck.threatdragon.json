@@ -1,0 +1,2554 @@
+{
+  "version": "2.2.0",
+  "summary": {
+    "title": "PayCheck - invoice mandate-fraud detection and dual-control payment approval",
+    "owner": "Team Sentinel",
+    "description": "Level-1 data-flow diagram of PayCheck with STRIDE-per-element threats T01-T43 and controls C01-C57 from docs/THREAT_MODEL.md, from which this file is generated. Severity follows the inherent risk R = L x I (High >= 15, Low <= 7, otherwise Medium); status is Open where the residual rating is Medium. Controls are traced to code and tests in docs/TRACEABILITY.md.",
+    "id": 0
+  },
+  "detail": {
+    "contributors": [
+      {
+        "name": "Team Sentinel"
+      }
+    ],
+    "diagrams": [
+      {
+        "id": 0,
+        "title": "PayCheck level-1 data flow (STRIDE)",
+        "diagramType": "STRIDE",
+        "placeholder": "PayCheck level-1 DFD",
+        "thumbnail": "./public/content/images/thumbnail.stride.jpg",
+        "version": "2.2.0",
+        "description": "Elements P1-P8, D1-D6 and trust boundaries TB1-TB7 as in docs/THREAT_MODEL.md section 3.",
+        "cells": [
+          {
+            "id": "20bd866b-09d8-59c2-9f56-fff8cf7d970e",
+            "shape": "trust-boundary-box",
+            "zIndex": 1,
+            "visible": true,
+            "position": {
+              "x": 20,
+              "y": 30
+            },
+            "size": {
+              "width": 220,
+              "height": 470
+            },
+            "attrs": {
+              "headerText": {
+                "text": "Internet (untrusted)"
+              }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "Internet (untrusted)",
+              "description": "Suppliers, fraudsters and the finance team's browsers. TB1 separates this zone from the proxy.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "24e5e762-6a57-5387-8041-b70366b9a87d",
+            "shape": "trust-boundary-box",
+            "zIndex": 2,
+            "visible": true,
+            "position": {
+              "x": 320,
+              "y": 320
+            },
+            "size": {
+              "width": 220,
+              "height": 200
+            },
+            "attrs": {
+              "headerText": {
+                "text": "Edge zone - TB1 and TB2"
+              }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "Edge zone - TB1 and TB2",
+              "description": "nginx reverse proxy (deploy/nginx). TB1: Internet to proxy (TLS 1.2/1.3, Host and method allow-lists, limit_req, body limits). TB2: proxy to API on the internal proxy_net (X-Forwarded-For honoured only from the proxy's fixed address).",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "e8d3cfb3-d69f-5535-9f57-e192412417ae",
+            "shape": "trust-boundary-box",
+            "zIndex": 3,
+            "visible": true,
+            "position": {
+              "x": 600,
+              "y": 40
+            },
+            "size": {
+              "width": 640,
+              "height": 620
+            },
+            "attrs": {
+              "headerText": {
+                "text": "Application zone (API container)"
+              }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "Application zone (API container)",
+              "description": "FastAPI application (paycheck/), uid 10001, holds the key ring. Trusted.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "a3202482-5445-513a-b74b-bcbf0d4813bc",
+            "shape": "trust-boundary-box",
+            "zIndex": 4,
+            "visible": true,
+            "position": {
+              "x": 600,
+              "y": 690
+            },
+            "size": {
+              "width": 300,
+              "height": 190
+            },
+            "attrs": {
+              "headerText": {
+                "text": "TB3 - document sandbox"
+              }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "TB3 - document sandbox",
+              "description": "Per-document workers / parser service (paycheck/document/), network_mode none, no secrets, uid 10002. Its OUTPUT is untrusted and validated by the API.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "c0bad628-898c-5c1e-a8f9-d6ee59665aff",
+            "shape": "trust-boundary-box",
+            "zIndex": 5,
+            "visible": true,
+            "position": {
+              "x": 1300,
+              "y": 30
+            },
+            "size": {
+              "width": 260,
+              "height": 760
+            },
+            "attrs": {
+              "headerText": {
+                "text": "Data zone - TB4 and TB5"
+              }
+            },
+            "data": {
+              "type": "tm.Boundary",
+              "name": "Data zone - TB4 and TB5",
+              "description": "TB4: API to PostgreSQL as paycheck_app (column grants, triggers DB-1 to DB-10, TLS verify-full, SCRAM). TB5: API to key material (secret files, HKDF purpose separation, no KMS).",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "d2e75861-a455-56d5-bc68-8158e8bded78",
+            "shape": "trust-boundary-curve",
+            "zIndex": 6,
+            "visible": true,
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 3,
+                "strokeDasharray": "5 5",
+                "targetMarker": {
+                  "name": ""
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "connector": "smooth",
+            "labels": [
+              "TB6 build/CI to runtime"
+            ],
+            "source": {
+              "x": 1600,
+              "y": 110
+            },
+            "target": {
+              "x": 1600,
+              "y": 290
+            },
+            "vertices": [
+              {
+                "x": 1625,
+                "y": 200
+              }
+            ],
+            "data": {
+              "type": "tm.Boundary",
+              "name": "TB6 build/CI to runtime",
+              "description": "Build and release pipeline to runtime: hash-pinned locks, SBOMs, scans; model bundles signed with an offline key and verified before parsing; rollback allow-list.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "f81d4d48-2672-546a-ae97-6d5d998c822f",
+            "shape": "trust-boundary-curve",
+            "zIndex": 7,
+            "visible": true,
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 3,
+                "strokeDasharray": "5 5",
+                "targetMarker": {
+                  "name": ""
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "connector": "smooth",
+            "labels": [
+              "TB7 PayCheck to bank"
+            ],
+            "source": {
+              "x": 1600,
+              "y": 480
+            },
+            "target": {
+              "x": 1600,
+              "y": 660
+            },
+            "vertices": [
+              {
+                "x": 1625,
+                "y": 570
+              }
+            ],
+            "data": {
+              "type": "tm.Boundary",
+              "name": "TB7 PayCheck to bank",
+              "description": "The signed payment CSV crosses to the bank portal by hand; the portal does not check PayCheck's signature.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "id": "64d4ba95-4aef-5249-a19a-124960478872",
+            "shape": "actor",
+            "zIndex": 11,
+            "visible": true,
+            "position": {
+              "x": 50,
+              "y": 80
+            },
+            "size": {
+              "width": 160,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Genuine supplier"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Genuine supplier",
+              "description": "Sends invoices by e-mail; verified call-back numbers on file are theirs.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "providesAuthentication": false
+            }
+          },
+          {
+            "id": "9582b877-e4e6-54b3-a37c-04c6fb82d01a",
+            "shape": "actor",
+            "zIndex": 12,
+            "visible": true,
+            "position": {
+              "x": 50,
+              "y": 220
+            },
+            "size": {
+              "width": 160,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Fraudster"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Fraudster",
+              "description": "ADV1 external BEC fraudster, ADV2 controller of a compromised supplier mailbox, ADV7 hostile-document author, ADV9 adaptive ML adversary.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "providesAuthentication": false
+            }
+          },
+          {
+            "id": "a26c254b-2b75-544d-a0ef-349d37a7f9da",
+            "shape": "actor",
+            "zIndex": 13,
+            "visible": true,
+            "position": {
+              "x": 50,
+              "y": 380
+            },
+            "size": {
+              "width": 160,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Finance staff browser"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Finance staff browser",
+              "description": "Finance clerk, finance approver, security auditor and system administrator using the React console (frontend/).",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "51025110-8f35-58d9-9691-c4a028930eeb",
+                  "threatId": "T25",
+                  "number": 25,
+                  "title": "T25 XSS exfiltrating data",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "8",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "XSS exfiltrating data (THREAT_MODEL.md element browser; likelihood 2, impact 4, inherent risk 8 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C36 React escaping, no dangerouslySetInnerHTML, strict CSP with Trusted Types enforced (require-trusted-types-for 'script'; trusted-types 'none'), no tokens in JS-readable storage. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "90460590-89d9-587f-b48e-659944674cc7",
+                  "threatId": "T26",
+                  "number": 26,
+                  "title": "T26 Hostile PDF executed by the browser's viewer",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Hostile PDF executed by the browser's viewer (THREAT_MODEL.md element browser; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C37 raw PDF never served; sandbox-rendered PNG previews only. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "providesAuthentication": false
+            }
+          },
+          {
+            "id": "497bd365-1ce3-55ee-9e4a-934b7f36d0f1",
+            "shape": "actor",
+            "zIndex": 14,
+            "visible": true,
+            "position": {
+              "x": 1640,
+              "y": 160
+            },
+            "size": {
+              "width": 160,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Release pipeline"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Release pipeline",
+              "description": "CI (GitHub Actions), image build and the offline model-signing machine (ADV8 target).",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "providesAuthentication": false
+            }
+          },
+          {
+            "id": "f8f3407b-f7c8-54fc-9191-8accff1d3c08",
+            "shape": "actor",
+            "zIndex": 15,
+            "visible": true,
+            "position": {
+              "x": 1640,
+              "y": 530
+            },
+            "size": {
+              "width": 160,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Bank online portal"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Actor",
+              "name": "Bank online portal",
+              "description": "External; receives the payment CSV uploaded by an approver.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "providesAuthentication": false
+            }
+          },
+          {
+            "id": "fcc8673b-7f5d-540a-97c6-1b422dbad755",
+            "shape": "process",
+            "zIndex": 16,
+            "visible": true,
+            "position": {
+              "x": 370,
+              "y": 360
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P1 Reverse proxy"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P1 Reverse proxy",
+              "description": "nginx 1.30, uid 101: TLS termination, rate limits, body limits, security headers (deploy/nginx/nginx.conf).",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "d30b7b09-4b7c-557c-bd5a-e48407623216",
+                  "threatId": "T29",
+                  "number": 29,
+                  "title": "T29 Upload flooding",
+                  "type": "Denial of service",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "9",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Upload flooding (THREAT_MODEL.md element P1/P2; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C40 body-size limits at proxy and app, limit_req, authenticated uploads only. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": true
+            }
+          },
+          {
+            "id": "597bd0ce-fd12-50c0-adb3-40676f38268f",
+            "shape": "process",
+            "zIndex": 17,
+            "visible": true,
+            "position": {
+              "x": 640,
+              "y": 360
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P2 PayCheck API"
+              },
+              "body": {
+                "stroke": "#ff0000",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P2 PayCheck API",
+              "description": "FastAPI app (paycheck/api, paycheck/auth, paycheck/ingest): authentication, RBAC, CSRF, uploads, views, reveals.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "a9450ff5-0fe6-50f2-8e15-a1659c06a217",
+                  "threatId": "T05",
+                  "number": 5,
+                  "title": "T05 Phished staff password",
+                  "type": "Spoofing",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Phished staff password (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C09 TOTP MFA; C10 Argon2id + breached-password blocklist; administrator-set passwords must be changed at the next login — after the second factor when an authenticator is enrolled (session stage password_change_required, migration 0010); C11 lockout. Residual rating after controls: Med (AiTM relays TOTP → FIDO2 recommended). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "75e2397b-824a-5dd7-b483-06b9fa1aa857",
+                  "threatId": "T06",
+                  "number": 6,
+                  "title": "T06 Session hijack or fixation",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Session hijack or fixation (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C12 __Host- cookie, Secure/HttpOnly/SameSite=Strict, token rotation on stage change, hashed tokens, idle/absolute expiry. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "223bea96-15a0-5d16-b7a8-acefc07452fe",
+                  "threatId": "T15",
+                  "number": 15,
+                  "title": "T15 Cross-site request forgery",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Cross-site request forgery (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C28 SameSite=Strict + per-session CSRF token + Origin/Sec-Fetch-Site checks. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "921201f7-9de5-58f3-988e-2ce4973f5a2b",
+                  "threatId": "T19",
+                  "number": 19,
+                  "title": "T19 Admin denies a role grant",
+                  "type": "Repudiation",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "8",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Admin denies a role grant (THREAT_MODEL.md element P2; likelihood 2, impact 4, inherent risk 8 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C30 admin.role.granted audit. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "7f06e7b6-5c1e-5406-9e48-40d3c274845e",
+                  "threatId": "T21",
+                  "number": 21,
+                  "title": "T21 Unnecessary viewing of bank details",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Unnecessary viewing of bank details (THREAT_MODEL.md element P2; likelihood 4, impact 3, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C32 masked by default, purpose-bound audited reveal, auto re-mask, rate limit; page previews redacted server-side — confidential regions painted black inside the sandbox — and served redacted by default; the unredacted page only within the same user's audited reveal window (bank_details.page_revealed). Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "22c7df57-2e6e-5acf-9923-ccad0da62746",
+                  "threatId": "T22",
+                  "number": 22,
+                  "title": "T22 Error responses leak internals or submitted secrets",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "9",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Error responses leak internals or submitted secrets (THREAT_MODEL.md element P2; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C33 sanitised error handlers (no validation-input echo, request-id only). Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "218642bf-1322-5ac8-9813-81066475705b",
+                  "threatId": "T23",
+                  "number": 23,
+                  "title": "T23 IDOR / enumeration",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "IDOR / enumeration (THREAT_MODEL.md element P2; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C34 UUID public ids, per-request authorisation, 404 for not-permitted. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "f7b4c015-eedd-5f0b-88a2-2ba43b4d0aa0",
+                  "threatId": "T27",
+                  "number": 27,
+                  "title": "T27 Username enumeration via login timing",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "score": "6",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Username enumeration via login timing (THREAT_MODEL.md element P2; likelihood 3, impact 2, inherent risk 6 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C38 uniform errors + dummy Argon2 verification. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "1c4266d8-8a77-56d9-9d85-11e950edfec7",
+                  "threatId": "T30",
+                  "number": 30,
+                  "title": "T30 Password brute force (and lockout abuse)",
+                  "type": "Denial of service",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Password brute force (and lockout abuse) (THREAT_MODEL.md element P2; likelihood 4, impact 3, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C11 lockout (bounded 15 min) + C41 per-IP limiter; admin unlock. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "c1d8263b-1dac-59f4-8aca-f223cba710e0",
+                  "threatId": "T34",
+                  "number": 34,
+                  "title": "T34 SQL injection",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "SQL injection (THREAT_MODEL.md element P2/D1; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C45 parameterised SQL only (Semgrep rule); C46 least-privilege role with column grants. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "c9c21444-2a65-573b-bbda-ef6aa8d54f55",
+                  "threatId": "T35",
+                  "number": 35,
+                  "title": "T35 Broken access control",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Broken access control (THREAT_MODEL.md element P2; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C47 deny-by-default RBAC on every route; C48 DB triggers re-check roles and SoD. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "d634043b-a9c9-554c-b561-5efa483f9c41",
+                  "threatId": "T36",
+                  "number": 36,
+                  "title": "T36 Toxic role combination / self-escalation",
+                  "type": "Elevation of privilege",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Toxic role combination / self-escalation (THREAT_MODEL.md element P2; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C49 DB-7 toxic pairs; admins cannot change their own roles; role grants audited. Residual rating after controls: Med (one admin can create two colluding identities → dual control on privileged grants recommended). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "2b7e1a22-0fe5-55e0-b1e6-7c6e5b13e4fe",
+                  "threatId": "T38",
+                  "number": 38,
+                  "title": "T38 Mass assignment / over-posting",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "8",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Mass assignment / over-posting (THREAT_MODEL.md element P2; likelihood 2, impact 4, inherent risk 8 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C51 request models extra=\"forbid\", bounded lengths. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "58fc2794-421b-5ef2-82eb-12d15e4b162a",
+                  "threatId": "T39",
+                  "number": 39,
+                  "title": "T39 Path traversal via filenames or model ids",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "8",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Path traversal via filenames or model ids (THREAT_MODEL.md element P2/D2/D4; likelihood 2, impact 4, inherent risk 8 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C52 server-generated SHA-256 storage names, model-id allow-list regex. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": true
+            }
+          },
+          {
+            "id": "5488226a-91d5-5c7a-a7fc-77dbcf40bda6",
+            "shape": "process",
+            "zIndex": 18,
+            "visible": true,
+            "position": {
+              "x": 640,
+              "y": 110
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P3 Provenance analyser"
+              },
+              "body": {
+                "stroke": "#ff0000",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P3 Provenance analyser",
+              "description": "paycheck/provenance: boundary trust and ARC, independent SPF/DKIM/DMARC, header and lookalike findings, domain age.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "c375c7dc-f9d7-5e26-b389-26be31f7714c",
+                  "threatId": "T01",
+                  "number": 1,
+                  "title": "T01 Exact-domain spoof of a supplier's From address (ADV1)",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "25",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Exact-domain spoof of a supplier's From address (ADV1) (THREAT_MODEL.md element P3; likelihood 5, impact 5, inherent risk 25 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C01 independent SPF/DKIM/DMARC evaluation; C02 rule R3 (DMARC fail + known sender → hold, score ≥ 85). Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "d31aad9d-5d71-584f-a945-6b954c23bf29",
+                  "threatId": "T02",
+                  "number": 2,
+                  "title": "T02 Lookalike / cousin / homoglyph / IDN domain (ADV1)",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "25",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Lookalike / cousin / homoglyph / IDN domain (ADV1) (THREAT_MODEL.md element P3; likelihood 5, impact 5, inherent risk 25 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C03 skeleton + edit-distance + TLD-swap + embedding detection; C04 rule R4; C05 domain-age feature. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "14762cd2-2e74-5686-b26a-470de1b7faeb",
+                  "threatId": "T03",
+                  "number": 3,
+                  "title": "T03 Genuine supplier mailbox compromised (ADV2) — authentication passes",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "20",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Genuine supplier mailbox compromised (ADV2) — authentication passes (THREAT_MODEL.md element P3/P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3); C07 behavioural model. Residual rating after controls: Low–Med. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "209b9cfa-b0c6-5da6-9d96-1de3017c8841",
+                  "threatId": "T04",
+                  "number": 4,
+                  "title": "T04 Attacker-injected Authentication-Results: pass headers",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "16",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Attacker-injected Authentication-Results: pass headers (THREAT_MODEL.md element P3; likelihood 4, impact 4, inherent risk 16 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C08 honour only trusted authserv-id above the boundary Received (RFC 8601 §5). Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "df221e5a-e813-5cf6-a8da-b9f7f136d306",
+                  "threatId": "T31",
+                  "number": 31,
+                  "title": "T31 DNS amplification via SPF includes",
+                  "type": "Denial of service",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "score": "6",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "DNS amplification via SPF includes (THREAT_MODEL.md element P3; likelihood 3, impact 2, inherent risk 6 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C42 RFC 7208 §4.6.4 lookup/void limits, timeouts, per-message budget. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "a90df4f1-ba9f-5978-b3aa-932eba2d1b96",
+                  "threatId": "T43",
+                  "number": 43,
+                  "title": "T43 Forged boundary Received/Return-Path in an uploaded .eml (insider, or a clerk tricked into uploading an...",
+                  "type": "Spoofing",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "9",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Forged boundary Received/Return-Path in an uploaded .eml (insider, or a clerk tricked into uploading an attacker-supplied .eml) makes SPF — and SPF-aligned DMARC — pass (THREAT_MODEL.md element P3; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C57 provenance_trust_mode=arc-required (implemented, opt-in; the default is uploaded-headers): boundary headers trusted only under a valid ARC seal (RFC 8617) from a sealer in arc_trusted_sealers, bound to the boundary MTA, otherwise SPF is reported unverifiable and DMARC needs aligned DKIM; boundary_trust shown to the operator; C06 is independent of email authentication. Residual rating after controls: Low (arc-required) / Med (uploaded-headers mode). Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "06c32f95-5d9b-557f-809c-ea274a33e586",
+            "shape": "process",
+            "zIndex": 19,
+            "visible": true,
+            "position": {
+              "x": 860,
+              "y": 110
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P5 Risk engine"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P5 Risk engine",
+              "description": "paycheck/features, paycheck/risk, paycheck/ml/serving: fs-2 features, rules R1-R13, signed calibrated model, native scorer.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "95505f25-80a4-588b-a6de-2df3cd83ba07",
+                  "threatId": "T40",
+                  "number": 40,
+                  "title": "T40 ML evasion by an adaptive adversary (ADV9)",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "16",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "ML evasion by an adaptive adversary (ADV9) (THREAT_MODEL.md element P5; likelihood 4, impact 4, inherent risk 16 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C53 monotone safety: rule floors and the mandate-change callback do not depend on the model; C54 evasion study quantifies residual detection. Residual rating after controls: Low–Med. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0",
+            "shape": "process",
+            "zIndex": 20,
+            "visible": true,
+            "position": {
+              "x": 1060,
+              "y": 300
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P6 Workflow / policy engine"
+              },
+              "body": {
+                "stroke": "#ff0000",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P6 Workflow / policy engine",
+              "description": "paycheck/policy: state machine, call-backs, step-up, signed approvals, mandates, corrections.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "a66bab52-888d-5e60-be34-be542173fb1a",
+                  "threatId": "T07",
+                  "number": 7,
+                  "title": "T07 Callback to the fraudster's number printed on the invoice",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "20",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Callback to the fraudster's number printed on the invoice (THREAT_MODEL.md element P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 PHONE_MISMATCH warning. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "1b694a49-af4d-5c95-be3e-f44e9b9e033f",
+                  "threatId": "T08",
+                  "number": 8,
+                  "title": "T08 Approval forged in another approver's name",
+                  "type": "Spoofing",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Approval forged in another approver's name (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper, created only when the user sets their own password and revoked on an administrator reset, MFA reset or deactivation; C16 step-up password + fresh TOTP. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "e752e685-b55a-5bcb-a1e7-ded604cb427e",
+                  "threatId": "T16",
+                  "number": 16,
+                  "title": "T16 Race on dual approval / double payment",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Race on dual approval / double payment (THREAT_MODEL.md element P6/D1; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C29 SELECT … FOR UPDATE + state_version; partial unique index one live approval per stage; UNIQUE(invoice_id) on batch items; DB-1/DB-2. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "329fe7e0-ac82-58eb-b369-39477026431d",
+                  "threatId": "T17",
+                  "number": 17,
+                  "title": "T17 Approver denies approving",
+                  "type": "Repudiation",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Approver denies approving (THREAT_MODEL.md element P6; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C15, C20, C23 signed statement + audit chain. Residual rating after controls: Low (server-side key use, ADR-005). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "f3610c1b-a520-5eb1-bf4e-b87d845fb9b3",
+                  "threatId": "T18",
+                  "number": 18,
+                  "title": "T18 Clerk denies a callback or a data reveal",
+                  "type": "Repudiation",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "9",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Clerk denies a callback or a data reveal (THREAT_MODEL.md element P6; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C30 audit events callback.recorded, bank_details.revealed (with purpose). Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "29e501a3-0ad9-552b-84f2-84d084086047",
+                  "threatId": "T41",
+                  "number": 41,
+                  "title": "T41 Clerk + fraudster collusion (fake CONFIRMED callback)",
+                  "type": "Elevation of privilege",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Clerk + fraudster collusion (fake CONFIRMED callback) (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C55 callback performer ≠ checker (DB-2); checker sees callback evidence and must acknowledge critical reasons. Residual rating after controls: Med (two colluding insiders defeat any dual control). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "c4c244db-d27e-5ee5-ae63-cd87b73ea6a1",
+                  "threatId": "T42",
+                  "number": 42,
+                  "title": "T42 Rubber-stamp approvals",
+                  "type": "Elevation of privilege",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Rubber-stamp approvals (THREAT_MODEL.md element P6; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C56 mandatory acknowledgement of critical reasons; step-up friction. Residual rating after controls: Med (human factors). Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "4a4ced04-c070-537f-b4f1-bbd3a1bf675a",
+            "shape": "process",
+            "zIndex": 21,
+            "visible": true,
+            "position": {
+              "x": 1060,
+              "y": 500
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P7 Export signer"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P7 Export signer",
+              "description": "paycheck/export: re-verification of signed approvals, UK bulk CSV with formula neutralisation, Ed25519 manifest.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "0439cfd1-7af9-5cc9-94c0-adfc01c122d5",
+            "shape": "process",
+            "zIndex": 22,
+            "visible": true,
+            "position": {
+              "x": 860,
+              "y": 500
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P8 Audit chain"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P8 Audit chain",
+              "description": "paycheck/audit: hash-chained append, signed checkpoints, witness, verifier, PII guard.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "daae3355-89c3-5b10-86ed-715201ea7e8d",
+                  "threatId": "T12",
+                  "number": 12,
+                  "title": "T12 Audit history altered or deleted (ADV5)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Audit history altered or deleted (ADV5) (THREAT_MODEL.md element D1/P8; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C22 append-only triggers + privileges; C23 DB-verified hash chain; C24 Ed25519-signed checkpoints with app-held key + witness file (checkpoints/witness.jsonl, a local stand-in for an external witness: copy it off-host). Residual rating after controls: Low (window after last checkpoint). Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "08ead476-4bc2-5a24-bfc6-4942792cf17d",
+                  "threatId": "T24",
+                  "number": 24,
+                  "title": "T24 PII in logs or the immutable audit trail",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "PII in logs or the immutable audit trail (THREAT_MODEL.md element logs; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C35 audit PII guard, redacted BankDetails repr, PII-free reason codes; audit events and the access logs of the API and nginx record the client's /24 or /48 network, never the full address. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "5b343588-53ea-5773-840e-f3274f994ed4",
+                  "threatId": "T32",
+                  "number": 32,
+                  "title": "T32 Audit-lock contention stalls writes",
+                  "type": "Denial of service",
+                  "status": "Mitigated",
+                  "severity": "Low",
+                  "score": "6",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Audit-lock contention stalls writes (THREAT_MODEL.md element P8; likelihood 2, impact 3, inherent risk 6 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C43 transaction-scoped advisory lock, statement/idle timeouts. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "e372a4c0-0fb0-5a76-9c0f-574a8d20c5ed",
+            "shape": "process",
+            "zIndex": 23,
+            "visible": true,
+            "position": {
+              "x": 680,
+              "y": 720
+            },
+            "size": {
+              "width": 120,
+              "height": 120
+            },
+            "attrs": {
+              "text": {
+                "text": "P4 Document worker"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Process",
+              "name": "P4 Document worker",
+              "description": "paycheck/document/worker.py (python -I, rlimits, no_new_privs, netns): triage, text layer, OCR, extraction, previews and redacted previews.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "944743f5-19ee-579d-b2e1-166907e1f91e",
+                  "threatId": "T09",
+                  "number": 9,
+                  "title": "T09 Genuine PDF edited to change bank details (ADV1/2)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "20",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Genuine PDF edited to change bank details (ADV1/2) (THREAT_MODEL.md element P4; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C17 PDF forensics (incremental updates, producer change, metadata) and a visual cross-check of the text layer against the rendered page (rule R13 PDF_VISUAL_MISMATCH); C18 IBAN ↔ sort-code consistency (R6) and bank-detail validity (R12); C06. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "88cf69b4-c847-5520-97d2-be862a20b039",
+                  "threatId": "T28",
+                  "number": 28,
+                  "title": "T28 Decompression / pixel bombs, pathological PDFs",
+                  "type": "Denial of service",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "12",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Decompression / pixel bombs, pathological PDFs (THREAT_MODEL.md element P4; likelihood 4, impact 3, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C39 rlimits (AS, CPU, FSIZE, NOFILE), wall-clock timeout, page/pixel/output caps. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "adbec913-ed31-5dc1-98b8-21e25a991bca",
+                  "threatId": "T33",
+                  "number": 33,
+                  "title": "T33 Parser RCE through a malicious PDF (ADV7)",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Parser RCE through a malicious PDF (ADV7) (THREAT_MODEL.md element P4; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C44 separate process/container: no network, no secrets, non-root, no_new_privs, read-only rootfs, seccomp default, output treated as untrusted and schema-validated; previews and their redacted versions rendered in the sandbox and never decoded by the API, whose image contains no PDF, OCR or image library; parser-service peers checked with SO_PEERCRED. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "handlesCardPayment": false,
+              "handlesGoodsOrServices": false,
+              "privilegeLevel": "nobody / uid 10002",
+              "isWebApplication": false
+            }
+          },
+          {
+            "id": "ed39f630-4c5a-5dcd-bd1a-a79d5313c88d",
+            "shape": "store",
+            "zIndex": 24,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 290
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D1 PostgreSQL"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D1 PostgreSQL",
+              "description": "Schema paycheck (docs/DATA_MODEL.md): ledger, invoices, assessments, approvals, payments, audit chain; field-level AES-256-GCM and keyed blind indexes.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "a49a8e25-b494-5d4b-91dc-2d2e85809735",
+                  "threatId": "T10",
+                  "number": 10,
+                  "title": "T10 Payment terms changed after sign-off (ADV3/5)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Payment terms changed after sign-off (ADV3/5) (THREAT_MODEL.md element D1/P6; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C19 DB-4 term freeze + approval invalidation; C20 statements bind amount, payee MAC, supplier, assessment; export re-verifies signatures and rebuilds statements. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "74aaa43a-02b9-5780-b12a-6d5b0c276992",
+                  "threatId": "T11",
+                  "number": 11,
+                  "title": "T11 Ciphertext swapped between rows/columns (ADV5)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Ciphertext swapped between rows/columns (ADV5) (THREAT_MODEL.md element D1; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C21 AES-256-GCM with AAD = table/column/public_id. Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                },
+                {
+                  "id": "3936ff76-dbe8-5003-a349-194d0b834545",
+                  "threatId": "T20",
+                  "number": 20,
+                  "title": "T20 Bank details from a database dump",
+                  "type": "Information disclosure",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "score": "15",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Bank details from a database dump (THREAT_MODEL.md element D1; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C21 field encryption, including operator free text (migration 0004); payment CSVs deleted 90 days after export (migration 0005); C31 keyed blind indexes (HMAC) — unkeyed hashes of 10^14-space identifiers are brute-forceable. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "isALog": false,
+              "isEncrypted": true,
+              "isSigned": false,
+              "storesCredentials": true,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "c68917bf-f758-5909-a549-8e06a37a7323",
+            "shape": "store",
+            "zIndex": 25,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 660
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D2 Quarantine and page stores"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D2 Quarantine and page stores",
+              "description": "<data_dir>/quarantine and /pages: originals, .eml files and PNG previews, content-addressed, 0600; plaintext protected by permissions and retention.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "isALog": false,
+              "isEncrypted": false,
+              "isSigned": false,
+              "storesCredentials": false,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "1e9313b6-3360-5109-9067-77cac58ef9e3",
+            "shape": "store",
+            "zIndex": 26,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 60
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D3 Key ring / secrets"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D3 Key ring / secrets",
+              "description": "PAYCHECK_ROOT_KEYS_FILE and other *_FILE secrets, API container only.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "isALog": false,
+              "isEncrypted": false,
+              "isSigned": false,
+              "storesCredentials": true,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "781b9bd6-c748-5bdc-80b1-269b87f6f53d",
+            "shape": "store",
+            "zIndex": 27,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 170
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D4 Signed model bundles"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D4 Signed model bundles",
+              "description": "models/<id>/ PCTREE/1 files, manifest.json, manifest.sig; models/CURRENT; read-only mount.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "52d7883e-befd-5d1a-821d-6ddc9a78c3a4",
+                  "threatId": "T13",
+                  "number": 13,
+                  "title": "T13 Model bundle swapped or modified (ADV8)",
+                  "type": "Tampering",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "8",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Model bundle swapped or modified (ADV8) (THREAT_MODEL.md element D4; likelihood 2, impact 4, inherent risk 8 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C25 signed manifest pinning file hashes, verified before parsing; key held offline; rollback allow-list of manifest digests (PAYCHECK_MODEL_ALLOWED_SHA256); C26 no pickle in serving (CWE-502). Residual rating after controls: Very Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ],
+              "isALog": false,
+              "isEncrypted": false,
+              "isSigned": true,
+              "storesCredentials": false,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "656f7257-204a-5408-a672-1f789e9c6bbe",
+            "shape": "store",
+            "zIndex": 28,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 410
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D5 Checkpoint witness"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D5 Checkpoint witness",
+              "description": "<data_dir>/checkpoints/witness.jsonl: one signed checkpoint per line (copy off-host).",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "isALog": true,
+              "isEncrypted": false,
+              "isSigned": true,
+              "storesCredentials": false,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "f9a8a5e2-6736-558c-ab14-f8f2ac326054",
+            "shape": "store",
+            "zIndex": 29,
+            "visible": true,
+            "position": {
+              "x": 1340,
+              "y": 530
+            },
+            "size": {
+              "width": 170,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "D6 Signed payment exports"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null
+              }
+            },
+            "data": {
+              "type": "tm.Store",
+              "name": "D6 Signed payment exports",
+              "description": "<data_dir>/exports: payment CSVs named by SHA-256, Ed25519-signed manifests in the database; purged after 90 days.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "hasOpenThreats": false,
+              "threats": [],
+              "isALog": false,
+              "isEncrypted": false,
+              "isSigned": true,
+              "storesCredentials": false,
+              "storesInventory": false
+            }
+          },
+          {
+            "id": "8f92d01b-d5ed-5905-93a3-6e7dfe082c0f",
+            "shape": "flow",
+            "zIndex": 40,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Invoice e-mail"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "64d4ba95-4aef-5249-a19a-124960478872"
+            },
+            "target": {
+              "cell": "a26c254b-2b75-544d-a0ef-349d37a7f9da"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Invoice e-mail",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "SMTP via the finance mailbox",
+              "isEncrypted": false,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "2071e2f6-6986-593d-ac48-2355aba10ced",
+            "shape": "flow",
+            "zIndex": 41,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Spoofed e-mail / edited invoice"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "9582b877-e4e6-54b3-a37c-04c6fb82d01a"
+            },
+            "target": {
+              "cell": "a26c254b-2b75-544d-a0ef-349d37a7f9da"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Spoofed e-mail / edited invoice",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "SMTP via the finance mailbox",
+              "isEncrypted": false,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "56944c2e-41b3-548f-aeac-238033f1088a",
+            "shape": "flow",
+            "zIndex": 42,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "HTTPS: uploads, call-backs, approvals"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "a26c254b-2b75-544d-a0ef-349d37a7f9da"
+            },
+            "target": {
+              "cell": "fcc8673b-7f5d-540a-97c6-1b422dbad755"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "HTTPS: uploads, call-backs, approvals",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS (TLS 1.2/1.3)",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "233d1936-2a4f-51e9-9f4d-948d4b1fb5be",
+            "shape": "flow",
+            "zIndex": 43,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "HTTPS: JSON, redacted previews, payment CSV"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "fcc8673b-7f5d-540a-97c6-1b422dbad755"
+            },
+            "target": {
+              "cell": "a26c254b-2b75-544d-a0ef-349d37a7f9da"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "HTTPS: JSON, redacted previews, payment CSV",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS (TLS 1.2/1.3)",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "4d224ed4-61da-5815-9c7e-135d09fab084",
+            "shape": "flow",
+            "zIndex": 44,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Proxied requests"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "fcc8673b-7f5d-540a-97c6-1b422dbad755"
+            },
+            "target": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Proxied requests",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTP on internal proxy_net",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "a8682b38-c947-5376-adc0-65181826fc00",
+            "shape": "flow",
+            "zIndex": 45,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Raw .eml"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "target": {
+              "cell": "5488226a-91d5-5c7a-a7fc-77dbcf40bda6"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Raw .eml",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "9fa0ce7b-aea7-528a-9da3-bd67f8fd3511",
+            "shape": "flow",
+            "zIndex": 46,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Raw document bytes"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "target": {
+              "cell": "e372a4c0-0fb0-5a76-9c0f-574a8d20c5ed"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Raw document bytes",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "pipe or Unix socket (SO_PEERCRED)",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "c4b15de3-984f-5bef-9483-56cfbd2f94e0",
+            "shape": "flow",
+            "zIndex": 47,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Untrusted JSON + PNG previews"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "e372a4c0-0fb0-5a76-9c0f-574a8d20c5ed"
+            },
+            "target": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Untrusted JSON + PNG previews",
+              "description": "Validated as hostile by paycheck/document/validate.py.",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "pipe or Unix socket",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "96ea7a30-a997-543c-8880-83cfcb6f8d76",
+            "shape": "flow",
+            "zIndex": 48,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Provenance report"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "5488226a-91d5-5c7a-a7fc-77dbcf40bda6"
+            },
+            "target": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Provenance report",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "9fab76d1-c57f-5ae0-8949-f417fb4dfaba",
+            "shape": "flow",
+            "zIndex": 49,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Feature vector (fs-2)"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "target": {
+              "cell": "06c32f95-5d9b-557f-809c-ea274a33e586"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Feature vector (fs-2)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "2c2e802a-71f8-5b2e-852d-beac75b5c2c7",
+            "shape": "flow",
+            "zIndex": 50,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Risk assessment"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "06c32f95-5d9b-557f-809c-ea274a33e586"
+            },
+            "target": {
+              "cell": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Risk assessment",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "bfed0122-74f5-5fd4-b522-5b4fd319c702",
+            "shape": "flow",
+            "zIndex": 51,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Signed bundle (verified before parsing)"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "781b9bd6-c748-5bdc-80b1-269b87f6f53d"
+            },
+            "target": {
+              "cell": "06c32f95-5d9b-557f-809c-ea274a33e586"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Signed bundle (verified before parsing)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "file read (O_NOFOLLOW, bounded)",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "9ddb3ee8-f18c-59dd-b03e-02071db6a1c0",
+            "shape": "flow",
+            "zIndex": 52,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "SQL writes as paycheck_app"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0"
+            },
+            "target": {
+              "cell": "ed39f630-4c5a-5dcd-bd1a-a79d5313c88d"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "SQL writes as paycheck_app",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "PostgreSQL wire protocol, TLS 1.3, SCRAM",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "24f5422e-9848-5fa9-b04b-9696cf60439f",
+            "shape": "flow",
+            "zIndex": 53,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Rows: ciphertext and blind indexes"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "ed39f630-4c5a-5dcd-bd1a-a79d5313c88d"
+            },
+            "target": {
+              "cell": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Rows: ciphertext and blind indexes",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "PostgreSQL wire protocol, TLS 1.3",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "fc485481-8e64-5a1d-9ac8-c11a2656cb01",
+            "shape": "flow",
+            "zIndex": 54,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Audit events"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0"
+            },
+            "target": {
+              "cell": "0439cfd1-7af9-5cc9-94c0-adfc01c122d5"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Audit events",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "187919e0-43d9-5552-9512-614be9fc575e",
+            "shape": "flow",
+            "zIndex": 55,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Hash-chained append"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "0439cfd1-7af9-5cc9-94c0-adfc01c122d5"
+            },
+            "target": {
+              "cell": "ed39f630-4c5a-5dcd-bd1a-a79d5313c88d"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Hash-chained append",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "PostgreSQL (same transaction)",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "e65fea9e-57c6-54cd-8ab4-92c13c630a6d",
+            "shape": "flow",
+            "zIndex": 56,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Signed checkpoints"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "0439cfd1-7af9-5cc9-94c0-adfc01c122d5"
+            },
+            "target": {
+              "cell": "656f7257-204a-5408-a672-1f789e9c6bbe"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Signed checkpoints",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "file append",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "e971c2cc-a679-5e7f-8891-f28b6fb6141a",
+            "shape": "flow",
+            "zIndex": 57,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Originals and previews (0600)"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "target": {
+              "cell": "c68917bf-f758-5909-a549-8e06a37a7323"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Originals and previews (0600)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "file write (O_EXCL, O_NOFOLLOW)",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "3f2b2bf2-56dc-53f7-96c3-bb6eefc86146",
+            "shape": "flow",
+            "zIndex": 58,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Root key ring"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "1e9313b6-3360-5109-9067-77cac58ef9e3"
+            },
+            "target": {
+              "cell": "597bd0ce-fd12-50c0-adb3-40676f38268f"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Root key ring",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "secret file read at start-up",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "f097781f-edf6-546c-be27-e78949960a6d",
+            "shape": "flow",
+            "zIndex": 59,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Authorised invoices"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "b5e945b9-ea1d-5fe2-bf9e-0f40681ba8c0"
+            },
+            "target": {
+              "cell": "4a4ced04-c070-537f-b4f1-bbd3a1bf675a"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Authorised invoices",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "in-process call",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "5e1bfe7a-f754-57da-9b20-812b0aa643ea",
+            "shape": "flow",
+            "zIndex": 60,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Signed payment CSV"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "4a4ced04-c070-537f-b4f1-bbd3a1bf675a"
+            },
+            "target": {
+              "cell": "f9a8a5e2-6736-558c-ab14-f8f2ac326054"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Signed payment CSV",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "file write (O_EXCL, 0600)",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "id": "3787b39b-41fe-578f-ab52-e23f9ed79aca",
+            "shape": "flow",
+            "zIndex": 61,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Payment CSV uploaded by hand"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#ff0000",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "f9a8a5e2-6736-558c-ab14-f8f2ac326054"
+            },
+            "target": {
+              "cell": "f8f3407b-f7c8-54fc-9191-8accff1d3c08"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Payment CSV uploaded by hand",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "manual upload to the bank portal (TB7)",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "hasOpenThreats": true,
+              "threats": [
+                {
+                  "id": "6ce1aea3-b662-5590-88ed-f81c7b49058b",
+                  "threatId": "T14",
+                  "number": 14,
+                  "title": "T14 Export file altered before bank upload",
+                  "type": "Tampering",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Export file altered before bank upload (THREAT_MODEL.md element D6/TB7; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C27 signed manifest + SHA-256, re-verified on download. Residual rating after controls: Med (bank portal does not check our signature → reconcile totals). Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ]
+            }
+          },
+          {
+            "id": "b82bc71e-f1b4-5b45-9d9c-37a15e2a01fa",
+            "shape": "flow",
+            "zIndex": 62,
+            "visible": true,
+            "connector": "smooth",
+            "labels": [
+              "Signed model bundles and images"
+            ],
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1.5,
+                "strokeDasharray": null,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": {
+                  "name": ""
+                }
+              }
+            },
+            "source": {
+              "cell": "497bd365-1ce3-55ee-9e4a-934b7f36d0f1"
+            },
+            "target": {
+              "cell": "781b9bd6-c748-5bdc-80b1-269b87f6f53d"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Signed model bundles and images",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "release process (TB6)",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "hasOpenThreats": false,
+              "threats": [
+                {
+                  "id": "f0d8b32d-ce40-5e95-adfd-dc9b569f7ce0",
+                  "threatId": "T37",
+                  "number": 37,
+                  "title": "T37 Malicious dependency or CI action (ADV8)",
+                  "type": "Elevation of privilege",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "score": "10",
+                  "modelType": "STRIDE",
+                  "new": false,
+                  "description": "Malicious dependency or CI action (ADV8) (THREAT_MODEL.md element TB6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C50 hash-pinned lock files, pip-audit/npm audit, SBOM, Dependabot, minimal dependencies. Residual rating after controls: Low–Med. Implementation and tests per control: docs/TRACEABILITY.md."
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "diagramTop": 1,
+    "reviewer": "Team Sentinel security architecture review",
+    "threatTop": 43
+  }
+}

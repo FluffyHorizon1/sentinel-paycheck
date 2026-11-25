@@ -6,7 +6,9 @@ Two connections, two roles, because the database refuses historical imports from
   addresses, callback contacts - exactly what the console would create;
 * **owner role** (``PAYCHECK_ADMIN_DSN`` + ``SET ROLE paycheck_owner``): the historical ACTIVE/SUPERSEDED mandates
   and the paid invoice history (``HISTORICAL_IMPORT``, state BATCHED) that give the behavioural features a baseline
-  before the first corpus invoice arrives.
+  before the first corpus invoice arrives. Every imported activation is **signed** with the key ring's
+  ``ledger-import-signing`` key (:func:`paycheck.policy.activation.sign_import_activation`, finding F1): an ACTIVE
+  mandate without a verifying activation is never trusted or paid.
 
 Development users get generated passwords (``secrets.token_urlsafe``) and TOTP secrets, MFA confirmed and an
 approval signing key, and ``must_change_password=False`` (they are simulated staff, not accounts handed over by an
@@ -40,9 +42,13 @@ from paycheck.errors import StateConflict, ValidationFailed
 from paycheck.ledger import repository as repo
 from paycheck.ledger.matching import normalise_company_number
 from paycheck.ledger.repository import new_public_id
+from paycheck.policy.activation import sign_import_activation
 from paycheck.provenance.domains import normalise_domain
 
 MAX_SEED_BYTES = 16 * 1024 * 1024
+
+
+IMPORT_EVIDENCE = "paycheck-seed"  # activation evidence of every mandate imported by this command
 
 
 @dataclass(frozen=True)
@@ -174,10 +180,12 @@ def seed_ledger(core: SecurityCore, owner_conn: psycopg.Connection[Any], *, ledg
                 details = BankDetails.from_raw(sort_code=mandate.get("sort_code"),
                                                account_number=mandate.get("account_number"), iban=mandate.get("iban"),
                                                account_name=mandate.get("account_name"))
-                repo.insert_mandate(owner_conn, core.keyring, supplier_id=supplier_id, details=details,
-                                    status="SUPERSEDED" if superseded else "ACTIVE", source="HISTORICAL_IMPORT",
-                                    proposed_by=None, proposed_at=activated, activated_at=activated,
-                                    superseded_at=superseded)
+                imported = repo.insert_mandate(owner_conn, core.keyring, supplier_id=supplier_id, details=details,
+                                               status="SUPERSEDED" if superseded else "ACTIVE", source="HISTORICAL_IMPORT",
+                                               proposed_by=None, proposed_at=activated, activated_at=activated,
+                                               superseded_at=superseded)
+                # F1: every imported activation is signed with the key ring's ledger-import key (owner role only).
+                sign_import_activation(owner_conn, core.keyring, imported, evidence={"import": IMPORT_EVIDENCE})
                 counts["mandates"] += 1
             for row in entry.get("history", []):
                 submitted = _aware(row["submitted_at"])

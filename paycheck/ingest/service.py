@@ -6,7 +6,8 @@ Sequence (docs/handoff/workflow.md has the diagram)::
     SHA-256 both files; store in quarantine under the digest (O_EXCL, 0600, dir 0700) T39/C52
     transaction 1  stored_file(s) (dedupe on SHA-256), email_message, invoice RECEIVED,
                    audit invoice.uploaded                     -> the upload is durable before analysis
-    no transaction analyse_document (sandbox: T28/T33), save PNG previews (0600); analyse_message (T01-T04)
+    no transaction analyse_document (sandbox: T28/T33), save PNG previews and redacted previews (0600, rendered in
+                   the sandbox - this process never decodes an image, C44); analyse_message (T01-T04)
     transaction 2  invoice FOR UPDATE; document_analysis / email_authentication evidence; supplier match;
                    payee mandate; extracted fields (bank/personal ones encrypted); history as of submission;
                    features; assess (signed model or rules only); risk_assessment + reasons; RECEIVED -> HELD|READY;
@@ -208,7 +209,8 @@ def _run_document(context: WorkflowContext, document: bytes, document_sha256: st
     except SandboxFailure as exc:
         return None, _failure_reason(exc)
     try:
-        page_store(context).save(document_sha256, tuple(result.page_images))
+        page_store(context).save(document_sha256, tuple(result.page_images),
+                                 redacted=tuple(result.redacted_page_images))
     except IntegrityFailure:
         return None, "bad_preview"
     return result, None

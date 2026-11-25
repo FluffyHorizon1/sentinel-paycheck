@@ -43,6 +43,8 @@ const PAGES: readonly (readonly [string, string, string, string])[] = [
   ['email authentication tab', `/invoices/${I.lookalike}?tab=email`, 'clerk.amy', 'Invoice ACM-1047'],
   ['document forensics tab', `/invoices/${I.tampered}?tab=forensics`, 'clerk.amy', 'Invoice BWC-0311'],
   ['overview with page-check alerts', `/invoices/${I.tampered}`, 'clerk.amy', 'Invoice BWC-0311'],
+  ['call-back progress with blocked actions', `/invoices/${I.oneOfTwo}`, 'clerk.amy', 'Invoice HCC-554'],
+  ['email tab: document not in the email', `/invoices/${I.threshold}?tab=email`, 'clerk.dan', 'Invoice KIT-7790'],
   ['extraction review with eyes-on prompt', `/invoices/${I.threshold}/review`, 'clerk.dan', 'Review the extracted fields'],
   ['audit trail tab', `/invoices/${I.lookalike}?tab=audit`, 'auditor.sam', 'Invoice ACM-1047'],
   ['extraction review', `/invoices/${I.ocr}/review`, 'clerk.dan', 'Review the extracted fields'],
@@ -133,7 +135,7 @@ describe('axe-core: zero serious/critical violations', () => {
   });
 
   it('callback dialog', async () => {
-    const { user } = renderApp(`/invoices/${I.lookalike}`, { as: 'clerk.amy' });
+    const { user } = renderApp(`/invoices/${I.lookalike}`, { as: 'clerk.dan' });
     await screen.findByRole('heading', { level: 1, name: 'Invoice ACM-1047' });
     await user.click(screen.getByRole('button', { name: 'Record callback' }));
     await findDialog('Record a supplier callback');

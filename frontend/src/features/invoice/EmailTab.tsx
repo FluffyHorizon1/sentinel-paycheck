@@ -87,7 +87,24 @@ function domainMismatch(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() !== b.toLowerCase();
 }
 
-export function EmailTab({ email }: { email: EmailAuthView }) {
+/**
+ * An email only vouches for a document that is one of its own attachments. Otherwise (reason
+ * DOCUMENT_NOT_IN_EMAIL) the server ignores the email's authentication for this document, and the tab
+ * says so first, so that a clean SPF/DKIM/DMARC result below is not mistaken for evidence about the invoice.
+ */
+function NotAttachedNotice() {
+  return (
+    <Alert tone="warning" title="The invoice document was not attached to this email">
+      <p>
+        The uploaded document is not one of this email&apos;s attachments, so the email cannot vouch for it. Its authentication
+        results below were ignored when this invoice was scored: treat the document as if it had arrived without an email, and
+        rely on the call-back.
+      </p>
+    </Alert>
+  );
+}
+
+export function EmailTab({ email, documentNotInEmail = false }: { email: EmailAuthView; documentNotInEmail?: boolean }) {
   if (!email.present) {
     return (
       <Alert tone="info" title="No original email was supplied">
@@ -105,6 +122,7 @@ export function EmailTab({ email }: { email: EmailAuthView }) {
 
   return (
     <div className="email-tab">
+      {documentNotInEmail ? <NotAttachedNotice /> : null}
       {lookalike ? (
         <Alert tone="danger" live="none" title="Lookalike sender domain">
           <p className="lookalike__headline">
@@ -181,7 +199,9 @@ export function EmailTab({ email }: { email: EmailAuthView }) {
         <BoundaryTrustNotice trust={email.boundary_trust} />
         <TableRegion label="Email authentication results">
           <table className="table table--compact">
-            <caption className="table__caption">SPF, DKIM and DMARC results for this email</caption>
+            <caption className="table__caption">
+              SPF, DKIM and DMARC results for this email{documentNotInEmail ? ' (not applied to the invoice document)' : ''}
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Check</th>

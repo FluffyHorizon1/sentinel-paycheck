@@ -118,6 +118,8 @@ export interface MockInvoice {
   lines: { description: string; amount: string }[];
   scanned: boolean;
   file_name: string | null;
+  /** Independent CONFIRMED call-backs required: 2 for a payee change or a first payment to a mandate. */
+  callbacks_required: number;
 }
 
 export interface MockExport extends ExportView {
@@ -164,7 +166,8 @@ export const IDS = {
     tampered: 'b2000000-0000-4000-8000-000000000003',
     threshold: 'b2000000-0000-4000-8000-000000000004',
     routine: 'b2000000-0000-4000-8000-000000000005',
-    verified: 'b2000000-0000-4000-8000-000000000006',
+    /** Genuine bank change with one of its two independent call-backs confirmed. */
+    oneOfTwo: 'b2000000-0000-4000-8000-000000000006',
     stage1: 'b2000000-0000-4000-8000-000000000007',
     stage1Acks: 'b2000000-0000-4000-8000-000000000008',
     authorisedA: 'b2000000-0000-4000-8000-000000000009',
@@ -544,11 +547,15 @@ export function createDatabase(now = Date.now()): MockDatabase {
 
   const I = IDS.invoices;
   const invoices: MockInvoice[] = [];
-  const add = (invoice: Omit<MockInvoice, 'currency' | 'scanned' | 'file_name' | 'lines'> & Partial<Pick<MockInvoice, 'currency' | 'scanned' | 'file_name' | 'lines'>>) => {
+  const add = (
+    invoice: Omit<MockInvoice, 'currency' | 'scanned' | 'file_name' | 'lines' | 'callbacks_required'> &
+      Partial<Pick<MockInvoice, 'currency' | 'scanned' | 'file_name' | 'lines' | 'callbacks_required'>>,
+  ) => {
     invoices.push({
       currency: 'GBP',
       scanned: false,
       file_name: null,
+      callbacks_required: invoice.hold_required && ['HELD', 'VERIFIED'].includes(invoice.state) ? 1 : 0,
       lines: [{ description: 'Services as agreed', amount: money(Math.round((invoice.amount_pence ?? 0) / 1.2)) }, { description: 'VAT at 20%', amount: money((invoice.amount_pence ?? 0) - Math.round((invoice.amount_pence ?? 0) / 1.2)) }],
       ...invoice,
     });
@@ -589,7 +596,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       supplierName: 'Acme Office Supplies Ltd', number: 'ACM-1047', date: dateDaysAgo(now, 3), due: dateDaysAgo(now, -4), amount: 1_248_000,
       vat: 'GB980780684', bank: lookalikeBank, phone: '+447700900666', email: 'accounts@acrne-supplies.co.uk', company: '08123456',
     }),
-    incoming: lookalikeBank,
+    incoming: lookalikeBank, callbacks_required: 2,
     callbacks: [], approvals: [], required_acknowledgements: ['BANK_DETAILS_CHANGED', 'LOOKALIKE_DOMAIN'],
     lines: [
       { description: 'A4 copier paper, 80gsm (200 reams)', amount: '£5,200.00' },
@@ -625,7 +632,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     },
     fields: buildFields({ supplierName: 'Northwind Logistics Ltd', number: 'NWL-2291', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 321_540, vat: 'GB314159260', bank: northwindBank, phone: '+441184960402', company: '09876543' }),
     incoming: northwindBank,
-    callbacks: northwindContact ? [callback(random, 'NO_ANSWER', dan, isoMinutesAgo(now, 70), northwindContact, false)] : [],
+    callbacks: northwindContact ? [callback(random, 'NO_ANSWER', amy, isoMinutesAgo(now, 70), northwindContact, false)] : [],
     approvals: [], required_acknowledgements: ['DMARC_FAIL'],
   });
 
@@ -655,7 +662,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       supplierName: 'Brightwater Cleaning Services', number: 'BWC-0311', date: dateDaysAgo(now, 2), due: dateDaysAgo(now, -12), amount: 198_000, bank: tamperedBank,
       phone: '+447700900123', email: 'jamie@brightwater-clean.co.uk', visual: { sort_code: 'hidden-candidate', account_number: 'override' },
     }),
-    incoming: tamperedBank,
+    incoming: tamperedBank, callbacks_required: 2,
     callbacks: [], approvals: [], required_acknowledgements: ['PDF_VISUAL_MISMATCH', 'IBAN_INCONSISTENT', 'MULE_ACCOUNT_REUSE', 'BANK_DETAILS_CHANGED'],
   });
 
@@ -666,6 +673,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     risk: riskView(now, 52, [
       reason('DUPLICATE_INVOICE', 'rule', 0.5, 'Same amount as KIT-7789, received four days earlier.'),
       reason('OCR_LOW_CONFIDENCE', 'rule', 0.4, 'The total in the PDF text could not be seen on the rendered page.'),
+      reason('DOCUMENT_NOT_IN_EMAIL', 'rule', 0.25, 'The uploaded PDF is not one of the 2 attachments of the uploaded email.'),
       reason('THRESHOLD_AVOIDANCE', 'model', 0.3, '£9,950.00 is 0.5% below the £10,000 high-value threshold.'),
       reason('AMOUNT_ANOMALY', 'model', 0.15),
       reason('ROUND_AMOUNT', 'model', 0.02),
@@ -676,7 +684,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       ]),
     }),
     document: pdf(random, 'QuickBooks Online'),
-    email: genuineEmail('billing@kestrel-it.co.uk', 'Kestrel IT Billing'),
+    email: { ...genuineEmail('billing@kestrel-it.co.uk', 'Kestrel IT Billing'), findings: ['DOCUMENT_NOT_IN_EMAIL'] },
     fields: buildFields({
       supplierName: 'Kestrel IT Consulting Ltd', number: 'KIT-7790', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 995_000, vat: 'GB271828182',
       bank: kestrelBank, phone: '+441632960555', company: 'SC612345', visual: { total_amount: 'unconfirmed' },
@@ -695,11 +703,12 @@ export function createDatabase(now = Date.now()): MockDatabase {
     incoming: acmeBank, callbacks: [], approvals: [], required_acknowledgements: [],
   });
 
-  // 6. Genuine bank change, confirmed by callback - VERIFIED, awaiting stage 1.
+  // 6. Genuine bank change: one of the two independent call-backs confirmed (by Amy) - still HELD. Dan uploaded
+  // it and Amy has confirmed, so the second call must come from someone else (e.g. Ben or Cara).
   const harbourContact = suppliers[4]?.contacts[0];
   add({
-    id: I.verified, supplierId: S.harbour, invoice_number: 'HCC-554', invoice_date: dateDaysAgo(now, 2), amount_pence: 276_000,
-    state: 'VERIFIED', state_version: 3, hold_required: true, uploaded_by: ref(dan), submitted_at: isoMinutesAgo(now, 1500),
+    id: I.oneOfTwo, supplierId: S.harbour, invoice_number: 'HCC-554', invoice_date: dateDaysAgo(now, 2), amount_pence: 276_000,
+    state: 'HELD', state_version: 3, hold_required: true, uploaded_by: ref(dan), submitted_at: isoMinutesAgo(now, 1500), callbacks_required: 2,
     risk: riskView(now, 85, [reason('BANK_DETAILS_CHANGED', 'rule', 0.85, 'New account at a different bank.'), reason('BANK_CHANGE_LANGUAGE', 'model', 0.1)], {
       contributions: contributions([['bank_details_changed', 1, 1.38], ['bank_change_language', 1, 0.29], ['dmarc_pass', 1, -0.33], ['history_count_log', 3.0, -0.35]]),
     }),
@@ -727,14 +736,22 @@ export function createDatabase(now = Date.now()): MockDatabase {
   add({
     id: I.stage1Acks, supplierId: S.brightwater, invoice_number: 'BWC-0309', invoice_date: dateDaysAgo(now, 9), amount_pence: 64_000,
     state: 'STAGE1_APPROVED', state_version: 4, hold_required: true, uploaded_by: ref(amy), submitted_at: isoDaysAgo(now, 8),
-    risk: riskView(now, 62, [reason('RECENT_MANDATE_CHANGE', 'rule', 0.3, 'The mandate changed 40 days ago.'), reason('ML_HIGH_RISK', 'model', 0.25), reason('NEW_SUPPLIER', 'model', 0.05)], {
+    risk: riskView(now, 62, [
+      reason('UNPROVEN_MANDATE', 'rule', 0.6, 'Nothing has been paid to this mandate since it was activated 40 days ago.'),
+      reason('RECENT_MANDATE_CHANGE', 'rule', 0.3, 'The mandate changed 40 days ago.'),
+      reason('ML_HIGH_RISK', 'model', 0.25),
+      reason('NEW_SUPPLIER', 'model', 0.05),
+    ], {
       contributions: contributions([['days_since_mandate_change_log', 3.71, 0.61], ['history_count_log', 1.6, 0.34], ['dmarc_pass', 1, -0.28]]),
     }),
     document: pdf(random, 'Wave'),
     email: genuineEmail('jamie@brightwater-clean.co.uk', 'Jamie Rivers', 'quarantine', 2900),
     fields: buildFields({ supplierName: 'Brightwater Cleaning Services', number: 'BWC-0309', date: dateDaysAgo(now, 9), due: dateDaysAgo(now, -5), amount: 64_000, bank: brightNew }),
     incoming: brightNew,
-    callbacks: brightContact ? [callback(random, 'CONFIRMED', dan, isoDaysAgo(now, 7), brightContact, true)] : [],
+    callbacks: brightContact
+      ? [callback(random, 'CONFIRMED', dan, isoDaysAgo(now, 7), brightContact, true), callback(random, 'CONFIRMED', cara, isoDaysAgo(now, 7), brightContact, true)]
+      : [],
+    callbacks_required: 2,
     approvals: [approval(random, 1, amy, isoDaysAgo(now, 6))],
     required_acknowledgements: ['RECENT_MANDATE_CHANGE', 'ML_HIGH_RISK'],
   });
@@ -778,6 +795,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     fields: buildFields({ supplierName: 'Northwind Logistics Ltd', number: 'NWL-2290', date: dateDaysAgo(now, 8), due: dateDaysAgo(now, -1), amount: 840_000, bank: deniedBank }),
     incoming: deniedBank,
     callbacks: northwindContact ? [callback(random, 'DENIED', ben, isoDaysAgo(now, 6), northwindContact, true)] : [],
+    callbacks_required: 2,
     approvals: [], required_acknowledgements: ['BANK_DETAILS_CHANGED'],
   });
 

@@ -10,7 +10,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import os
+import stringprep
+import unicodedata
 from pathlib import Path
 
 import psycopg
@@ -74,7 +79,21 @@ def migrate(admin_conn: psycopg.Connection) -> list[str]:
             )
             applied_now.append(version)
         sync_reference_data(admin_conn)
+        harden_database(admin_conn)
     return applied_now
+
+
+def harden_database(conn: psycopg.Connection) -> None:
+    """Database-level hardening that must hold on *every* copy of the database.
+
+    Database ACLs are not copied by ``CREATE DATABASE ... TEMPLATE`` or by a logical restore, so they are re-applied
+    on every migration run instead of living only in a migration file. Revoking TEMPORARY from PUBLIC stops the
+    application role creating temp tables that could shadow schema relations (security review finding F7).
+    """
+    from psycopg import sql
+
+    name = conn.execute("SELECT current_database()").fetchone()[0]  # type: ignore[index]
+    conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
 
 
 def sync_reference_data(conn: psycopg.Connection) -> None:
@@ -115,9 +134,76 @@ def sync_reference_data(conn: psycopg.Connection) -> None:
         )
 
 
+SCRAM_ITERATIONS = 4096  # RFC 7677's minimum and PostgreSQL's default scram_iterations
+SCRAM_SALT_BYTES = 16
+
+
+def saslprep(password: str) -> str:
+    """RFC 4013 SASLprep exactly as PostgreSQL applies it to SCRAM passwords (``src/common/saslprep.c``).
+
+    Pure ASCII passes unchanged. Otherwise: map non-ASCII spaces (C.1.2) to U+0020 and drop "commonly mapped to
+    nothing" (B.1), NFKC-normalise (Unicode 3.2, as stringprep requires), then refuse prohibited output (C.1.2,
+    C.2.1-C.9), unassigned code points (A.1) and strings violating the bidi rules. When a password fails SASLprep,
+    PostgreSQL - server and libpq alike - uses the raw password, and so does this function.
+    """
+    if password.isascii():
+        return password
+    mapped = "".join(" " if stringprep.in_table_c12(ch) else ch for ch in password if not stringprep.in_table_b1(ch))
+    if not mapped:
+        return password
+    prepared = unicodedata.ucd_3_2_0.normalize("NFKC", mapped)
+    prohibited = (
+        stringprep.in_table_c12, stringprep.in_table_c21, stringprep.in_table_c22, stringprep.in_table_c3,
+        stringprep.in_table_c4, stringprep.in_table_c5, stringprep.in_table_c6, stringprep.in_table_c7,
+        stringprep.in_table_c8, stringprep.in_table_c9, stringprep.in_table_a1,
+    )
+    if any(check(ch) for ch in prepared for check in prohibited):
+        return password
+    if any(stringprep.in_table_d1(ch) for ch in prepared) and (
+        any(stringprep.in_table_d2(ch) for ch in prepared)
+        or not stringprep.in_table_d1(prepared[0])
+        or not stringprep.in_table_d1(prepared[-1])
+    ):
+        return password
+    return prepared
+
+
+def scram_sha256_verifier(password: str, *, iterations: int = SCRAM_ITERATIONS, salt: bytes | None = None) -> str:
+    """The SCRAM-SHA-256 secret PostgreSQL stores (RFC 5802 / RFC 7677), computed on the client::
+
+        SaltedPassword = PBKDF2-HMAC-SHA-256(SASLprep(password), salt, iterations)
+        StoredKey      = SHA-256(HMAC(SaltedPassword, "Client Key"))
+        ServerKey      = HMAC(SaltedPassword, "Server Key")
+        -> "SCRAM-SHA-256$<iterations>:<base64 salt>$<base64 StoredKey>:<base64 ServerKey>"
+
+    The salt is 16 random bytes unless one is given (tests only)."""
+    if iterations < SCRAM_ITERATIONS:
+        raise ValueError(f"SCRAM needs at least {SCRAM_ITERATIONS} iterations")
+    salt = os.urandom(SCRAM_SALT_BYTES) if salt is None else salt
+    salted = hashlib.pbkdf2_hmac("sha256", saslprep(password).encode("utf-8"), salt, iterations)
+    stored_key = hashlib.sha256(hmac.new(salted, b"Client Key", hashlib.sha256).digest()).digest()
+    server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+
+    def b64(raw: bytes) -> str:
+        return base64.b64encode(raw).decode("ascii")
+
+    return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
+
+
 def set_role_password(admin_conn: psycopg.Connection, role: str, password: str) -> None:
+    """Give a login role its password without the password ever reaching the server.
+
+    PostgreSQL logs DDL text (``log_statement = 'ddl'``, also ``pg_stat_statements`` and error reports), so a
+    plaintext ``ALTER ROLE ... PASSWORD 'secret'`` would leave the password in the server log. The SCRAM-SHA-256
+    verifier is computed here instead (:func:`scram_sha256_verifier`) and only it is sent; PostgreSQL recognises the
+    ``SCRAM-SHA-256$`` form and stores it as is. A leaked verifier allows neither logging in nor (without an offline
+    guessing attack against the salted, iterated hash) recovering the password.
+    """
     if role not in {"paycheck_app", "paycheck_auditor"}:
         raise ValueError("only login roles get passwords")
+    if not password or "\x00" in password:
+        raise ValueError("a role password must be non-empty and must not contain NUL")
     from psycopg import sql
 
-    admin_conn.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role), sql.Literal(password)))
+    verifier = scram_sha256_verifier(password)
+    admin_conn.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role), sql.Literal(verifier)))

@@ -27,14 +27,15 @@ def _upload(client, document, email=None):
     return response.json()["invoice"]
 
 
-def test_bank_change_held_callback_confirmed_dual_signed_and_mandate_activated(login, clerk, clerk2, approver, clock,
-                                                                                ledger, auditor):
+def test_bank_change_held_callback_confirmed_dual_signed_and_mandate_activated(login, clerk, clerk2, approver, approver2,
+                                                                                clock, ledger, auditor):
     clerk_client = login(clerk)
     email = plain_email(from_address=f"accounts@{ACME['domain']}", body="Please note our new bank details.",
                         sent=clock.now())
     held = _upload(clerk_client, invoice_pdf(sort_code=NEW_BANK["sort_code"], account_number=NEW_BANK["account_number"],
                                              invoice_number="ASH-1101", total_pence=125_500), email)
     assert held["state"] == "HELD" and held["hold_required"] and held["mandate_diff"]["changed"]
+    assert (held["callbacks_required"], held["callbacks_confirmed"]) == (2, 0)  # a new payee: two call-backs (F4)
     assert held["email"]["present"] and held["email"]["from_domain"] == ACME["domain"]
     contact = held["callback_contacts"][0]
 
@@ -43,12 +44,23 @@ def test_bank_change_held_callback_confirmed_dual_signed_and_mandate_activated(l
         "contact_id": contact["id"], "outcome": "NO_ANSWER", "spoke_to": "Voicemail", "checklist": {**CHECKS,
         "confirmed_sort_code": False}, "state_version": held["state_version"]}).json()
     assert no_answer["state"] == "HELD" and no_answer["state_version"] == held["state_version"] + 1
-    verified = verifier.post(f"/api/invoices/{held['id']}/callback", json={
+    first = verifier.post(f"/api/invoices/{held['id']}/callback", json={
         "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Jo Example", "checklist": CHECKS,
         "notes": "Confirmed the change of bank", "state_version": no_answer["state_version"]})
+    assert first.status_code == 200, first.text
+    first = first.json()
+    assert first["state"] == "HELD" and (first["callbacks_required"], first["callbacks_confirmed"]) == (2, 1)
+    own = clerk_client.post(f"/api/invoices/{held['id']}/callback", json={  # the uploader cannot confirm
+        "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Jo Example", "checklist": CHECKS,
+        "state_version": first["state_version"]})
+    assert own.status_code == 403 and own.json()["error"]["code"] == "SEPARATION_OF_DUTIES"
+    verified = login(approver2).post(f"/api/invoices/{held['id']}/callback", json={
+        "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Sam Example", "checklist": CHECKS,
+        "state_version": first["state_version"]})
     assert verified.status_code == 200, verified.text
     verified = verified.json()
-    assert verified["state"] == "VERIFIED" and [c["outcome"] for c in verified["callbacks"]] == ["NO_ANSWER", "CONFIRMED"]
+    assert verified["state"] == "VERIFIED" and verified["callbacks_confirmed"] == 2
+    assert [c["outcome"] for c in verified["callbacks"]] == ["NO_ANSWER", "CONFIRMED", "CONFIRMED"]
 
     stage1 = clerk_client.post(f"/api/invoices/{held['id']}/approvals", json={
         "stage": 1, "decision": "APPROVE", "password": clerk.password, "totp_code": clerk.next_totp(clock),
@@ -70,7 +82,8 @@ def test_bank_change_held_callback_confirmed_dual_signed_and_mandate_activated(l
     assert statuses == {1: ("SUPERSEDED", "HISTORICAL_IMPORT"), 2: ("ACTIVE", "INVOICE")}
     assert supplier["active_mandate"]["account_number"] == "****7788"
     actions = [e["action"] for e in login(auditor).get(f"/api/invoices/{held['id']}/audit").json()]
-    assert actions.count("callback.recorded") == 2 and actions.count("approval.signed") == 2
+    assert actions.count("callback.recorded") == 3 and actions.count("approval.signed") == 2
+    assert actions.count("callback.denied") == 1  # the uploader's attempt is on the record
 
 
 @pytest.mark.security

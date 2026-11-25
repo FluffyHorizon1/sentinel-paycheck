@@ -1,4 +1,10 @@
-"""``user_signing_key`` repository (per-user Ed25519 approval keys, private half password-wrapped)."""
+"""``user_signing_key`` repository (per-user Ed25519 approval keys, private half password-wrapped).
+
+Since migration 0011 every live key carries a server certificate (``certificate``, ``cert_key_id``); the
+``signing_key_guard`` trigger keeps ``user_id``, ``public_key``, ``created_at`` and the certificate immutable and
+makes revocation final. ``created_at`` is written explicitly (the application clock, which the certificate
+covers) rather than left to the column default.
+"""
 
 from __future__ import annotations
 
@@ -23,6 +29,9 @@ class SigningKeyRow:
     wrap_key_id: str
     created_at: datetime
     revoked_at: datetime | None
+    certificate: bytes | None = field(default=None, repr=False)
+    cert_key_id: str | None = None
+    owner_public_id: str | None = None  # app_user.public_id of user_id - the identity the certificate names
 
     def envelope(self) -> WrappedSigningKey:
         return WrappedSigningKey(
@@ -47,6 +56,9 @@ def _row(row: dict[str, Any] | None) -> SigningKeyRow | None:
         wrap_key_id=row["wrap_key_id"],
         created_at=row["created_at"],
         revoked_at=row["revoked_at"],
+        certificate=bytes(row["certificate"]) if row["certificate"] is not None else None,
+        cert_key_id=row["cert_key_id"],
+        owner_public_id=row["owner_public_id"],
     )
 
 
@@ -54,8 +66,10 @@ def get_active(conn: psycopg.Connection[Any], user_id: int) -> SigningKeyRow | N
     return _row(
         fetch_one(
             conn,
-            "SELECT signing_key_id, user_id, public_key, wrapped_private_key, kdf_salt, kdf_params, wrap_key_id, "
-            "created_at, revoked_at FROM user_signing_key WHERE user_id = %s AND revoked_at IS NULL",
+            "SELECT k.signing_key_id, k.user_id, k.public_key, k.wrapped_private_key, k.kdf_salt, k.kdf_params, "
+            "k.wrap_key_id, k.created_at, k.revoked_at, k.certificate, k.cert_key_id, u.public_id::text AS owner_public_id "
+            "FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
+            "WHERE k.user_id = %s AND k.revoked_at IS NULL",
             (user_id,),
         )
     )
@@ -66,19 +80,35 @@ def get(conn: psycopg.Connection[Any], signing_key_id: int) -> SigningKeyRow | N
     return _row(
         fetch_one(
             conn,
-            "SELECT signing_key_id, user_id, public_key, wrapped_private_key, kdf_salt, kdf_params, wrap_key_id, "
-            "created_at, revoked_at FROM user_signing_key WHERE signing_key_id = %s",
+            "SELECT k.signing_key_id, k.user_id, k.public_key, k.wrapped_private_key, k.kdf_salt, k.kdf_params, "
+            "k.wrap_key_id, k.created_at, k.revoked_at, k.certificate, k.cert_key_id, u.public_id::text AS owner_public_id "
+            "FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
+            "WHERE k.signing_key_id = %s",
             (signing_key_id,),
         )
     )
 
 
-def insert(conn: psycopg.Connection[Any], user_id: int, wrapped: WrappedSigningKey) -> int:
+def owner_public_id(conn: psycopg.Connection[Any], user_id: int) -> str | None:
+    row = fetch_one(conn, "SELECT public_id::text AS public_id FROM app_user WHERE user_id = %s", (user_id,))
+    return None if row is None else str(row["public_id"])
+
+
+def insert(
+    conn: psycopg.Connection[Any],
+    user_id: int,
+    wrapped: WrappedSigningKey,
+    *,
+    created_at: datetime,
+    certificate: bytes,
+    cert_key_id: str,
+) -> int:
     row = fetch_one(
         conn,
-        "INSERT INTO user_signing_key (user_id, public_key, wrapped_private_key, kdf_salt, kdf_params, wrap_key_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING signing_key_id",
-        (user_id, wrapped.public_key, wrapped.wrapped_private_key, wrapped.kdf_salt, wrapped.kdf_params, wrapped.wrap_key_id),
+        "INSERT INTO user_signing_key (user_id, public_key, wrapped_private_key, kdf_salt, kdf_params, wrap_key_id, "
+        "created_at, certificate, cert_key_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING signing_key_id",
+        (user_id, wrapped.public_key, wrapped.wrapped_private_key, wrapped.kdf_salt, wrapped.kdf_params,
+         wrapped.wrap_key_id, created_at, certificate, cert_key_id),
     )
     if row is None:  # pragma: no cover
         raise RuntimeError("signing key insert returned no row")

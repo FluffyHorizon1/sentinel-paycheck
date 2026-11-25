@@ -107,9 +107,11 @@ def test_c_tail_rewritten_with_recomputed_hashes_breaks_the_checkpoint(database,
         su.execute("UPDATE audit_chain_head SET last_hash = %s WHERE singleton", (prev,))
     report = _report(db, keyring, audit_log)
     kinds = _kinds(report)
-    # Every stored hash and link is internally consistent again; only the signed checkpoint exposes the rewrite.
+    # Every stored hash and link is internally consistent again; only the signed checkpoint and the per-event MACs
+    # (the rewriter does not hold the key ring) expose the rewrite.
     assert "hash_mismatch" not in kinds and "link_broken" not in kinds and "gap" not in kinds
     assert any(p.kind == "checkpoint_mismatch" and p.seq == checkpoint.seq for p in report.problems)
+    assert sorted(p.seq for p in report.problems if p.kind == "mac_invalid") == list(range(4, 11))
     assert report.last_checkpoint_seq is None
 
 

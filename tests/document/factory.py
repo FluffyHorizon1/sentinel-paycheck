@@ -525,3 +525,85 @@ def incremental_overlay(
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Ground truth for redaction regions
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def printed_boxes(pdf: bytes, needle: str) -> list[tuple[float, float, float, float]]:
+    """Normalised boxes (top-left origin) of every occurrence of ``needle`` - whole words on one line - on page 1,
+    read with pdfplumber directly (independent of the parser's own text-layer code)."""
+    import pdfplumber
+
+    with pdfplumber.open(io.BytesIO(pdf)) as doc:
+        page = doc.pages[0]
+        width, height = float(page.width), float(page.height)
+        words = page.extract_words(x_tolerance=1.5, y_tolerance=2)
+    parts = needle.split()
+    out: list[tuple[float, float, float, float]] = []
+    for i in range(len(words) - len(parts) + 1):
+        run = words[i : i + len(parts)]
+        if [w["text"] for w in run] == parts and len({round(w["top"]) for w in run}) == 1:
+            out.append((min(w["x0"] for w in run) / width, min(w["top"] for w in run) / height,
+                        max(w["x1"] for w in run) / width, max(w["bottom"] for w in run) / height))
+    return out
+
+
+def box_inside(inner, outer, tol: float = 2e-5) -> bool:
+    """``inner`` lies within ``outer`` (normalised boxes; ``tol`` absorbs the contract's 5-decimal rounding)."""
+    return (outer[0] <= inner[0] + tol and outer[1] <= inner[1] + tol and inner[2] <= outer[2] + tol
+            and inner[3] <= outer[3] + tol)
+
+
+def padded_rect(box, width: int, height: int) -> tuple[int, int, int, int]:
+    """Test oracle for the redaction geometry, written out from the specification rather than imported: a normalised
+    box padded by max(4 px, ceil(0.35 x its pixel height)) on every side, inclusive pixel edges, clamped."""
+    import math
+
+    x0, y0, x1, y1 = box
+    pad = max(4, math.ceil(0.35 * (y1 - y0) * height))
+    return (max(0, math.floor(x0 * width) - pad), max(0, math.floor(y0 * height) - pad),
+            min(width - 1, math.ceil(x1 * width) + pad), min(height - 1, math.ceil(y1 * height) + pad))
+
+
+CONFIDENTIAL = frozenset({"sort_code", "account_number", "iban", "account_name", "phone", "email"})
+
+
+def redaction_problems(analysis) -> list[str]:
+    """Pixel-level check of ``analysis.redacted_page_images`` against ``analysis.page_images`` (empty = correct).
+
+    Every sensitive region and every located confidential field box must be solid black including its padding, and
+    every other pixel must equal the preview's: same dimensions, nothing else changed.
+    """
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    extraction = analysis.extraction
+    if len(analysis.redacted_page_images) != len(analysis.page_images) or not analysis.page_images:
+        return ["one redacted preview per page"]
+    problems = []
+    for page, (preview_png, redacted_png) in enumerate(zip(analysis.page_images, analysis.redacted_page_images,
+                                                           strict=True)):
+        preview, redacted = Image.open(io.BytesIO(preview_png)), Image.open(io.BytesIO(redacted_png))
+        if preview.size != redacted.size:
+            problems.append(f"page {page}: dimensions differ")
+            continue
+        width, height = preview.size
+        boxes = [r.bbox for r in extraction.sensitive_regions if r.page == page]
+        boxes += [f.bbox for name, f in extraction.fields.items()
+                  if name.value in CONFIDENTIAL and f.page == page and f.bbox is not None]
+        mask_image = Image.new("L", (width, height), 0)
+        draw = ImageDraw.Draw(mask_image)
+        for box in boxes:
+            draw.rectangle(padded_rect(box, width, height), fill=255)
+        mask = np.asarray(mask_image) > 0
+        before, after = np.asarray(preview.convert("RGB")), np.asarray(redacted.convert("RGB"))
+        if not (after[mask] == 0).all():
+            problems.append(f"page {page}: a padded box is not solid black")
+        if not (after[~mask] == before[~mask]).all():
+            problems.append(f"page {page}: pixels outside the boxes changed")
+        if boxes and not (before[mask] != 0).any():
+            problems.append(f"page {page}: nothing was printed under the boxes")  # the check would be vacuous
+    return problems

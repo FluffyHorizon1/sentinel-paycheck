@@ -4,7 +4,8 @@ import { findDialog, freshCode, IDS, MOCK_PASSWORD, renderApp } from '../../test
 
 describe('409 STATE_CONFLICT handling', () => {
   it('closes the callback dialog, reloads the invoice and explains, then the retry succeeds', async () => {
-    const { user, server } = renderApp(`/invoices/${IDS.invoices.lookalike}`, { as: 'clerk.amy' });
+    // Amy uploaded this invoice, so a colleague makes the call-back.
+    const { user, server } = renderApp(`/invoices/${IDS.invoices.lookalike}`, { as: 'clerk.dan' });
     await screen.findByRole('heading', { level: 1, name: 'Invoice ACM-1047' });
     const before = server.db.invoices.find((inv) => inv.id === IDS.invoices.lookalike)?.state_version;
 

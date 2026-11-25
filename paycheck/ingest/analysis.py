@@ -22,8 +22,25 @@ transaction, with the invoice row locked):
    (T03/C06) independent of the model and of future rule changes; DB-8 and the batch-item trigger (DB-5) enforce
    the same property in SQL (an unverified mandate can neither be activated without a confirmed call-back nor be
    paid).
+
+   Only a *verified* ACTIVE mandate counts (finding F1): one whose signed activation does not verify
+   (:func:`paycheck.policy.activation.activation_problems`) is treated as no mandate - the invoice is held, the
+   incoming details become a new proposal, the behavioural history sees no mandate (R2) - and
+   ``security.signature_invalid`` is appended.
+
+   Policy floor P-2 (finding F3): an invoice whose payee is an ACTIVE mandate that has **never been paid** (no
+   other BATCHED invoice or batch item for it; historical imports count) is held too, with reason
+   ``UNPROVEN_MANDATE`` that the checker must acknowledge. That catches supplier-page (manual/onboarding)
+   activations and ghost suppliers at their first payment. P-1 and P-2 holds need two independent call-backs
+   (finding F4, :mod:`paycheck.policy.records`).
+
+   Mandates proposed while an operator corrects fields are attributed to that operator (``proposer_id``, F5).
+4. An e-mail vouches only for its own attachments (finding F9): when the provenance report lists attachment
+   digests and the document is not among them, the e-mail is ignored for matching and features (``provenance``
+   ``None``) and reason ``DOCUMENT_NOT_IN_EMAIL`` is added. An empty list (older analyser) means "unknown" and
+   changes nothing.
 3. builds leakage-free history *as of the invoice's ``submitted_at``* and the feature vector, scores it with the
-   signed model (or rules only) and persists the assessment.
+   signed model (or rules only) and persists the assessment (with the policy reasons of P-2 and F9).
 
 Evidence rows are written once per artefact (``document_analysis`` per stored file, ``email_authentication`` per
 message; byte-identical re-uploads reuse them). Both are PII-free: field values are never copied into
@@ -50,6 +67,8 @@ from paycheck.contracts import (
     InvoiceContext,
     InvoiceState,
     ProvenanceReport,
+    ReasonCode,
+    ReasonDetail,
     RiskAssessment,
 )
 from paycheck.crypto.blind_index import bank_account_index
@@ -59,6 +78,7 @@ from paycheck.features import build_features
 from paycheck.ledger import repository as repo
 from paycheck.ledger.history import history_for
 from paycheck.ledger.matching import MatchMethod, match_supplier
+from paycheck.policy.activation import activation_problems, activation_verified
 from paycheck.policy.assessment import persist_assessment, supersede_assessment
 from paycheck.policy.audit_events import AuditEvents
 from paycheck.policy.context import WorkflowContext
@@ -189,10 +209,11 @@ class PayeeResolution:
     mandate_id: int | None
     kind: PayeeKind
     changed: bool  # incoming details are not the supplier's verified (ACTIVE) mandate
+    unproven: bool = False  # ACTIVE payee never paid before (policy P-2)
 
     @property
     def requires_callback(self) -> bool:
-        return self.kind == "proposed"
+        return self.kind == "proposed" or self.unproven
 
 
 def resolve_payee(
@@ -204,27 +225,43 @@ def resolve_payee(
     incoming: BankDetails,
     events: AuditEvents,
     at: datetime,
+    proposer_id: int | None = None,
 ) -> PayeeResolution:
-    """Decide which mandate the invoice would pay (table in the module docstring)."""
+    """Decide which mandate the invoice would pay (table in the module docstring). ``proposer_id`` (default: the
+    uploader) is recorded as the proposer of a new mandate - the operator who typed the details when correcting."""
     if supplier_id is None:
         return PayeeResolution(None, "none", changed=not incoming.is_empty())
     # Lock order invoice -> supplier (as in stage-2 activation): concurrent analyses of the same new details then
     # find each other's proposal instead of creating two, and mandate activation cannot interleave.
     repo.get_supplier(conn, supplier_id, for_update=True)
     active = repo.active_mandate(conn, supplier_id)
+    if active is not None:
+        problems = activation_problems(conn, context, active)
+        if problems:  # F1: an activation that does not verify is no mandate at all
+            codes: list[str | int | bool | None] = list(problems)
+            events.add("security.signature_invalid", actor_user_id=None, object_type="mandate",
+                       object_id=active.public_id,
+                       details={"problems": codes, "stage": "ingestion", "invoice_id": invoice.public_id})
+            active = None
+
+    def verified_active(mandate: repo.MandateRow) -> PayeeResolution:
+        unproven = not repo.mandate_paid_before(conn, mandate.mandate_id, excluding_invoice_id=invoice.invoice_id)
+        return PayeeResolution(mandate.mandate_id, "active", False, unproven=unproven)
+
     if incoming.is_empty():
-        return PayeeResolution(active.mandate_id, "active", False) if active else PayeeResolution(None, "none", False)
+        return verified_active(active) if active else PayeeResolution(None, "none", False)
     if active is not None and incoming.same_account_as(repo.decrypt_mandate(context.keyring, active)):
-        return PayeeResolution(active.mandate_id, "active", False)
+        return verified_active(active)
     bidx = bank_account_index(context.keyring, incoming)
     if bidx is not None:
         pending = repo.proposed_mandate_with_account(conn, supplier_id, bidx)
         if pending is not None:
             return PayeeResolution(pending.mandate_id, "proposed", True)
+    proposer = proposer_id if proposer_id is not None else invoice.uploaded_by
     mandate = repo.insert_mandate(conn, context.keyring, supplier_id=supplier_id, details=incoming, status="PROPOSED",
-                                  source="INVOICE", proposed_by=invoice.uploaded_by, proposed_at=at)
+                                  source="INVOICE", proposed_by=proposer, proposed_at=at)
     supplier = repo.get_supplier(conn, supplier_id)
-    events.add("mandate.proposed", actor_user_id=invoice.uploaded_by, object_type="mandate", object_id=mandate.public_id,
+    events.add("mandate.proposed", actor_user_id=proposer, object_type="mandate", object_id=mandate.public_id,
                details={"supplier_id": supplier.public_id if supplier else None, "invoice_id": invoice.public_id,
                         "version": mandate.version, "source": "INVOICE"})
     return PayeeResolution(mandate.mandate_id, "proposed", True)
@@ -270,18 +307,37 @@ def assess_invoice(
     provenance: ProvenanceReport | None,
     events: AuditEvents,
     at: datetime,
+    proposer_id: int | None = None,
 ) -> AssessmentOutcome:
-    """Steps 1-3 of the module docstring for a *locked* invoice; persists the new assessment."""
+    """Steps 1-4 of the module docstring for a *locked* invoice; persists the new assessment."""
+    policy_reasons: list[ReasonDetail] = []
+    if provenance is not None and provenance.attachment_sha256 and (
+            extraction.file_sha256.lower() not in {d.lower() for d in provenance.attachment_sha256}):
+        provenance = None  # F9: the e-mail does not vouch for a document it did not carry
+        policy_reasons.append(ReasonDetail(code=ReasonCode.DOCUMENT_NOT_IN_EMAIL, contribution=0.0, source="rule",
+                                           detail="policy: e-mail ignored"))
     match = match_supplier(conn, provenance=provenance, extraction=extraction, as_of=invoice.submitted_at)
     supplier_id = match.supplier_id if match else None
     incoming = extraction.bank_details()
-    payee = resolve_payee(conn, context, invoice=invoice, supplier_id=supplier_id, incoming=incoming, events=events, at=at)
+    payee = resolve_payee(conn, context, invoice=invoice, supplier_id=supplier_id, incoming=incoming, events=events, at=at,
+                          proposer_id=proposer_id)
     history = history_for(conn, context.keyring, supplier_id, as_of=invoice.submitted_at,
-                          incoming_payee=None if incoming.is_empty() else incoming, exclude_invoice_id=invoice.invoice_id)
+                          incoming_payee=None if incoming.is_empty() else incoming, exclude_invoice_id=invoice.invoice_id,
+                          mandate_verified=lambda mandate: activation_verified(conn, context, mandate))
     invoice_context = InvoiceContext(submitted_at=invoice.submitted_at, local_timezone=context.settings.timezone,
                                      high_value_threshold_pence=context.settings.high_value_threshold_pence)
     features = build_features(provenance=provenance, extraction=extraction, history=history, context=invoice_context)
     assessment = assess(features, context.model, default_hold_threshold=context.default_hold_threshold)
+    acknowledgements = set(assessment.acknowledgements_required)
+    if payee.unproven:  # P-2: first payment to these bank details
+        policy_reasons.insert(0, ReasonDetail(code=ReasonCode.UNPROVEN_MANDATE, contribution=1.0, source="rule",
+                                              detail="policy P-2: no payment has been made to this mandate"))
+        acknowledgements.add(ReasonCode.UNPROVEN_MANDATE)
+    if policy_reasons:
+        assessment = assessment.model_copy(update={
+            "reasons": (*policy_reasons, *assessment.reasons),
+            "acknowledgements_required": tuple(sorted(acknowledgements, key=lambda code: code.value)),
+        })
     supersede_assessment(conn, invoice.current_assessment_id, at=at)
     assessment_id = persist_assessment(conn, invoice_id=invoice.invoice_id, features=features, assessment=assessment,
                                        assessed_at=at)

@@ -7,6 +7,7 @@ import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { ReasonCode } from '../../api/contracts';
 import type { EmailAuthView } from '../../api/types';
+import { createMockServer } from '../../mocks/server';
 import { findDialog, IDS, renderApp } from '../../test/render';
 import { EmailTab } from './EmailTab';
 
@@ -139,3 +140,45 @@ describe('reason codes newer than this build', () => {
     expect(box).toHaveAccessibleDescription(/does not describe yet/);
   });
 });
+
+describe('email authentication ignored for a document that was not attached to the email', () => {
+  it('says so before the results, and marks the tab and the results table', async () => {
+    const { user } = renderApp(`/invoices/${IDS.invoices.threshold}`, { as: 'clerk.dan' });
+    await screen.findByRole('heading', { level: 1, name: 'Invoice KIT-7790' });
+    const tab = screen.getByRole('tab', { name: /Email authentication/ });
+    expect(tab).toHaveTextContent('Ignored');
+    await user.click(tab);
+    expect(screen.getByText('The invoice document was not attached to this email')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: /not applied to the invoice document/ })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: 'Document not attached to the email' })).toBeInTheDocument();
+  });
+});
+
+describe('account holder name masked by default', () => {
+  it('appears in full only after an audited reveal', async () => {
+    const { user } = renderApp(`/invoices/${IDS.invoices.lookalike}?tab=mandate`, { as: 'clerk.amy' });
+    const table = await screen.findByRole('table', { name: /Ledger mandate/ });
+    expect(table.textContent).not.toContain('OFFICE SUPPLIES');
+    expect(within(table).getByRole('row', { name: /Account name/ }).textContent).toContain('A*** O***** S*******');
+
+    await user.click(screen.getAllByRole('button', { name: 'Reveal for verification' })[0]!);
+    const dialog = within(await findDialog('Reveal bank details for verification'));
+    await user.click(dialog.getByRole('radio', { name: /Verifying the payment details/ }));
+    await user.click(dialog.getByRole('button', { name: 'Reveal and record access' }));
+    await screen.findByText('Full bank details are visible');
+    expect(screen.getByRole('table', { name: /Ledger mandate/ }).textContent).toContain('ACME OFFICE SUPPLIES LTD');
+  });
+});
+
+describe('audit chain: events the application did not write', () => {
+  it('names a MAC failure as tampering', async () => {
+    const server = createMockServer();
+    server.setTampered(true);
+    const { user } = renderApp('/audit', { as: 'auditor.sam', server });
+    await screen.findByRole('heading', { level: 1, name: 'Security audit' });
+    await user.click(screen.getByRole('button', { name: 'Verify the chain now' }));
+    expect(await screen.findByText(/At least one event was not written by PayCheck/)).toBeInTheDocument();
+    expect(screen.getByText(/Event was not written by PayCheck \(its authentication code is invalid\)/)).toBeInTheDocument();
+  });
+});
+

@@ -6,7 +6,8 @@ All routes are under `/api`. The React console is served from `/` by the same or
 ## Session, CSRF and transport protocol
 
 * **Session cookie** `__Host-paycheck_session` — opaque 256-bit random token, `Secure; HttpOnly; SameSite=Strict;
-  Path=/`. The server stores only `SHA-256(token)`. Idle timeout 15 min, absolute 8 h; sessions that are not yet
+  Path=/`. The server stores only `HMAC-SHA-256(k, token)` with a key-ring key, so neither a database reader nor
+  a database writer can produce a working session. Idle timeout 15 min, absolute 8 h; sessions that are not yet
   `mfa_verified` (including `password_change_required` after MFA) die `session_pre_mfa_minutes` (15) after login.
   The token is **rotated** on every stage change and on every password change to prevent session fixation; a login
   always starts a new session.
@@ -69,12 +70,12 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | POST | `/api/auth/password` | any; stage `password_change_required` | `PasswordChangeRequest` | 204 | re-wraps (or creates) the signing key; revokes other sessions; rotates this session (fetch `GET /auth/session` for the new CSRF token); from `password_change_required` continues to `mfa_verified` (second factor already passed in this session) or `mfa_enrolment` (no authenticator yet); refused (`403 MFA_REQUIRED`) for an enrolled account whose session has not passed the second factor |
 | GET | `/api/invoices` | C A S | query: `state`, `band`, `q` (invoice no./supplier), `held` (bool), `page`, `page_size`≤100, `sort` (`risk`\|`submitted`) | `Page[InvoiceSummary]` | default sort: risk desc |
 | POST | `/api/invoices` | C | multipart: `document` (PDF/PNG/JPEG ≤10 MiB), optional `email` (.eml ≤2 MiB) | `UploadResponse` (201) | synchronous analysis (target < 3 s); magic-byte sniffing, never trusts client MIME/filename |
-| GET | `/api/invoices/{id}` | C A S | – | `InvoiceDetail` | bank details masked |
-| GET | `/api/invoices/{id}/pages/{n}` | C A S | query: `view` (`redacted` (default)\|`revealed`) | `image/png` | sandbox-rendered preview, 0-based `n`; raw PDF is never served; confidential regions blacked out unless `view=revealed` (see *Page previews and reveals*) |
+| GET | `/api/invoices/{id}` | C A S | – | `InvoiceDetail` | bank details masked, the account name too (first letter of each word); `callbacks_required` (2 for a payee change or the first payment to a mandate, 1 for any other hold, else 0) and `callbacks_confirmed` (independent confirmers so far); `mandate_diff.ledger` shows only a mandate whose signed activation verifies |
+| GET | `/api/invoices/{id}/pages/{n}` | C A S | query: `view` (`redacted` (default)\|`revealed`) | `image/png` | sandbox-rendered preview, 0-based `n`; raw PDF is never served; the redacted rendering unless `view=revealed`; `404` if the document has no redacted preview (see *Page previews and reveals*) |
 | POST | `/api/invoices/{id}/reveal` | C A | `RevealRequest` | `RevealResponse` | audited read (`bank_details.revealed`), rate-limited (`429` + `Retry-After`); `callback_contacts` only for purpose `callback` |
-| POST | `/api/invoices/{id}/fields/{field}` | C | `FieldCorrectionRequest` | `InvoiceDetail` | invalidates approvals/callbacks, re-scores |
-| POST | `/api/invoices/{id}/callback` | C A | `CallbackRequest` | `InvoiceDetail` | `contact_id` must be a number on file; `CONFIRMED` needs every checklist item; `DENIED` → REJECTED + security event |
-| POST | `/api/invoices/{id}/approvals` | stage 1: C A; stage 2: A | `ApprovalRequest` | `InvoiceDetail` | step-up; Ed25519 signature over the canonical statement; SoD enforced in API and DB |
+| POST | `/api/invoices/{id}/fields/{field}` | C | `FieldCorrectionRequest` | `InvoiceDetail` | invalidates approvals/callbacks, re-scores; a mandate proposed by the correction is the corrector's (`proposed_by`, `mandate.proposed` actor); whoever corrected a payee, amount or supplier field cannot give stage 2 |
+| POST | `/api/invoices/{id}/callback` | C A | `CallbackRequest` | `InvoiceDetail` | `contact_id` must be a number on file; `CONFIRMED` needs every checklist item; `CONFIRMED` by the uploader, or a second `CONFIRMED` by the same user for the same payee → `403 SEPARATION_OF_DUTIES` (audited `callback.denied`); a payee change or first payment to a mandate needs two `CONFIRMED` by different users - the invoice stays HELD after the first and moves to VERIFIED after the second; any other hold needs one; `DENIED` → REJECTED + security event |
+| POST | `/api/invoices/{id}/approvals` | stage 1: C A; stage 2: A | `ApprovalRequest` | `InvoiceDetail` | step-up; Ed25519 signature over the canonical statement; SoD enforced in API and DB (`403 SEPARATION_OF_DUTIES`): the stage-2 approver is not the stage-1 approver, the uploader, a call-back confirmer or a corrector of payee/amount/supplier fields; `409 STATE_CONFLICT` while the required call-backs are missing; the stage-2 approval of an invoice with a PROPOSED payee also signs that mandate's activation (same step-up) |
 | POST | `/api/invoices/{id}/reject` | C A | `RejectRequest` | `InvoiceDetail` | |
 | POST | `/api/invoices/{id}/reanalyse` | C | `{"state_version": int}` | `InvoiceDetail` | only from ANALYSIS_FAILED |
 | GET | `/api/invoices/{id}/audit` | C A S | – | `list[AuditEventView]` | events for this invoice; permission `invoice.audit.read` |
@@ -82,10 +83,10 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | GET | `/api/suppliers/{id}` | C A S | – | `SupplierDetail` | |
 | POST | `/api/suppliers` | C A | `SupplierCreateRequest` | `SupplierDetail` (201) | |
 | POST | `/api/suppliers/{id}/mandates` | C A | `MandateProposalRequest` | `SupplierDetail` | creates PROPOSED (MANUAL/ONBOARDING) mandate |
-| POST | `/api/suppliers/{id}/mandates/{mandate_id}/activate` | A | `MandateActivationRequest` | `SupplierDetail` | step-up; activator ≠ proposer (DB-8) |
+| POST | `/api/suppliers/{id}/mandates/{mandate_id}/activate` | A | `MandateActivationRequest` | `SupplierDetail` | step-up; activator ≠ proposer (DB-8); the activator signs the activation statement (Ed25519, own certified key); the mandate's first invoice is held (`UNPROVEN_MANDATE`) for two independent call-backs |
 | GET | `/api/exports` | A S | – | `list[ExportView]` | |
-| POST | `/api/exports` | A | `ExportCreateRequest` | `ExportView` (201) | step-up; re-verifies every approval signature and mandate before writing the file |
-| GET | `/api/exports/{id}/file` | A | – | `text/csv` attachment | formula-injection-safe CSV |
+| POST | `/api/exports` | A | `ExportCreateRequest` | `ExportView` (201) | step-up; re-verifies, per invoice, both approval signatures (certified key of the approver, valid when signed) and statements, dual control and SoD, the required call-backs and the payee mandate's signed activation; any failure refuses the whole batch with `500 INTEGRITY_FAILURE` and `security.signature_invalid` (`stage: export`) per invoice; the file is AES-256-GCM encrypted at rest |
+| GET | `/api/exports/{id}/file` | A | – | `text/csv` attachment | formula-injection-safe CSV, decrypted and re-verified (ciphertext digest, GCM tag bound to the batch, plaintext SHA-256, manifest signature) before serving - otherwise `500 INTEGRITY_FAILURE` + `security.signature_invalid` (`stage: download`); `404` once retention (`payment_export`, 90 days) deleted the file - batch, manifest and signature remain |
 | GET | `/api/exports/{id}/signature` | A S | – | `application/json` `{manifest, signature_b64, public_key_b64}` | |
 | GET | `/api/audit/events` | S | query: `action`, `object_type`, `object_id`, `actor`, `since`, `until`, `page`, `page_size` | `Page[AuditEventView]` | |
 | GET | `/api/audit/verify` | S | – | `ChainVerificationView` | full chain + checkpoint verification |
@@ -103,10 +104,12 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 
 ## Page previews and reveals
 
-* `GET /api/invoices/{id}/pages/{n}` (default `view=redacted`): the stored sandbox preview with every confidential
-  region painted black **in the image bytes** - the boxes of the extracted sort code, account number, IBAN, account
-  name, phone and e-mail fields plus the sensitive regions recorded by the document analysis (every candidate value,
-  all phone numbers and e-mail addresses, the bank-details block), padded. Only regions the analysis located are
+* `GET /api/invoices/{id}/pages/{n}` (default `view=redacted`): the preview with every confidential region painted
+  black **in the image bytes** - the boxes of the extracted sort code, account number, IBAN, account name, phone and
+  e-mail fields plus the sensitive regions recorded by the document analysis (every candidate value, all phone
+  numbers and e-mail addresses, the bank-details block), padded. It is rendered inside the document sandbox and stored
+  at ingestion; the API serves the stored bytes and never decodes an image. A document without a stored redacted
+  preview gives `404 NOT_FOUND` ("preview unavailable"), never the original. Only regions the analysis located are
   redacted. Response header `X-PayCheck-View: redacted`.
 * `view=revealed`: the unredacted preview, only for a holder of `invoice.reveal` whose own `bank_details.revealed`
   event for this invoice is at most `reveal_ttl_seconds` old (setting, default 120 - the same `expires_in_seconds`
@@ -129,7 +132,9 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 `callback.recorded`, `approval.signed`, `approval.invalidated`, `invoice.rejected`, `mandate.proposed`,
 `mandate.activated`, `mandate.superseded`, `mandate.rejected`, `export.created`, `export.downloaded`,
 `audit.checkpoint.created`, `audit.verified`, `retention.purged`, `security.callback_denied`,
-`security.signature_invalid`; workflow additionally: `invoice.reanalysis_requested`, `approval.denied`,
+`security.signature_invalid` (`stage`: `ingestion` - an ACTIVE mandate whose signed activation does not
+verify, treated as no mandate -, `export` or `download`); workflow additionally: `invoice.reanalysis_requested`,
+`approval.denied`, `callback.denied`, `export.download_refused`,
 `mandate.activation_denied`, `bank_details.reveal_refused`, `bank_details.page_revealed`,
 `bank_details.page_reveal_refused`, `supplier.created`, `ledger.seeded`, `ledger.historical_import`,
 `security.model_rejected`; security core additionally: `access.denied`, `admin.sod.denied`, `admin.user.unlocked`,

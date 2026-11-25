@@ -14,6 +14,7 @@ here logs or persists them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -116,12 +117,15 @@ def history_for(
     as_of: datetime,
     incoming_payee: BankDetails | None,
     exclude_invoice_id: int | None = None,
+    mandate_verified: Callable[[repo.MandateRow], bool] | None = None,
 ) -> SupplierHistory:
     """Everything the feature builder may know about ``supplier_id`` at ``as_of`` (see the module docstring).
 
     * prior invoices: the last :data:`MAX_PRIORS` non-rejected invoices with an amount, most recent first, each
       with the blind index of its payee account (never plaintext);
-    * active mandate *as of* ``as_of`` (activated before it, not yet superseded), decrypted in memory;
+    * active mandate *as of* ``as_of`` (activated before it, not yet superseded), decrypted in memory - unless
+      ``mandate_verified`` rejects it (its signed activation does not verify, finding F1): then the supplier is
+      treated as having **no** verified mandate (feature ``no_active_mandate``, rule R2 holds);
     * ``payee_seen_with_other_supplier``: the incoming payee's account blind index appears in a mandate of any
       status (REJECTED fraud proposals included) of any *other* supplier, proposed before ``as_of`` - the mule
       signal of rule R7. Undefined (``False``) for an unmatched invoice: "another supplier" needs a supplier,
@@ -141,6 +145,8 @@ def history_for(
         if e164 is not None and e164 not in phones:
             phones.append(e164)
     mandate = repo.mandate_active_at(conn, supplier_id, as_of)
+    if mandate is not None and mandate_verified is not None and not mandate_verified(mandate):
+        mandate = None
     active = repo.decrypt_mandate(keyring, mandate) if mandate is not None else None
     seen_elsewhere = False
     if incoming_payee is not None:

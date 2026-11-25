@@ -8,7 +8,7 @@ criterion and what evidence backs the claim. It is an engineering self-assessmen
 
 | Check | What it covers | Where |
 |---|---|---|
-| axe-core 4.14 (jsdom), gate = 0 serious/critical | 30 tests: 20 routed views (queue, invoice tabs, page-check alerts, extraction review, upload, suppliers, payments, analytics, audit, admin, account, help, "no access"), sign-in (clean and with errors), forced password change (clean and with errors), MFA verify and enrolment, approval/callback/reveal dialogs, high-contrast theme | `src/test/a11y.test.tsx` |
+| axe-core 4.14 (jsdom), gate = 0 serious/critical | 32 tests: 22 routed views (queue, invoice tabs, page-check alerts, call-back progress with greyed-out actions, e-mail ignored for an unattached document, extraction review, upload, suppliers, payments, analytics, audit, admin, account, help, "no access"), sign-in (clean and with errors), forced password change (clean and with errors), MFA verify and enrolment, approval/callback/reveal dialogs, high-contrast theme | `src/test/a11y.test.tsx` |
 | Contrast proof from the shipped tokens | 51 foreground/background pairs × 2 themes: text ≥ 4.5:1, UI and graphics ≥ 3:1 (axe cannot compute contrast without layout) | `tests/design/token-contrast.test.ts` |
 | Real Chrome (playwright-core) | reflow at 320 CSS px (sign-in, queue, invoice, password change), visible focus ring, no console errors through the main journeys, production CSP | `tests/e2e/smoke.test.ts` |
 | Behavioural tests | focus management, error summaries, live-region announcements, idle warning and extension, paste into code fields, keyboard operation of the scatter plot and queue | `src/**/*.test.tsx` |
@@ -85,7 +85,7 @@ Windows forced-colours mode on real hardware (CSS support is present but was onl
 
 | SC | Level | Status | How it is met |
 |---|---|---|---|
-| 4.1.2 Name, role, value | A | Met | Native elements first; ARIA only where needed (tabs, `aria-pressed` toggles, `alertdialog` for the idle warning), checked by axe. |
+| 4.1.2 Name, role, value | A | Met | Native elements first; ARIA only where needed (tabs, `aria-pressed` toggles, `alertdialog` for the idle warning), checked by axe. An action separation of duties would refuse for this user (call-back by the uploader or a second confirmation by the same person; the stage-2 signature by the stage-1 maker, the uploader or a call-back confirmer) stays in the tab order as an `aria-disabled` button whose reason is printed beside it and linked with `aria-describedby`. |
 | 4.1.3 Status messages | AA | Met | A shared announcer (polite and assertive live regions, cleared then set so repeats are spoken) announces saves, reveals, re-masking, password changes and conflicts; loading states use `role="status"` and errors `role="alert"`. The password-strength text is a polite live region that changes only when the level changes. |
 
 ## Beyond AA (courtesies)

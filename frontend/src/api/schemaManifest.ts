@@ -67,7 +67,7 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'id', 'supplier', 'invoice_number', 'invoice_date', 'amount_pence', 'currency', 'state', 'risk_score',
     'risk_band', 'hold_required', 'bank_details_changed', 'uploaded_by', 'submitted_at', 'top_reasons',
     'document', 'fields', 'email', 'risk', 'mandate_diff', 'callback_contacts', 'callbacks', 'approvals',
-    'allowed_actions', 'required_acknowledgements', 'state_version',
+    'allowed_actions', 'callbacks_required', 'callbacks_confirmed', 'required_acknowledgements', 'state_version',
   ]),
   RevealRequest: keysOf<T.RevealRequest>()(['purpose']),
   RevealedContactView: keysOf<T.RevealedContactView>()(['id', 'label', 'phone']),
@@ -152,7 +152,7 @@ export const SCHEMA_LITERALS: Readonly<Record<string, readonly string[]>> = {
     'payment_verification', 'callback', 'audit_investigation', 'data_subject_request',
   ]),
   'ChainProblem.kind': literalsOf<T.ChainProblemKind>()([
-    'hash_mismatch', 'link_broken', 'gap', 'checkpoint_invalid', 'checkpoint_mismatch', 'truncated',
+    'hash_mismatch', 'link_broken', 'gap', 'checkpoint_invalid', 'checkpoint_mismatch', 'truncated', 'mac_invalid',
   ]),
   'SupplierSummary.status': literalsOf<T.SupplierStatus>()(['ACTIVE', 'SUSPENDED', 'ARCHIVED']),
   'DiffSegment.op': literalsOf<T.DiffOp>()(['equal', 'replace', 'insert', 'delete']),

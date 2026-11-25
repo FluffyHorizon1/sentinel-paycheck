@@ -36,10 +36,22 @@ export interface PyClass {
   members: Map<string, string>;
 }
 
+/** Bracket depth of an annotation (string literals in it never contain brackets in these modules). */
+function openBrackets(text: string): number {
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === '[' || ch === '(') depth += 1;
+    else if (ch === ']' || ch === ')') depth -= 1;
+  }
+  return depth;
+}
+
 export function parseClasses(source: string): Map<string, PyClass> {
   const classes = new Map<string, PyClass>();
   let current: PyClass | null = null;
-  for (const line of source.split('\n')) {
+  const lines = source.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? '';
     const header = /^class (\w+)\(([^)]*)\):/.exec(line);
     if (header) {
       current = { name: header[1] ?? '', bases: (header[2] ?? '').split(',').map((b) => b.trim()).filter(Boolean), fields: new Map(), members: new Map() };
@@ -57,7 +69,15 @@ export function parseClasses(source: string): Map<string, PyClass> {
       continue;
     }
     const field = /^ {4}([a-z_][a-z0-9_]*): (.+)$/.exec(line);
-    if (field && field[1] !== 'model_config') current.fields.set(field[1] ?? '', field[2] ?? '');
+    if (field && field[1] !== 'model_config') {
+      // An annotation may wrap over several lines (e.g. a long Literal[...]): join until the brackets close.
+      let annotation = field[2] ?? '';
+      while (openBrackets(annotation) > 0 && index + 1 < lines.length) {
+        index += 1;
+        annotation += ` ${(lines[index] ?? '').trim()}`;
+      }
+      current.fields.set(field[1] ?? '', annotation);
+    }
   }
   return classes;
 }

@@ -6,8 +6,8 @@ middleware,__init__}.py`, `paycheck/api/routes/{__init__,auth,admin,audit}.py`, 
 `db/migrations/0010_password_change_stage.sql`. Shared contracts are used unmodified; the lead applied my first
 round of requested changes (migration `0002_hardening.sql`, `Settings.trusted_proxies` /
 `session_pre_mfa_minutes`, package data, the `password_change_required` stage in `schemas.py`) and they are
-implemented here (section 9); round 3 (forced change after MFA for enrolled accounts) is section 10. Remaining
-requests: section 8.
+implemented here (section 9); round 3 (forced change after MFA for enrolled accounts) is section 10; round 4 (the
+independent security review: F2, F6, session minting, SCRAM) is section 11. Remaining requests: section 8.
 
 Reference standard: OWASP ASVS 4.0.3 Level 2 (mapping in section 5); requirement ids are cited in module docstrings.
 
@@ -17,11 +17,11 @@ Reference standard: OWASP ASVS 4.0.3 Level 2 (mapping in section 5); requirement
 |---|---|
 | `auth/passwords.py` | Argon2id (`Settings.password_hash`), rehash-on-verify, dummy-hash verification, NIST SP 800-63B rev. 4 policy, bundled blocklist `auth/data/common_passwords.txt` |
 | `auth/totp.py` | RFC 6238 (HMAC-SHA-1, 6 digits, 30 s, +/-1 step); secret AES-GCM-encrypted with `FieldContext("mfa_totp","secret_ct",<public_id>)`; atomic single-use steps; `otpauth://` URI + local `segno` SVG QR |
-| `auth/sessions.py` | staged sessions, SHA-256-only token storage, rotation (compare-and-swap), idle/absolute/pre-MFA expiry, User-Agent binding, CSRF derivation |
+| `auth/sessions.py` | staged sessions, tokens and CSRF tokens stored only as HMACs under a key-ring key, rotation (compare-and-swap), idle/absolute/pre-MFA expiry, User-Agent binding, CSRF derivation |
 | `auth/lockout.py` | per-account failure budget (reserve-before-check), phantom counters for unknown usernames |
 | `auth/ratelimit.py` | bounded-memory LRU token buckets per client address |
 | `auth/rbac.py` | `Permission`, `ROLE_PERMISSIONS`, `ROUTE_PERMISSIONS` (every API.md route), `PUBLIC_ROUTES`, `STAGE_ROUTES` |
-| `auth/signing.py` | `ApprovalSigningService` = `SigningService` (per-user Ed25519 keys over `user_signing_key`) |
+| `auth/signing.py` | `ApprovalSigningService` = `SigningService`: per-user Ed25519 keys over `user_signing_key`, each certified by the server; `sign_statement` (approval / mandate-activation domains) and `verify_user_signature` |
 | `auth/stepup.py` | `StepUpService` = `StepUpVerifier` (password + fresh TOTP) |
 | `auth/authentication.py` | login / MFA enrolment + verification / logout / password change flows |
 | `auth/provisioning.py` | user administration (shared by admin API, CLI and test helpers) |
@@ -130,7 +130,14 @@ with core.database.transaction() as conn:        # READ COMMITTED (the default)
   are fine; a rollback removes them without a gap. Under REPEATABLE READ/SERIALIZABLE a race fails closed
   (`serialization_failure`), it never forks the chain.
 * **Always append through `AuditLog`**, never by raw `INSERT`: the committed-head bookkeeping that keeps witness
-  lines truthful lives there.
+  lines truthful lives there, and so does the **payload MAC** (`"mac"`: HMAC-SHA-256 under
+  `keyring.subkey("audit-event-mac")` over the canonical payload without it). A row inserted any other way - even
+  with a correct seq, link and hash, which the trigger accepts - is reported by `verify_chain` as `mac_invalid`.
+* **Checkpoints** (`create_checkpoint`, auto-checkpoints) only trust `audit_checkpoint` rows whose signature verifies
+  under the key ring; other rows are ignored and logged at ERROR (`audit checkpoint row N at seq S is not authentic`
+  - wire this into alerting). Before signing a head, the segment since the newest authentic checkpoint is
+  re-verified (links, hashes, structure, columns, MACs): explicit checkpoints raise `IntegrityFailure` if it does not
+  verify, auto-checkpoints log `audit auto-checkpoint skipped` and leave the business transaction alone.
 * **PII guard** - `ValueError` (a programming error -> 500) unless `details` is identifiers only:
   keys `^[a-z0-9_]{1,40}$` and not deny-listed (fragments `password secret token totp csrf cookie iban sort_code
   account_number account_name phone mobile email address postcode birth username display_name ...` and words
@@ -143,15 +150,26 @@ with core.database.transaction() as conn:        # READ COMMITTED (the default)
   audit chain - store it encrypted in the business table and audit its id or SHA-256.
 * `events_for_object(conn, "invoice", public_id)` implements the read side of `GET /api/invoices/{id}/audit`.
 
-### 2.4 Approval signing (`app.state.signing`, `paycheck.interfaces.SigningService`)
+### 2.4 Signing (`app.state.signing`, `paycheck.interfaces.SigningService`)
 
-* `sign_approval(conn, *, user_id, user_public_id, password, statement) -> SignedStatement` signs
-  `b"PAYCHECK-APPROVAL-V1\x00" + statement` (16..8192 bytes, canonical JSON chosen by the workflow) with the user's
-  live key; returns `signing_key_id` and `public_key` for the `approval` row. Wrong password -> `InvalidCredentials`;
-  tampered / foreign envelope -> `IntegrityFailure`. It does **not** count failures - run step-up first. A user
-  still in the forced-change stage has no key yet; they cannot reach approval routes anyway.
-* `verify_approval(*, public_key, statement, signature) -> bool`; `public_key(conn, signing_key_id)` returns the
-  public key of any key, revoked or not, for re-verification on read and before export.
+* `sign_statement(conn, *, user_id, user_public_id, password, domain, statement) -> SignedStatement` signs
+  `domain + b"\x00" + statement` (16..8192 bytes, canonical JSON chosen by the workflow) with the user's live,
+  **server-certified** key; `domain` is `APPROVAL_DOMAIN` (`b"PAYCHECK-APPROVAL-V1"`) or `MANDATE_ACTIVATION_DOMAIN`
+  (`b"PAYCHECK-MANDATE-ACTIVATION-V1"`) from `paycheck.auth.signing` - anything else is `ValueError`. Returns
+  `signing_key_id` and `public_key` for the stored row. Wrong password or no live key -> `InvalidCredentials`;
+  uncertified key or tampered / foreign envelope -> `IntegrityFailure`. It does **not** count failures - run step-up
+  first. `sign_approval(...)` is `sign_statement(domain=APPROVAL_DOMAIN)`. A user still in the forced-change stage has
+  no key yet; they cannot reach approval routes anyway.
+* **`verify_user_signature(conn, *, user_id, signing_key_id, signed_at, domain, statement, signature) -> bool`** is
+  the verifier to use (the workflow's `policy/signatures.py` does): the key belongs to `user_id`, its certificate
+  verifies under the key ring and names that user, `created_at <= signed_at` and `revoked_at IS NULL OR signed_at <
+  revoked_at`, and the signature verifies under `domain`. Never raises for bad input. `public_key(conn, id)` returns
+  a public key only for a certified key (revoked or not); `verify_approval(...)` is the bare Ed25519 check and does
+  not establish whose key it is.
+* `store_new_key(conn, user_id, wrapped, *, now=None)` certifies the key (`created_at` = `now` or the service clock,
+  which the certificate covers - seed tools that backdate history may pass `now`) and inserts it. The
+  `signing_key_guard` trigger keeps owner, public key, creation time and certificate immutable, makes revocation
+  final and refuses keys inserted already revoked.
 * Every user gets a key at their first successful password login - or, if an administrator set the password, at the
   forced password change, so a key is never wrapped with a password someone else knew; password change re-wraps
   it (same key pair); admin MFA reset, password reset and deactivation revoke it (a new pair is created when the user
@@ -234,10 +252,10 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
 
 ## 3. Design decisions
 
-1. **Derived CSRF token.** The schema stores only `SHA-256(csrf)`, yet `GET /auth/session` must hand the token to a
-   reloaded SPA. `csrf = base64url(HMAC-SHA-256(key=session_token, "paycheck-csrf-v1"))`: unpredictable without the
-   HttpOnly cookie, re-derivable without storage, rotates with the session token, and lets the middleware reject
-   forged requests before routing; the dependency still compares against the stored hash (defence in depth).
+1. **Derived CSRF token.** The schema stores only a MAC of the CSRF token, yet `GET /auth/session` must hand the
+   token to a reloaded SPA. `csrf = base64url(HMAC-SHA-256(key=session_token, "paycheck-csrf-v1"))`: unpredictable
+   without the HttpOnly cookie, re-derivable without storage, rotates with the session token, and lets the middleware
+   reject forged requests before routing; the dependency still compares against the stored MAC (defence in depth).
 2. **Reserve-before-check lockout.** The failure counter is incremented atomically *before* Argon2 runs and reset on
    success, so N parallel guesses consume N attempts (test: 12 concurrent attempts, exactly 5 allowed) and no
    database connection is held during hashing. Unknown usernames get the same policy in bounded memory, so `423`
@@ -293,6 +311,35 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
     authenticator - at the start, before any attempt is reserved, and again under the user-row lock. The MFA step
     re-reads the flag inside its transaction, so a reset racing with a login still ends in the forced change.
 
+17. **Server-certified signing keys** (review F2). A stored public key proves nothing when the application role can
+    INSERT keys, so the server certifies every key it creates (Ed25519 by the key ring's `signing-key-certification`
+    key over `{"v":1,"user","public_key","created_at"}`, domain `PAYCHECK-SIGNING-KEY-CERT-V1`) and
+    `verify_user_signature` accepts only certified keys of the stated user within `[created_at, revoked_at)`. The
+    database cannot check Ed25519, so it enforces what it can: immutable identity columns, final revocation, no
+    pre-revoked inserts, "a live key is certified" (migration 0011). Legacy live keys are revoked by the migration;
+    an uncertified live key is never used to sign and is replaced at the next password login
+    (`auth.signing_key.revoked`, reason `certificate_invalid`), so a planted key cannot lock its victim out for long.
+18. **Event MAC inside the payload** (review F6). The hash chain makes rows tamper-evident only relative to a
+    checkpoint; the MAC (key ring purpose `audit-event-mac`) authenticates each event on its own, so forgery by
+    anyone without the key ring is visible immediately (`mac_invalid`) instead of only at the next checkpoint. It
+    lives *inside* the hashed payload, so the trigger contract, the hash chain and the checkpoints are unchanged;
+    MACs are verified under every key id in the ring (rotation-safe).
+19. **Only authentic checkpoints count, and none certifies a tail that does not verify** (review F6). Rows whose
+    signature fails are ignored for "already checkpointed" and for the auto-checkpoint interval, logged at ERROR
+    once per row, and reported by the verifier; migration 0012 drops `UNIQUE (seq)` so a forged row cannot occupy
+    the authentic checkpoint's slot. Lookups examine at most 64 rows (a per-process floor remembers the newest
+    authentic checkpoint) so a flood of forged rows costs bounded work. Before signing, the segment since the
+    newest authentic checkpoint is re-verified, and an authentic checkpoint beyond the head (events removed) also
+    blocks signing; explicit checkpoints fail closed, automatic ones skip and alert (decision 8's trade-off:
+    auditing must not become a lever to stop the business).
+20. **Session tokens stored as keyed MACs** (review, informational). `HMAC(k, token)` / `HMAC(k, "csrf|" + csrf)` with
+    `k = keyring.subkey("session-token-mac")`: with a bare SHA-256 a database writer could insert a session row for a
+    token of their choosing. Rotating the active root key ends all sessions (users sign in again).
+21. **Client-side SCRAM verifier for role passwords** (review). `set_role_password` computes the SCRAM-SHA-256 secret
+    itself (RFC 5802/7677, SASLprep as PostgreSQL applies it, 16-byte random salt, 4096 iterations) and sends only
+    `ALTER ROLE ... PASSWORD 'SCRAM-SHA-256$...'`, so `log_statement = 'ddl'` never records a password. Verified
+    against the RFC 7677 vector and byte-for-byte against libpq's `PQencryptPasswordConn`.
+
 ## 4. Audit-chain integrity and the window of vulnerability
 
 | Attack (database superuser, triggers disabled) | Detected as | Test |
@@ -305,10 +352,15 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
 | truncate below a checkpoint, deleting checkpoint rows too | `truncated` (witness) | `test_e_truncation_below_a_checkpoint_is_detected_even_without_checkpoint_rows` |
 | truncate without rewinding the head / rewind the head only | `truncated` / `link_broken` | `test_e_truncated_tail_without_rewinding_the_head_is_detected`, `test_head_rewound_but_events_kept_is_detected` |
 | tamper with the witness file | `checkpoint_invalid` | `test_tampered_or_malformed_witness_lines_are_reported` |
+| *app-role credentials only:* append a forged event through the trigger (correct seq, link, hash) | `mac_invalid`; no checkpoint certifies it | `test_forged_approval_audit_event_is_reported`, `test_no_checkpoint_certifies_an_event_forged_through_the_trigger` |
+| rewrite an event *after* the newest checkpoint, recomputing hash and head | `mac_invalid`; checkpoints refuse the tail | `test_no_checkpoint_certifies_a_tampered_tail` |
+| *app-role credentials only:* insert unsigned checkpoint rows to suppress real ones | ignored + ERROR log; `checkpoint_invalid` | `test_bogus_checkpoint_no_longer_suppresses_the_real_one`, `test_forged_rows_do_not_count_for_auto_checkpoints`, `test_a_flood_of_forged_rows_cannot_hide_the_last_authentic_checkpoint` |
+| delete events covered by a checkpoint (FKs off) and rewind the head | `truncated`; no new checkpoint is signed | `test_no_checkpoint_is_signed_over_a_truncated_chain` |
 
 **Window of vulnerability.** Events after the newest checkpoint - at most `audit_checkpoint_every` committed events
 plus those of transactions in flight, or everything since the last explicit checkpoint in quiet periods - are
-protected by privileges and triggers only. A database superuser can delete that tail and rewind
+protected by privileges, triggers and their MACs: editing or forging them is detected (`mac_invalid`) unless the
+attacker also holds the key ring, but a database superuser can still *delete* that tail and rewind
 `audit_chain_head` without detection (characterised, deliberately, by
 `test_window_of_vulnerability_tail_after_last_checkpoint_is_not_detectable`). Everything at or before a checkpoint is
 protected cryptographically as long as the checkpoint key (derived from the key ring) and the witness are outside
@@ -335,7 +387,7 @@ database administrators (separation between DBA and application operators).
 | 2.4.5 | not met | no pepper on password hashes (contract change 1) |
 | 2.8.1-2.8.4, 2.8.6 | met | `TotpService`: 30 s steps, encrypted secret, RFC 6238, single use, admin reset |
 | 2.8.5 | met (log) | replays rejected and audited (`auth.mfa.failed`/`auth.stepup.failed` reason `replay`) |
-| 3.1.1, 3.2.1-3.2.4 | met | cookie-only 256-bit CSPRNG tokens, hashed at rest, new session at login, rotation at MFA/password change |
+| 3.1.1, 3.2.1-3.2.4 | met | cookie-only 256-bit CSPRNG tokens, stored only as HMACs under a key-ring key (a database writer cannot mint a session), new session at login, rotation at MFA/password change |
 | 3.3.1, 3.3.2 | met | server-side revocation; 15 min idle / 8 h absolute; pre-MFA 15 min |
 | 3.3.3 | met | other sessions revoked on password change |
 | 3.3.4 | not met | no session listing endpoint in the contract (residual risk 10) |
@@ -345,10 +397,11 @@ database administrators (separation between DBA and application operators).
 | 4.2.2, 13.2.3 | met | Origin allow-list + Fetch Metadata + per-session CSRF token |
 | 4.3.1 | met | admin routes need `mfa_verified` |
 | 6.2.1, 6.2.2, 6.3.1 | met | fail-closed crypto errors, Ed25519/AES-GCM/Argon2id/SHA-256, `secrets` everywhere |
-| 7.1.1, 7.1.2 | met | tokens/passwords never logged; PII guard on the audit chain; query strings not logged |
+| 1.6.1, 6.4.2 | met | user signing keys certified by a key-ring key (planted keys never verify); key material derived per purpose from the key ring, never stored in the database |
+| 7.1.1, 7.1.2 | met | tokens/passwords never logged (database role passwords are sent only as SCRAM verifiers, so DDL logging cannot record them); PII guard on the audit chain; query strings not logged |
 | 7.1.3, 7.1.4, 7.2.1, 7.2.2 | met | every authentication decision and every refused access-control decision audited, with the client network |
 | 7.3.1 | met | access-log path escaping; canonical JSON payloads |
-| 7.3.3 | met | hash chain + signed checkpoints + witness + append-only triggers |
+| 7.3.3 | met | hash chain + per-event MAC + signed checkpoints (forged rows ignored, tails re-verified before signing) + witness + append-only triggers |
 | 7.4.1-7.4.3 | met | generic errors with request id, last-resort handler in the middleware |
 | 8.1.1, 8.2.1 | met | `Cache-Control: no-store` on `/api` |
 | 8.2.3 | met | `Clear-Site-Data` on logout |
@@ -369,10 +422,10 @@ ruff check <security-core paths>; bandit -q -r <security-core paths>; mypy <secu
 semgrep scan --config .semgrep/paycheck.yml <security-core paths>
 ```
 
-* **339 passed** for the command above (80 API, 116 audit, 143 security) plus 4 db, in about 60 s on the shared
-  2-CPU box (time is dominated by the per-test database copy of the root fixture). The other components' suites
-  that log in through the security core (`tests/workflow`, `tests/e2e`, all of `tests/api`) pass too (149).
-* `ruff check` (code and tests), `bandit` (default and CI's `-c pyproject.toml` medium/medium), `mypy` (35 source
+* **367 passed** for the command above (80 API, 124 audit, 163 security) plus 7 db, in about 50 s on the shared
+  2-CPU box (time is dominated by the per-test database copy of the root fixture). The whole tree (`tests`, every
+  component, e2e included) passes too: 2387 passed, 2 skipped.
+* `ruff check` (code and tests), `bandit` (default and CI's `-c pyproject.toml` medium/medium), `mypy` (36 source
   files) and the project's Semgrep rules (1.187: 0 findings, 0 scan errors): clean on every security-core path.
   Semgrep had silently failed to evaluate `middleware.py` (a parenthesised expression as a log-call argument trips
   its `sensitive-value-logged` evaluation); the argument is now a plain name.
@@ -392,10 +445,12 @@ semgrep scan --config .semgrep/paycheck.yml <security-core paths>
 
 ## 7. Residual risks
 
-1. **Window of vulnerability** of the audit tail (section 4).
-2. **Witness and checkpoint key on the application host**: an attacker with both the application host (key ring,
-   witness file) and database superuser rights can rewrite history and re-sign it. Production: HSM/KMS-held
-   checkpoint key or an external signer, and an external WORM witness.
+1. **Window of vulnerability** of the audit tail (section 4): deletion of the uncheckpointed tail by a superuser.
+2. **The key ring is the root of trust**: an attacker with the application host (key ring, witness file) *and*
+   database rights can MAC and re-sign rewritten history, certify planted signing keys and mint sessions - the round-4
+   controls move the boundary from "database credentials" to "key ring", they do not remove it. Production:
+   HSM/KMS-held checkpoint and certification keys (or an external signer), an external WORM witness, and key-ring
+   access separated from database administration.
 3. **Server-side signing** (ADR-005): a fully compromised application server sees passwords during sign-off and could
    sign as the user at that moment; FIDO2/WebAuthn transaction confirmation is the upgrade.
 4. **Trust-on-first-use MFA enrolment**: whoever first logs in with an admin-set password binds the authenticator.
@@ -424,6 +479,15 @@ semgrep scan --config .semgrep/paycheck.yml <security-core paths>
     item 4. Temporary passwords have no expiry of their own (contract change 5).
 15. `client_net` granularity: /24 and /48 can mix several organisations behind carrier-grade NAT, and cannot
     single out one attacker inside a large network; full addresses exist only transiently (rate limiting).
+16. **Revocation time is the application's word**: `paycheck_app` may set `revoked_at` (to revoke), so with its
+    credentials one can revoke a key with a backdated time - invalidating that user's signatures made after it (a
+    denial of service that the export's re-verification turns into refusals), never validating one. Revocation is
+    final, and audited (`auth.signing_key.revoked`) when the application does it.
+17. **Forged checkpoint rows remain in the table** (append-only): they are ignored, logged and reported, and a flood of
+    them costs each lookup at most 64 signature checks - monitoring should alert on the ERROR log line.
+18. **Approvals signed with keys created before migration 0011** no longer verify (no certificate). There are no
+    deployed databases yet; a deployment with history would need an owner-run re-certification against an
+    independently verified key list.
 
 ## 8. Requested contract changes and integration notes
 
@@ -464,3 +528,19 @@ The round-2 order (forced change first, then the second factor) was superseded i
 | Docs | API.md (stages, forced-change bullet, login / MFA / password rows), module docstrings, residual risk 14 closed for enrolled accounts, design decision 16 | `tests/security/test_rbac_policy.py` still parses the table |
 | Trusted Types (lead's follow-up) | `CONTENT_SECURITY_POLICY` += `require-trusted-types-for 'script'; trusted-types 'none'`, other directives unchanged; the non-production Swagger UI policy stays without it; a route's own CSP is now kept with ours added as a second policy instead of being replaced | `tests/api/test_auth_transport.py`: every header assertion compares with the spelled-out policy (success, 401-500, SPA), `test_content_security_policy_enforces_trusted_types`, `test_a_route_policy_is_kept_and_ours_is_added` |
 | Semgrep coverage | `middleware.py` access-log argument made a plain name (Semgrep 1.187 could not evaluate the file) | 0 findings, 0 scan errors |
+
+## 11. Change log - fourth round (independent security review)
+
+| Finding | Fix | Regression tests (PoC ports in `tests/security`, `tests/audit`) |
+|---|---|---|
+| **F2 (critical) planted signing keys** | migration `0011_signing_key_certification.sql`: `certificate`, `cert_key_id`; CHECK "a live key is certified"; trigger `signing_key_guard` (owner, public key, creation time, certificate immutable; revocation final; no pre-revoked inserts; `SET search_path = paycheck, pg_temp`); legacy live keys revoked. `ApprovalSigningService`: `certify` / `certificate_valid` (Ed25519 by `keyring.signing_key("signing-key-certification")`, domain `PAYCHECK-SIGNING-KEY-CERT-V1`, canonical `{"v":1,"user","public_key"(base64),"created_at"}`), `store_new_key(..., now=None)` certifies, `sign_statement(domain=...)` for approvals and mandate activations (refuses uncertified keys), `verify_user_signature(...)` (owner, certificate, `created_at <= signed_at < revoked_at`, domain), `public_key()` returns certified keys only; login replaces an uncertified live key | `test_signing_key_certification.py`: the PoC's forgery steps with the app-role credentials (plant without certificate refused, with a fake or copied certificate never verifies, un-revoking refused, planted key never used to sign); identity immutability for app role and owner; owner/period/domain/certificate checks of the verifier; replacement at next login |
+| **F6 (medium) unauthenticated events** | every payload carries `"mac"` = HMAC-SHA-256(`keyring.subkey("audit-event-mac")`, canonical payload without it); `verify_chain` reports `mac_invalid` (checked under every key id in the ring) | `test_forged_approval_audit_event_is_reported`, `test_events_carry_a_mac_that_only_the_key_ring_produces`, `test_macs_survive_a_key_rotation` |
+| **F6 checkpoint suppression** | migration `0012_audit_checkpoint_slots.sql` drops `UNIQUE (seq)`; `_lock_and_read` and the early-return path use only checkpoints whose signature verifies (bounded scan of 64 rows, per-process floor), forged rows are logged at ERROR once each; the segment since the newest authentic checkpoint is re-verified (links, hashes, structure, columns, MACs) before any head is signed - explicit checkpoints raise `IntegrityFailure`, auto-checkpoints skip with an ERROR | `test_audit_authenticity.py`: `test_bogus_checkpoint_no_longer_suppresses_the_real_one` (the PoC: now `created` and a witness line), auto-checkpoint counting, flood, tampered tail, event forged through the trigger, truncated chain |
+| **Session minting by a DB writer** | `user_session.token_hash` = HMAC(`keyring.subkey("session-token-mac")`, token), `csrf_token_hash` = HMAC(k, `"csrf|"` + csrf); `SessionManager(token_key=...)`, `SessionManager.csrf_matches(context, presented)`; docstrings (sessions, repository, API.md) no longer claim SHA-256 storage | `test_a_database_writer_cannot_mint_a_session`, `test_tokens_are_256_bit_and_only_keyed_macs_are_stored` |
+| **SCRAM** | `paycheck.db.migrate.set_role_password` sends only `ALTER ROLE ... PASSWORD 'SCRAM-SHA-256$4096:<salt>$<StoredKey>:<ServerKey>'` computed client-side (`scram_sha256_verifier`, `saslprep`) | `test_role_password_scram.py`: RFC 7677 vector, byte equality with libpq for ASCII/SASLprep edge cases, the role logs in (pg_hba `scram-sha-256` over TCP), the statement never contains the password, the stored secret is the sent verifier |
+
+PoCs from `/tmp/review` rerun: `test_checkpoint_suppression.py` now fails to exploit (`created` is `True`, a witness
+line is written, the forged row is logged and reported as `checkpoint_invalid`). `test_planted_signing_key.py` now
+stops at the workflow's own new call-back separation-of-duties check before it reaches the security core; its
+database forgery steps are ported above and each fails. The workflow's `policy/signatures.py` already calls
+`sign_statement` / `verify_user_signature`. Every new SQL function sets `search_path = paycheck, pg_temp` (F7).

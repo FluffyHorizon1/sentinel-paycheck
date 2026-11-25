@@ -128,9 +128,10 @@ def invoice(invoice_id: str, request: Request, principal: Reader) -> InvoiceDeta
 def page_image(invoice_id: str, page: int, request: Request, principal: Reader, view: PageView = "redacted") -> Response:
     """A sandbox-rendered PNG preview of a page of *this* invoice's document (the raw PDF is never served, T26/C37).
 
-    ``view=redacted`` (default): confidential field regions are blacked out server-side. ``view=revealed``: the
-    unredacted image, for a holder of ``invoice.reveal`` inside their audited reveal window, audited per view
-    (:mod:`paycheck.policy.pages`; T21/C32). ``X-PayCheck-View`` states which one was served.
+    ``view=redacted`` (default): the redacted preview rendered in the sandbox (``404`` if the document has none -
+    never the original). ``view=revealed``: the unredacted image, for a holder of ``invoice.reveal`` inside their
+    audited reveal window, audited per view (:mod:`paycheck.policy.pages`; T21/C32). Only stored bytes are served;
+    this process never decodes an image (C44). ``X-PayCheck-View`` states which one was served.
     """
     if view == "revealed":
         check_permission(request, principal, Permission.INVOICE_REVEAL)  # audited refusal; before any lookup

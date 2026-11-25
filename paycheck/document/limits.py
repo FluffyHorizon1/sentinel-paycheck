@@ -15,7 +15,9 @@ from typing import Final
 
 # --- parent <-> worker protocol ------------------------------------------------------------------------
 MAX_REQUEST_HEADER_BYTES: Final = 4096
-MAX_WORKER_OUTPUT_BYTES: Final = 40 * 1024 * 1024  # one JSON document on the worker's stdout
+# One JSON document on the worker's stdout: both PNG sets base64-encoded (IMAGES_TOTAL_MAX_BYTES x 4/3 = 42.7 MiB)
+# plus the extraction (< 1 MiB even at every list bound); the parent buffers at most this much per analysis.
+MAX_WORKER_OUTPUT_BYTES: Final = 48 * 1024 * 1024
 MAX_WORKER_STDERR_BYTES: Final = 64 * 1024  # captured for diagnostics only; never returned to clients
 HARD_MAX_PAGES: Final = 100  # absolute ceiling independent of Settings.max_pages
 
@@ -29,7 +31,8 @@ PREVIEW_DPI: Final = 110
 PREVIEW_MAX_DIMENSION: Final = 1400  # px, longest side (A4 at 110 DPI is 910 x 1286)
 PREVIEW_MAX_PIXELS: Final = 2_000_000
 PREVIEW_MAX_BYTES: Final = 1536 * 1024  # per PNG, after palette/downscale fallbacks
-PREVIEW_TOTAL_MAX_BYTES: Final = 24 * 1024 * 1024  # all PNGs together (base64 adds 1/3 -> ~32 MiB of JSON)
+PREVIEW_TOTAL_MAX_BYTES: Final = 24 * 1024 * 1024  # all PNGs of one set (previews, or redacted previews)
+IMAGES_TOTAL_MAX_BYTES: Final = 32 * 1024 * 1024  # both sets together (a redacted PNG is about its preview's size)
 
 # --- text and OCR -----------------------------------------------------------------------------------------------
 MAX_WORDS_PER_PAGE: Final = 4000
@@ -54,3 +57,6 @@ MAX_WARNINGS: Final = 64
 MAX_RISK_FLAGS: Final = 64
 MAX_KEYWORD_COUNTS: Final = 64
 MAX_FIELD_VALUE_CHARS: Final = 140
+# == contracts.ExtractionResult.sensitive_regions max_length. Must stay >= HARD_MAX_PAGES: the last merge level
+# leaves one region per page, so the bound never forces a region to be dropped (paycheck.document.regions).
+MAX_SENSITIVE_REGIONS: Final = 500

@@ -34,6 +34,10 @@ PURPOSES = frozenset(
         "signing-key-wrap",
         "audit-checkpoint-signing",
         "export-signing",
+        "signing-key-certification",  # server certifies each user's approval public key (planted keys fail)
+        "ledger-import-signing",  # owner-run historical import signs the mandates it activates
+        "audit-event-mac",  # HMAC inside every audit payload: rows not written by the app fail verification
+        "session-token-mac",  # session tokens stored as HMAC(k, token): a DB writer cannot mint sessions
     }
 )
 
@@ -73,7 +77,7 @@ class Keyring:
 
     def signing_key(self, purpose: str, key_id: str | None = None) -> Ed25519PrivateKey:
         """Deterministic Ed25519 key for server-side signatures (audit checkpoints, payment exports)."""
-        if purpose not in {"audit-checkpoint-signing", "export-signing"}:
+        if purpose not in {"audit-checkpoint-signing", "export-signing", "signing-key-certification", "ledger-import-signing"}:
             raise ConfigurationError(detail="not a signing purpose")
         return Ed25519PrivateKey.from_private_bytes(self.subkey(purpose, key_id))
 

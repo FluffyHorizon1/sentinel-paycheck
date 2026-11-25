@@ -26,6 +26,8 @@ from paycheck.document.protocol import (
 from paycheck.document.service import ParserService, bind_socket
 from paycheck.errors import ConfigurationError
 
+from .factory import redaction_problems
+
 pytestmark = pytest.mark.security
 
 
@@ -56,6 +58,7 @@ def test_analysis_over_the_socket(running_service: ParserService, sample_invoice
     analysis = analyse_document(pdf, settings=_client_settings(running_service.socket_path))
     assert all(analysis.extraction.fields[name].value == value for name, value in spec.truth.items())
     assert analysis.page_images and analysis.page_images[0].startswith(b"\x89PNG")
+    assert redaction_problems(analysis) == []  # the redacted previews travel over the socket and are re-validated
 
 
 def test_concurrent_requests(running_service: ParserService, sample_invoice) -> None:

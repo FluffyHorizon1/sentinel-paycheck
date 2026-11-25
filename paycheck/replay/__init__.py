@@ -12,7 +12,7 @@ from typing import Any
 from paycheck.auth.clock import ManualClock
 from paycheck.config import Settings
 from paycheck.db import Database
-from paycheck.replay.simulate import ReplaySummary, Simulator, load_manifest, load_users, write_outputs
+from paycheck.replay.simulate import ReplaySummary, Simulator, load_manifest, load_users, rekey_users, write_outputs
 
 __all__ = ["ReplaySummary", "run_replay"]
 
@@ -29,5 +29,7 @@ def run_replay(settings: Settings, database: Database, *, corpus_dir: Path, user
     clock = ManualClock(rows[0].submitted_at - timedelta(hours=1))
     core = SecurityCore.build(settings, database, clock=clock)
     context = WorkflowContext.from_core(core, **workflow_overrides)
-    summary = Simulator(context, clock, load_users(context, users_file), rows).run()
+    users = load_users(context, users_file)
+    rekey_users(context, users)  # signatures must be made within their key's validity (F2)
+    summary = Simulator(context, clock, users, rows).run()
     return summary, write_outputs(context, summary, corpus_dir, out_dir)

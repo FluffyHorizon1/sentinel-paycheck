@@ -100,6 +100,10 @@ class AnalyseMessage(Protocol):
 class DocumentAnalysis:
     extraction: ExtractionResult
     page_images: tuple[bytes, ...] = ()  # PNG previews rendered inside the sandbox (never the raw PDF)
+    # The same previews with every sensitive region and confidential field box blacked out, rendered INSIDE the
+    # sandbox. The API process stores and serves these bytes but never decodes an image (control C44: no
+    # hostile-content decoder runs in the process that holds the key ring).
+    redacted_page_images: tuple[bytes, ...] = ()
 
 
 class AnalyseDocument(Protocol):

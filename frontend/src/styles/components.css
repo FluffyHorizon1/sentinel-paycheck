@@ -139,6 +139,71 @@
   margin: var(--space-4) 0 var(--space-5);
 }
 
+/* Why an action is unavailable to this user (referenced by the button's aria-describedby). */
+.action-bar:has(+ .action-note) {
+  margin-bottom: var(--space-2);
+}
+
+.action-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  color: var(--color-text-muted);
+}
+
+.action-note + .action-note {
+  margin-top: calc(-1 * var(--space-2));
+}
+
+.action-note:last-of-type {
+  margin-bottom: var(--space-5);
+}
+
+/* Independent call-back progress (src/features/invoice/CallbackProgress.tsx). */
+.callback-progress {
+  margin: var(--space-4) 0 0;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) solid var(--color-warning-border);
+  border-left-width: 6px;
+  border-radius: var(--radius-m);
+  background: var(--color-warning-bg);
+}
+
+.callback-progress--complete {
+  border-color: var(--color-success-border);
+  background: var(--color-success-bg);
+}
+
+.callback-progress__title {
+  margin: 0 0 var(--space-1);
+  font-size: 1.05rem;
+}
+
+.callback-progress__status {
+  margin: 0 0 var(--space-2);
+  font-weight: 600;
+}
+
+.callback-progress__steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.callback-progress__step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.callback-progress__step--done .icon {
+  color: var(--color-success);
+}
+
 /* ---------- Forms ---------- */
 .form {
   display: flex;

@@ -78,6 +78,7 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 | Page previews redacted | Default `GET …/pages/{n}` is the server-redacted image; `?view=revealed` is requested only while the reveal countdown runs and dropped when it ends (a refused/403 revealed image falls back to the redacted one); the on-screen covers over bank and contact regions stay as defence in depth | page-preview tests (URL switching, fallback, no account digits in the default image) |
 | Callback integrity | Callback dialog lists only `callback_contacts`; full numbers only from a `purpose="callback"` reveal and only for ids already on file in E.164 form; the invoice's own phone is never shown | callback tests |
 | Dual control UX | Only `allowed_actions` are offered; `state_version` on every mutation; 409 reloads and explains; step-up secrets cleared after every attempt | approval/conflict tests |
+| Independent call-backs | Progress from `callbacks_required`/`callbacks_confirmed` ("1 of 2 independent call-backs confirmed – a different colleague must make the second call", with who confirmed each); call-back greyed out (`aria-disabled` + reason) for the uploader and anyone who already confirmed; the stage-2 signature greyed out, with the server's wording, for the stage-1 maker, the uploader and any confirmer (a confirmer may sign stage 1); the server enforces the same rules | call-back tests (UI and API refusals) |
 | Document tampering visible | `visual_check` override/hidden-candidate → danger alert naming fields, header flag, broken outline on the page image; `unconfirmed` → eyes-on prompt | evidence tests |
 | Supply chain | 3 runtime dependencies; exact versions; lockfile; `.npmrc` `ignore-scripts`, `engine-strict`, `save-exact` | `npm audit`: 0 vulnerabilities |
 | No source maps or mock code shipped | `sourcemap: false`; mock behind compile-time constant | `tests/dist` (also with `VITE_USE_MOCKS=1` forced on) |
@@ -85,7 +86,7 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 
 ## 6. Accessibility (summary)
 
-Target WCAG 2.2 AA; see `frontend/ACCESSIBILITY.md`. axe-core: 0 serious/critical violations on 30 views and
+Target WCAG 2.2 AA; see `frontend/ACCESSIBILITY.md`. axe-core: 0 serious/critical violations on 32 views and
 dialogs; design-token contrast proven for 51 pairs in both themes; reflow at 320 px and visible focus checked in
 Chrome. Key features: skip link, landmarks, focus management on navigation and in dialogs, error summaries,
 live-region announcements, idle warning with extension, scoped/disableable shortcuts, consistent help, paste
@@ -106,11 +107,11 @@ safely (shown as their identifier, with a generic explanation where an acknowled
 |---|---|
 | `npm run lint` | 0 problems (`--max-warnings=0`; typescript-eslint strict-type-checked, jsx-a11y strict, react-hooks) |
 | `npm run typecheck` | 0 errors (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) |
-| `npm test` | 339 tests in 23 files passed (includes 30 axe checks, 92 contract-drift checks, 102 token-contrast checks) |
+| `npm test` | 350 tests in 23 files passed (includes 32 axe checks, 92 contract-drift checks, 102 token-contrast checks) |
 | `npm run build` | passes; then `tests/dist` 7/7 (no mock code or source maps, CSP present, no eval, forced-mocks build clean) |
 | `npm run test:e2e` | 7/7 in Chrome 153 (main journeys, forced password change, tampered PDF, 320 px reflow, focus, CSP + Trusted Types) |
 | `npm audit --audit-level=high` | 0 vulnerabilities |
-| Bundle | 25 JS chunks, 506.5 KiB raw / 167.3 KiB gzip in total; first load (entry + React + router) about 103 KiB gzip; CSS about 39 KiB / 8 KiB gzip |
+| Bundle | 25 JS chunks, 511.5 KiB raw / 168.9 KiB gzip in total; first load (entry + React + router) about 103 KiB gzip; CSS about 40 KiB / 8 KiB gzip |
 
 ## 9. Back-end must-match items and requests
 
@@ -164,3 +165,15 @@ Follow-up round: (a) sign-in time limit on the password-change, enrolment and co
 the server's redacted image and `?view=revealed` only during a reveal, with fallback and on-screen covers kept (§5);
 (c) `vite preview` origin now in the API default allow-list (comment updated). The mock mirrors all three (pre-MFA
 lifetime, `Date` header with optional clock skew, redacted/revealed page variants gated by the reveal window).
+
+Security-review round: (a) `callbacks_required`/`callbacks_confirmed` – progress panel on the invoice, the invoice stays
+in the call-back flow until enough independent confirmations exist, call-back action greyed out for the uploader and
+for anyone who already confirmed, the stage-2 signature greyed out (with the reason) for a confirmer, the uploader
+or the stage-1 maker - a confirmer may sign stage 1, as the corrected schema comment says - and the call-back
+dialog says which independent call-back this is; (b) `UNPROVEN_MANDATE` and
+`DOCUMENT_NOT_IN_EMAIL` mirrored – the e-mail tab opens with "The invoice document was not attached to this email"
+(authentication ignored for this document), its tab badge reads "Ignored" and the results table says it was not
+applied; (c) `ChainProblem.kind` `mac_invalid` labelled as tampering, with an explicit sentence in the audit result;
+(d) account holder names are shown exactly as sent (masked by default; the mock masks them as `A*** O*****`). The
+contract parser now reads Python annotations that wrap over several lines. The mock implements the two-person rule,
+the uploader/confirmer refusals and the stage-2 confirmer exclusion (with the server's messages).

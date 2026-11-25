@@ -18,9 +18,17 @@ format that can carry code). Validation is layered and fails closed - any violat
    contain control characters; boxes lie in 0..1; warnings and risk flags must belong to the shared vocabularies
    (``paycheck.contracts.DOCUMENT_WARNINGS`` / ``DOCUMENT_RISK_FLAGS``); ``visual_check`` must be consistent with
    the field (money fields only; ``override`` implies an OCR source and the ``text-layer-visual-mismatch`` flag).
+   Sensitive regions (redaction, control C32): at most ``MAX_SENSITIVE_REGIONS``, each on a page of the document
+   with a finite, non-empty box inside the unit square, and every located confidential field (``ENCRYPTED_FIELDS``)
+   inside some region on its page - downstream redaction may rely on the regions alone. (A compromised worker can
+   still *omit* a region; validation bounds the damage to what it could do anyway: misreport the document.)
 6. **Previews** - each PNG is structurally walked without decompressing pixels (signature, chunk lengths and
    CRC-32s, IHDR first with sane dimensions, an allow-list of chunk types - no text chunks, no trailing bytes
-   after IEND). Pixel decoding is left to the browser's sandboxed image decoder.
+   after IEND). Pixel decoding is left to the browser's sandboxed image decoder: the parent never decodes an
+   image (control C44). The **redacted previews** (painted inside the sandbox, :mod:`paycheck.document.redact`) get
+   the same walk, one per page, with exactly the IHDR width and height of the page's preview; each set and both
+   together are bounded. That the boxes really are black cannot be checked without decoding - a compromised worker
+   could emit an unredacted image here as it could misreport any value, which the isolation layers contain.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ import base64
 import binascii
 import hmac
 import json
+import math
 import re
 import struct
 import zlib
@@ -38,13 +47,22 @@ from typing import Annotated, Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from paycheck.banking import gb_vat_checksum_valid, normalise_iban
-from paycheck.contracts import DOCUMENT_RISK_FLAGS, DOCUMENT_WARNINGS, ExtractionResult, FieldName, MediaType
+from paycheck.contracts import (
+    DOCUMENT_RISK_FLAGS,
+    DOCUMENT_WARNINGS,
+    ENCRYPTED_FIELDS,
+    ExtractionResult,
+    FieldName,
+    MediaType,
+)
 from paycheck.document.limits import (
     HARD_MAX_PAGES,
+    IMAGES_TOTAL_MAX_BYTES,
     MAX_CHARS_PER_PAGE,
     MAX_KEYWORD_COUNTS,
     MAX_PHONE_NUMBERS,
     MAX_RISK_FLAGS,
+    MAX_SENSITIVE_REGIONS,
     MAX_WARNINGS,
     MAX_WORKER_OUTPUT_BYTES,
     PREVIEW_MAX_BYTES,
@@ -108,6 +126,7 @@ class WorkerOutput(BaseModel):
     protocol: Literal[1]
     extraction: ExtractionResult
     page_images: tuple[B64Image, ...] = Field(max_length=HARD_MAX_PAGES)
+    redacted_page_images: tuple[B64Image, ...] = Field(max_length=HARD_MAX_PAGES)  # required: no unredacted fallback
 
 
 def _fail(reason: FailureReason, detail: str) -> DocumentSandboxFailure:
@@ -179,16 +198,35 @@ def check_png(blob: bytes, *, max_dimension: int = PREVIEW_MAX_DIMENSION, max_by
         pos = end
 
 
-def _decode_preview(text: str) -> bytes:
+def _decode_preview(text: str, what: str = "preview") -> tuple[bytes, tuple[int, int]]:
     try:
         blob = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise _fail(FailureReason.BAD_PREVIEW, "preview is not canonical base64") from exc
+        raise _fail(FailureReason.BAD_PREVIEW, f"{what} is not canonical base64") from exc
     try:
-        check_png(blob)
+        size = check_png(blob)
     except ValueError as exc:
-        raise _fail(FailureReason.BAD_PREVIEW, f"preview rejected: {exc}") from exc
-    return blob
+        raise _fail(FailureReason.BAD_PREVIEW, f"{what} rejected: {exc}") from exc
+    return blob, size
+
+
+def _decode_images(output: WorkerOutput, page_count: int) -> tuple[tuple[bytes, ...], tuple[bytes, ...]]:
+    """Both PNG sets, walked structurally; the redacted page must match its preview's IHDR size exactly."""
+    if len(output.page_images) != page_count:
+        raise _fail(FailureReason.BAD_PREVIEW, "one preview per page is required")
+    if len(output.redacted_page_images) != page_count:
+        raise _fail(FailureReason.BAD_PREVIEW, "one redacted preview per page is required")
+    previews = [_decode_preview(text) for text in output.page_images]
+    redacted = [_decode_preview(text, "redacted preview") for text in output.redacted_page_images]
+    for (_, size), (_, redacted_size) in zip(previews, redacted, strict=True):
+        if size != redacted_size:
+            raise _fail(FailureReason.BAD_PREVIEW, "redacted preview dimensions differ from the preview")
+    preview_bytes, redacted_bytes = sum(len(b) for b, _ in previews), sum(len(b) for b, _ in redacted)
+    if preview_bytes > PREVIEW_TOTAL_MAX_BYTES or redacted_bytes > PREVIEW_TOTAL_MAX_BYTES:
+        raise _fail(FailureReason.BAD_PREVIEW, "previews exceed the total bound")
+    if preview_bytes + redacted_bytes > IMAGES_TOTAL_MAX_BYTES:
+        raise _fail(FailureReason.BAD_PREVIEW, "previews and redacted previews exceed the joint bound")
+    return tuple(b for b, _ in previews), tuple(b for b, _ in redacted)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -252,6 +290,30 @@ def _check_visual(extraction: ExtractionResult, key: FieldName, outcome: str, so
         raise _fail(FailureReason.SCHEMA_VIOLATION, "visual override without its risk flag")
     if outcome == "hidden-candidate" and "hidden-text" not in flags:
         raise _fail(FailureReason.SCHEMA_VIOLATION, "hidden candidate without its risk flag")
+
+
+def _inside(inner: tuple[float, float, float, float], outer: tuple[float, float, float, float]) -> bool:
+    eps = 1e-9
+    return (outer[0] <= inner[0] + eps and outer[1] <= inner[1] + eps and inner[2] <= outer[2] + eps
+            and inner[3] <= outer[3] + eps)
+
+
+def _check_regions(extraction: ExtractionResult) -> None:
+    regions = extraction.sensitive_regions
+    if len(regions) > MAX_SENSITIVE_REGIONS:  # also the contract's max_length: checked here independently
+        raise _fail(FailureReason.SCHEMA_VIOLATION, "too many sensitive regions")
+    for region in regions:
+        if not 0 <= region.page < extraction.page_count:
+            raise _fail(FailureReason.SCHEMA_VIOLATION, "sensitive region page out of range")
+        x0, y0, x1, y1 = region.bbox
+        # strict JSON parsing admits 1e999 (inf) for floats: finiteness is checked explicitly
+        if not all(math.isfinite(v) for v in region.bbox) or not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+            raise _fail(FailureReason.SCHEMA_VIOLATION, "sensitive region empty or outside the unit square")
+    for key, item in extraction.fields.items():
+        if key not in ENCRYPTED_FIELDS or item.page is None or item.bbox is None:
+            continue
+        if not any(region.page == item.page and _inside(item.bbox, region.bbox) for region in regions):
+            raise _fail(FailureReason.SCHEMA_VIOLATION, f"located {key.value} outside every sensitive region")
 
 
 def _check_lists(extraction: ExtractionResult) -> None:
@@ -325,9 +387,6 @@ def validate_worker_output(
         raise _fail(FailureReason.SCHEMA_VIOLATION, "raster image with several pages")
     _check_fields(extraction)
     _check_lists(extraction)
-    if len(output.page_images) != extraction.page_count:
-        raise _fail(FailureReason.BAD_PREVIEW, "one preview per page is required")
-    images = tuple(_decode_preview(text) for text in output.page_images)
-    if sum(len(i) for i in images) > PREVIEW_TOTAL_MAX_BYTES:
-        raise _fail(FailureReason.BAD_PREVIEW, "previews exceed the total bound")
-    return DocumentAnalysis(extraction=extraction, page_images=images)
+    _check_regions(extraction)
+    images, redacted = _decode_images(output, extraction.page_count)
+    return DocumentAnalysis(extraction=extraction, page_images=images, redacted_page_images=redacted)

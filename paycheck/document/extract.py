@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
@@ -59,6 +59,7 @@ from paycheck.document.limits import MAX_PHONE_NUMBERS
 F = FieldName
 Box = tuple[float, float, float, float]
 Parser = Callable[..., vp.Parsed | None]
+Mask = dict[tuple[int, int], list[tuple[int, int]]]  # (page, line index) -> masked character spans
 
 PARSERS: Final[dict[FieldName, Parser]] = {
     F.INVOICE_NUMBER: vp.parse_invoice_number,
@@ -202,6 +203,8 @@ class Candidate:
     word_confidence: float
     origin: str  # right | below | scan | heuristic | visual
     order: tuple[int, float, float]  # reading-order key (page, top, x0)
+    skew: float = 0.0  # deskew angle of the page the box was found on (normalised_bbox rotates it back)
+    label_box: Box | None = None  # box of the label that introduced the value (bank-block detection)
 
     @property
     def validation_factor(self) -> float:
@@ -232,11 +235,18 @@ def _geometric_mean(values: Iterable[float]) -> float:
 
 
 def _make_candidate(
-    line: Line, name: FieldName, parsed: vp.Parsed, base: int, strength: float, position: float, origin: str
+    line: Line,
+    name: FieldName,
+    parsed: vp.Parsed,
+    base: int,
+    strength: float,
+    position: float,
+    origin: str,
+    label_box: Box | None = None,
 ) -> Candidate | None:
     start, end = base + parsed.start, base + parsed.end
     return _candidate_from_words(
-        line, line.word_indices(start, end), name, parsed, line.text[start:end], strength, position, origin
+        line, line.word_indices(start, end), name, parsed, line.text[start:end], strength, position, origin, label_box
     )
 
 
@@ -249,6 +259,7 @@ def _candidate_from_words(
     strength: float,
     position: float,
     origin: str,
+    label_box: Box | None = None,
 ) -> Candidate | None:
     if not indices:
         return None
@@ -272,7 +283,15 @@ def _candidate_from_words(
         word_confidence=1.0 if line.source == "text-layer" else _geometric_mean(w.conf for w in words),
         origin=origin,
         order=(line.page, box[1], box[0]),
+        skew=line.skew,
+        label_box=label_box,
     )
+
+
+def hit_box(line: Line, hit: LabelHit) -> Box | None:
+    """Box of the words a label occupies on its line (``None`` if it covers no word)."""
+    indices = line.word_indices(hit.start, hit.end)
+    return line.bbox(indices) if indices else None
 
 
 def _runs(line: Line, indices: list[int]) -> list[list[int]]:
@@ -393,9 +412,10 @@ def find_candidates(pages: Sequence[PageText]) -> CandidateSet:
             candidates.setdefault(c.field, []).append(c)
 
     def add_with_overprints(
-        src: Line, name: FieldName, parsed: vp.Parsed, base: int, strength: float, pos: float, origin: str
+        src: Line, name: FieldName, parsed: vp.Parsed, base: int, strength: float, pos: float, origin: str,
+        label: Box | None,
     ) -> None:
-        add(_make_candidate(src, name, parsed, base, strength, pos, origin))
+        add(_make_candidate(src, name, parsed, base, strength, pos, origin, label))
         if src.source != "text-layer":
             return  # OCR word boxes overlap as segmentation artefacts; overprinting is a text-layer notion
         over = _overprints(src, base, parsed)
@@ -404,7 +424,8 @@ def find_candidates(pages: Sequence[PageText]) -> CandidateSet:
             text = " ".join(src.words[k].text for k in over)
             alt = _parse(name, text, src.source)
             if alt is not None:
-                add(_candidate_from_words(src, over, name, alt, text[alt.start : alt.end], strength, pos, "overprint"))
+                add(_candidate_from_words(src, over, name, alt, text[alt.start : alt.end], strength, pos, "overprint",
+                                          label))
 
     for lines in all_lines:
         for i, line in enumerate(lines):
@@ -414,11 +435,12 @@ def find_candidates(pages: Sequence[PageText]) -> CandidateSet:
                 if name is None or name not in PARSERS:
                     continue
                 limit = hits[h + 1].start if h + 1 < len(hits) else len(line.text)
+                label = hit_box(line, hit)
                 found = False
                 for text, base in _right_texts(line, hit, limit):
                     parsed = _parse(name, text, line.source)
                     if parsed is not None:
-                        add_with_overprints(line, name, parsed, base, hit.spec.strength, POSITION_RIGHT, "right")
+                        add_with_overprints(line, name, parsed, base, hit.spec.strength, POSITION_RIGHT, "right", label)
                         found = True
                         break
                 if found:
@@ -428,7 +450,7 @@ def find_candidates(pages: Sequence[PageText]) -> CandidateSet:
                         break  # the cell below is itself a label
                     parsed = _parse(name, text, below.source)
                     if parsed is not None:
-                        add_with_overprints(below, name, parsed, base, hit.spec.strength, POSITION_BELOW, "below")
+                        add_with_overprints(below, name, parsed, base, hit.spec.strength, POSITION_BELOW, "below", label)
                         break
             # unlabelled fallbacks
             for parsed in vp.scan_ibans(line.text, ocr=line.source == "ocr"):
@@ -656,7 +678,7 @@ def currency_candidate(selections: dict[FieldName, Selection], all_lines: Sequen
                     box = line.bbox(indices)
                     return Candidate(F.CURRENCY, "GBP", match.group(0), "valid", "iso4217", False, "GBP", line.page, box,
                                      line.page_width, line.page_height, line.source, 0.5, 1.0, 1.0, "scan",
-                                     (line.page, box[1], box[0]))
+                                     (line.page, box[1], box[0]), skew=line.skew)
     # No marker printed at all: a UK sort code/account (or GB IBAN) is a sterling account, so the payable
     # currency is GBP. Reported as an inference (lower confidence, ``validation="unchecked"``).
     for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN):
@@ -668,21 +690,80 @@ def currency_candidate(selections: dict[FieldName, Selection], all_lines: Sequen
     return None
 
 
-def phone_numbers(all_lines: Sequence[Sequence[Line]], masked: dict[tuple[int, int], list[tuple[int, int]]]) -> list[str]:
-    """Every phone number printed, in reading order, ignoring character spans used by bank fields."""
+MAX_PHONE_WORDS: Final = 8  # longest word window searched for one number ("+44 (0) 117 496 0123" is five)
+
+
+@dataclass(frozen=True, slots=True)
+class PhoneHit:
+    """One printed occurrence of a phone number, located for redaction (control C32)."""
+
+    number: str  # E.164
+    page: int
+    bbox: Box  # normalised preview frame (see layout.normalised_bbox)
+
+
+def _masked_text(line: Line, spans: Sequence[tuple[int, int]]) -> str:
+    text = list(line.text)
+    for start, end in spans:
+        for k in range(max(0, start), min(len(text), end)):
+            text[k] = " "
+    return "".join(text)
+
+
+def _phone_windows(line: Line, text: str, numbers: Sequence[str]) -> list[tuple[str, list[int]]]:
+    """Smallest word windows of ``line`` whose (masked) text yields each of ``numbers``, every occurrence.
+
+    Windows grow from one word upwards and never overlap, so a number printed twice on a line gives two windows.
+    :func:`~paycheck.document.values.phone_numbers_in` decides on each window exactly as it did on the whole line
+    (the shared finder in :mod:`paycheck.phone` reports numbers, not positions), so the boxes cannot drift from
+    the numbers reported in ``ExtractionResult.phone_numbers``. A number no window reproduces (context-dependent
+    match) is covered by the whole line instead.
+    """
+    wanted = set(numbers)
+    used: set[int] = set()
+    out: list[tuple[str, list[int]]] = []
+    count = len(line.words)
+    for length in range(1, min(MAX_PHONE_WORDS, count) + 1):
+        for first in range(count - length + 1):
+            window = list(range(first, first + length))
+            if used.intersection(window):
+                continue
+            start, end = line.spans[first][0], line.spans[first + length - 1][1]
+            number = next((n for n in vp.phone_numbers_in(text[start:end], limit=4) if n in wanted), None)
+            if number is not None:
+                out.append((number, window))
+                used.update(window)
+    located = {number for number, _ in out}
+    out.extend((number, list(range(count))) for number in numbers if number not in located)
+    return out
+
+
+def phone_scan(all_lines: Sequence[Sequence[Line]], masked: Mask) -> tuple[list[str], list[PhoneHit]]:
+    """Every phone number printed, ignoring character spans used by bank and tax fields.
+
+    Returns the distinct numbers in reading order (at most :data:`MAX_PHONE_NUMBERS`, the contract's list) and
+    *every* located occurrence, unbounded by that cap (each one is a redaction region).
+    """
     found: list[str] = []
+    hits: list[PhoneHit] = []
     for lines in all_lines:
         for n, line in enumerate(lines):
-            text = list(line.text)
-            for start, end in masked.get((line.page, n), []):
-                for k in range(max(0, start), min(len(text), end)):
-                    text[k] = " "
-            for number in vp.phone_numbers_in("".join(text), limit=MAX_PHONE_NUMBERS):
-                if number not in found:
+            text = _masked_text(line, masked.get((line.page, n), []))
+            numbers = vp.phone_numbers_in(text, limit=MAX_PHONE_NUMBERS)
+            if not numbers:
+                continue
+            for number in numbers:
+                if number not in found and len(found) < MAX_PHONE_NUMBERS:
                     found.append(number)
-                    if len(found) >= MAX_PHONE_NUMBERS:
-                        return found
-    return found
+            for number, window in _phone_windows(line, text, numbers):
+                box = normalised_bbox(line.bbox(window), line.page_width, line.page_height, skew=line.skew)
+                hits.append(PhoneHit(number, line.page, box))
+    return found, hits
+
+
+def phone_numbers(all_lines: Sequence[Sequence[Line]], masked: Mask) -> list[str]:
+    """Every phone number printed, in reading order, ignoring character spans used by bank fields."""
+    return phone_scan(all_lines, masked)[0]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -698,6 +779,7 @@ class Extraction:
     iban_consistent: bool | None
     vat_checksum_valid: bool | None
     warnings: tuple[str, ...]
+    phone_hits: tuple[PhoneHit, ...] = ()  # every located phone number occurrence (redaction regions)
 
 
 def to_field(selection: Selection) -> ExtractedField:
@@ -714,22 +796,21 @@ def to_field(selection: Selection) -> ExtractedField:
         validation=c.validation,
         validation_detail=detail[:200] if detail else None,
         page=c.page,
-        bbox=normalised_bbox(c.box, c.page_width, c.page_height),
+        bbox=normalised_bbox(c.box, c.page_width, c.page_height, skew=c.skew),
         visual_check=selection.visual,
     )
 
 
-Mask = dict[tuple[int, int], list[tuple[int, int]]]
-
-
-def _mask_for(selections: dict[FieldName, Selection], all_lines: Sequence[Sequence[Line]]) -> Mask:
-    masked: dict[tuple[int, int], list[tuple[int, int]]] = {}
+def mask_for(selections: Mapping[FieldName, Selection], all_lines: Sequence[Sequence[Line]]) -> Mask:
+    """Character spans of bank and tax identifiers, per ``(page, line index)``: never read as phone numbers."""
+    by_page = {lines[0].page: lines for lines in all_lines if lines}  # all_lines may cover a subset of pages
+    masked: Mask = {}
     for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN, F.VAT_NUMBER, F.COMPANY_NUMBER):
         sel = selections.get(name)
         if sel is None:
             continue
         for cand in (sel.best, *sel.alternatives):
-            lines = all_lines[cand.page] if cand.page < len(all_lines) else []
+            lines = by_page.get(cand.page, [])
             for n, line in enumerate(lines):
                 pos = line.text.find(cand.raw)
                 if pos >= 0 and abs(line.top - cand.box[1]) < max(line.size, 1.0):
@@ -753,7 +834,7 @@ def finalise(
     currency = currency_candidate(selections, all_lines)
     if currency is not None:
         selections[F.CURRENCY] = Selection(best=currency, confidence=min(1.0, currency.score))
-    phone_list = phone_numbers(all_lines, _mask_for(selections, all_lines))
+    phone_list, phone_hits = phone_scan(all_lines, mask_for(selections, all_lines))
     if F.PHONE not in selections and phone_list:
         # "first phone number printed": fall back to reading order when no phone label was found
         for lines in all_lines:
@@ -780,6 +861,7 @@ def finalise(
         iban_consistent=iban_consistent,
         vat_checksum_valid=vat_valid,
         warnings=tuple(dict.fromkeys(warnings)),
+        phone_hits=tuple(phone_hits),
     )
 
 

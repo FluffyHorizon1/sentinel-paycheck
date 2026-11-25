@@ -18,7 +18,7 @@ from paycheck.auth.network import TrustedProxies
 from paycheck.auth.passwords import PasswordService
 from paycheck.auth.provisioning import UserAdministration
 from paycheck.auth.ratelimit import RateLimiter
-from paycheck.auth.sessions import SessionManager
+from paycheck.auth.sessions import SESSION_MAC_PURPOSE, SessionManager
 from paycheck.auth.signing import ApprovalSigningService
 from paycheck.auth.stepup import StepUpService
 from paycheck.auth.totp import TotpService
@@ -58,11 +58,12 @@ class SecurityCore:
             idle=timedelta(minutes=settings.session_idle_minutes),
             absolute=timedelta(hours=settings.session_absolute_hours),
             pre_mfa=timedelta(minutes=settings.session_pre_mfa_minutes),
+            token_key=keyring.subkey(SESSION_MAC_PURPOSE),
         )
         lockout_window = timedelta(minutes=settings.lockout_minutes)
         lockout = AccountLockout(max_failures=settings.login_max_failures, lockout=lockout_window)
         phantom = PhantomLockout(max_failures=settings.login_max_failures, lockout=lockout_window)
-        signing = ApprovalSigningService(keyring, settings.signing_key_kdf)
+        signing = ApprovalSigningService(keyring, settings.signing_key_kdf, clock=clock)
         step_up = StepUpService(passwords=passwords, totp=totp, lockout=lockout, sessions=sessions, audit=audit, clock=clock)
         authenticator = Authenticator(
             database=database, clock=clock, passwords=passwords, totp=totp, sessions=sessions, lockout=lockout,

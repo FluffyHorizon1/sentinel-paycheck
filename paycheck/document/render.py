@@ -29,6 +29,10 @@ if TYPE_CHECKING:  # pragma: no cover
     from PIL import Image
 
 POINTS_PER_INCH: Final = 72.0
+# Palette sizes for previews that are too large as RGB. One slot is always left free so that redaction
+# (paycheck.document.redact) can add pure black to the palette: Pillow cannot allocate a 257th colour, and painting
+# with the nearest existing colour would leave a near-black box that is not the guaranteed solid fill.
+PALETTE_SIZES: Final = (255, 63)
 
 
 class RenderError(Exception):
@@ -62,7 +66,8 @@ def render_page(page: pdfium.PdfPage, *, dpi: float, max_pixels: int, grayscale:
         bitmap.close()
 
 
-def preview_from_page(page: pdfium.PdfPage) -> bytes:
+def preview_image_from_page(page: pdfium.PdfPage) -> tuple[bytes, Image.Image]:
+    """The page's PNG preview and the exact image it encodes (see :func:`encode_preview_image`)."""
     width, height = page.get_size()
     scale = scale_for(width, height, PREVIEW_DPI, max_pixels=PREVIEW_MAX_PIXELS, max_dimension=PREVIEW_MAX_DIMENSION)
     bitmap = page.render(scale=scale, may_draw_forms=False, draw_annots=True)
@@ -70,14 +75,26 @@ def preview_from_page(page: pdfium.PdfPage) -> bytes:
         image = bitmap.to_pil().convert("RGB")
     finally:
         bitmap.close()
-    return encode_preview(image)
+    return encode_preview_image(image)
 
 
-def encode_preview(image: Image.Image) -> bytes:
+def preview_from_page(page: pdfium.PdfPage) -> bytes:
+    return preview_image_from_page(page)[0]
+
+
+def _png(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", optimize=False, compress_level=6)
+    return buf.getvalue()
+
+
+def encode_preview_image(image: Image.Image) -> tuple[bytes, Image.Image]:
     """PNG-encode a preview within :data:`PREVIEW_MAX_BYTES`, degrading gracefully (palette, then downscale).
 
-    Pillow writes only IHDR/PLTE/(pHYs)/IDAT/IEND here - no text chunks - which the parent's PNG structure
-    check relies on.
+    Returns the PNG and the image it encodes, at its final size and mode (RGB, or a palette of at most
+    :data:`PALETTE_SIZES` colours). The redacted preview is painted on that very image, so both PNGs of a page have
+    the same dimensions and the same pixels outside the redacted boxes. Pillow writes only IHDR/PLTE/(pHYs)/IDAT/IEND
+    here - no text chunks - which the parent's PNG structure check relies on.
     """
     from PIL import Image as PILImage
 
@@ -87,12 +104,21 @@ def encode_preview(image: Image.Image) -> bytes:
         factor = min(PREVIEW_MAX_DIMENSION / longest, math.sqrt(PREVIEW_MAX_PIXELS / (img.size[0] * img.size[1])))
         img = img.resize((max(1, int(img.size[0] * factor)), max(1, int(img.size[1] * factor))), PILImage.Resampling.LANCZOS)
     for attempt in range(5):
-        candidate = img if attempt == 0 else img.quantize(colors=256 if attempt == 1 else 64)
-        buf = io.BytesIO()
-        candidate.save(buf, format="PNG", optimize=False, compress_level=6)
-        blob = buf.getvalue()
+        candidate = img if attempt == 0 else img.quantize(colors=PALETTE_SIZES[0] if attempt == 1 else PALETTE_SIZES[1])
+        blob = _png(candidate)
         if len(blob) <= PREVIEW_MAX_BYTES:
-            return blob
+            return blob, candidate
         if attempt >= 2:
             img = img.resize((max(1, int(img.size[0] * 0.75)), max(1, int(img.size[1] * 0.75))), PILImage.Resampling.LANCZOS)
     raise RenderError("preview could not be encoded within the size bound")
+
+
+def encode_preview(image: Image.Image) -> bytes:
+    """:func:`encode_preview_image` without the image (kept for callers that only need the bytes)."""
+    return encode_preview_image(image)[0]
+
+
+def encode_exact(image: Image.Image) -> bytes | None:
+    """PNG-encode ``image`` as it is - same size, same mode, no fallback - or ``None`` above :data:`PREVIEW_MAX_BYTES`."""
+    blob = _png(image)
+    return blob if len(blob) <= PREVIEW_MAX_BYTES else None

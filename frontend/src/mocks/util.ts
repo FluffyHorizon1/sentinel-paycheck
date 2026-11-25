@@ -43,13 +43,19 @@ function groupIban(iban: string): string {
   return iban.replace(/(.{4})/g, '$1 ').trim();
 }
 
+/** Account holder names are masked too: the first character of each word, the rest hidden. */
+export function maskName(name: string | null): string | null {
+  if (!name) return null;
+  return name.replace(/[\p{L}\p{N}]+/gu, (word) => (Array.from(word)[0] ?? '') + '*'.repeat(Math.max(0, Array.from(word).length - 1)));
+}
+
 export function maskBank(bank: FullBank): BankDetailsView {
   const tail = (value: string | null, keep: number) => (value ? '*'.repeat(Math.max(0, value.length - keep)) + value.slice(-keep) : null);
   return {
     sort_code: bank.sort_code ? `**-**-${bank.sort_code.slice(-2)}` : null,
     account_number: tail(bank.account_number, 4),
     iban: bank.iban ? groupIban(bank.iban.slice(0, 2) + '*'.repeat(Math.max(0, bank.iban.length - 6)) + bank.iban.slice(-4)) : null,
-    account_name: bank.account_name,
+    account_name: maskName(bank.account_name),
     masked: true,
   };
 }
