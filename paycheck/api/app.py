@@ -14,8 +14,14 @@
 * OpenAPI (``/api/openapi.json``) and Swagger UI (``/api/docs``) only when ``settings.env != "prod"``
   (ASVS 14.3.2).
 
-The factory finishes with :func:`paycheck.api.deps.verify_route_guards`: an unguarded ``/api`` route, or one
-whose permission differs from ``paycheck.auth.rbac.ROUTE_PERMISSIONS``, aborts start-up (fail closed).
+The factory finishes with :func:`paycheck.api.deps.verify_route_guards`: an unguarded ``/api`` route, one whose
+permission differs from ``paycheck.auth.rbac.ROUTE_PERMISSIONS``, or one listed in no RBAC table at all aborts
+start-up (fail closed).
+
+Round 2 (docs/handoff/auth-round2.md): the middleware receives the security core so it can authenticate unsafe
+requests before their bodies are read; the Argon2 memory budget plus the worst-case upload spool are compared
+with the container's cgroup memory limit and the temp directory's size (production refuses to start when they do
+not fit, other environments log a warning); the device cookie name must carry the ``__Host-`` prefix.
 
 Run with ``uvicorn --factory paycheck.api.app:create_app`` (behind a TLS-terminating proxy; configure uvicorn
 with ``--no-server-header`` and ``--proxy-headers`` only together with a trusted ``--forwarded-allow-ips``).
@@ -23,6 +29,7 @@ with ``--no-server-header`` and ``--proxy-headers`` only together with a trusted
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,12 +44,14 @@ from paycheck.api.deps import verify_route_guards
 from paycheck.api.errors import install_exception_handlers
 from paycheck.api.middleware import SecurityMiddleware
 from paycheck.api.routes import load_routers
+from paycheck.auth.argon2gate import allocator_warnings, memory_budget_problems
 from paycheck.auth.clock import Clock
 from paycheck.auth.core import SecurityCore
 from paycheck.config import Settings, get_settings
 from paycheck.db import Database
 from paycheck.errors import ConfigurationError
 
+logger = logging.getLogger("paycheck.api")
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 DOCS_URL = "/api/docs"
 # Routes the security-core routers always mount; the start-up guard audit must see them (anti-vacuity check).
@@ -68,6 +77,13 @@ def create_app(
         settings.validate_for_production()
     if not settings.cookie_name.startswith("__Host-"):
         raise ConfigurationError(detail="the session cookie name must carry the __Host- prefix")
+    if not settings.device_cookie_name.startswith("__Host-") or settings.device_cookie_name == settings.cookie_name:
+        raise ConfigurationError(detail="the device cookie name must carry the __Host- prefix and differ from the session's")
+    sizing = memory_budget_problems(settings)
+    if sizing and settings.env == "prod":
+        raise ConfigurationError(detail="; ".join(sizing))
+    for problem in sizing + allocator_warnings(settings):
+        logger.warning("start-up sizing check: %s", problem)
     owns_database = database is None
     db = database or Database(settings.database_url)
     core = SecurityCore.build(settings, db, clock=clock)
@@ -103,6 +119,7 @@ def create_app(
         settings=settings,
         docs_paths=frozenset({DOCS_URL}) if docs_enabled else frozenset(),
         trusted_proxies=core.trusted_proxies,
+        core=core,  # authenticates unsafe requests before their bodies are read
     )
 
     @app.get("/api/health", include_in_schema=False)

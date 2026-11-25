@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import itertools
+import json
+import time
+import unicodedata
+from pathlib import Path
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from provenance_testkit import SME_DOMAINS
+from provenance_testkit import SME_DOMAINS, acme_zone, analyse, build_message, deliver, resolver
 
+from paycheck.contracts import ReasonCode
+from paycheck.provenance import confusables_data
+from paycheck.provenance.domains import normalise_domain
 from paycheck.provenance.lookalike import (
+    DOMAIN_PROTOTYPES,
     HOLD_THRESHOLD,
     REPORT_THRESHOLD,
     classify_single_edit,
@@ -206,3 +214,180 @@ def test_osa_symmetric_and_bounded(a: str, b: str) -> None:
     d = osa_distance(a, b)
     assert d == osa_distance(b, a)
     assert abs(len(a) - len(b)) <= d <= max(len(a), len(b))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Review finding B10: homoglyphs outside version 1's hand-picked map evaded the hold (full UTS #39 skeleton since 1.3)
+# ---------------------------------------------------------------------------------------------------------------------
+
+B10_DOMAINS = [
+    "acm\u025b-s\u028bpplies.co.uk",  # PoC: LATIN SMALL LETTER OPEN E, LATIN SMALL LETTER V WITH HOOK (v1: 0.66, no hold)
+    "acme-s\u1d1cppl\u026aes.co.uk",  # PoC: LATIN LETTER SMALL CAPITAL U and I (v1: 0.66, no hold)
+    "\u0251cm\u025b-s\u028bpplies.co.uk",  # three substitutions (v1: no match at all)
+    "acm\u025b-s\u1d1cppl\u026aes.co.uk",  # three substitutions combining both PoCs
+]
+
+
+@pytest.mark.parametrize("candidate", B10_DOMAINS)
+def test_b10_latin_script_homoglyphs_are_held(candidate: str) -> None:
+    match = find_lookalike(candidate, SUPPLIERS)
+    assert match is not None and match.reference_domain == "acme-supplies.co.uk", match
+    assert match.score >= HOLD_THRESHOLD and match.skeleton_match
+    assert {"homoglyph", "idn"} <= set(match.techniques)
+
+
+@pytest.mark.parametrize("candidate", B10_DOMAINS)
+def test_b10_poc_end_to_end_raises_lookalike_domain(candidate: str) -> None:
+    """The reviewer's PoC through analyse_message: the From domain arrives as an A-label in the header."""
+    a_label = _a_label(candidate)
+    raw = deliver(build_message(from_=f"Acme Supplies Accounts <accounts@{a_label}>"), mail_from=f"accounts@{a_label}")
+    report = analyse(raw, resolver(acme_zone(None)))
+    assert report.lookalike is not None and report.lookalike.score >= HOLD_THRESHOLD
+    assert ReasonCode.LOOKALIKE_DOMAIN in report.reason_codes
+
+
+def _a_label(domain: str) -> str:
+    normalised = normalise_domain(domain)
+    assert normalised is not None and normalised.startswith("xn--")
+    return normalised
+
+
+@pytest.mark.parametrize(
+    ("candidate", "reference", "mixed"),
+    [
+        ("\u0430\u0441\u043c\u0435.co.uk", "acme.co.uk", False),  # whole-script Cyrillic
+        ("\u0441\u043e\u0440\u0440\u0435\u0433.co.uk", "copper.co.uk", False),  # whole-script Cyrillic (ghe -> r)
+        ("\u0440\u0430\u0443\u0440\u0430\u04cf.com", "paypal.com", False),  # whole-script Cyrillic (palochka)
+        ("\u0430cme-supplies.co.uk", "acme-supplies.co.uk", True),  # mixed: Cyrillic a
+        ("acme-s\u03c5pplies.co.uk", "acme-supplies.co.uk", True),  # mixed: Greek upsilon
+        ("acme-suppIies.co.uk", "acme-supplies.co.uk", False),  # ASCII capital I (case-folded by IDNA)
+    ],
+)
+def test_whole_and_mixed_script_confusables_are_held(candidate: str, reference: str, mixed: bool) -> None:
+    match = find_lookalike(candidate, {reference: 1})
+    assert match is not None and match.score >= HOLD_THRESHOLD and match.skeleton_match, (candidate, match)
+    assert ("mixed_script" in match.techniques) is mixed
+
+
+def test_folded_homoglyphs_plus_one_unlisted_substitution_are_held() -> None:
+    """Cyrillic be is confusable with the digit 6 (UTS #39), not b; the Cyrillic ie are e. The raw labels are three
+    edits apart (no typo), the skeletons one - scored like that edit, so mixing listed and unlisted homoglyphs
+    cannot evade the hold."""
+    candidate, reference = "\u0431lu\u0435b\u0435ll-florists.co.uk", "bluebell-florists.co.uk"
+    assert osa_distance(candidate.split(".")[0], reference.split(".")[0]) == 3
+    match = find_lookalike(candidate, {reference: 1})
+    assert match is not None and match.score >= HOLD_THRESHOLD and not match.skeleton_match
+    assert {"homoglyph", "typo", "mixed_script"} <= set(match.techniques)
+
+
+def test_ascii_candidates_are_never_scored_on_skeletons() -> None:
+    assert find_lookalike("add-labs.co.uk", {"acid-labs.co.uk": 1}) is None  # skeletons are one edit apart
+
+
+VERSION_1_CURATED = {
+    "\u0430": "a", "\u0431": "b", "\u0432": "b", "\u0441": "c", "\u0501": "d", "\u0435": "e", "\u04bd": "e",
+    "\u0433": "r", "\u04bb": "h", "\u043d": "h", "\u0456": "i", "\u0457": "i", "\u0458": "j", "\u043a": "k",
+    "\u04cf": "l", "\u043c": "m", "\u043f": "n", "\u043e": "o", "\u0440": "p", "\u051b": "q", "\u0455": "s",
+    "\u0442": "t", "\u0443": "y", "\u04af": "y", "\u0445": "x", "\u051d": "w", "\u0448": "w", "\u0475": "v",
+    "\u044c": "b", "\u0491": "r", "\u03b1": "a", "\u03b2": "b", "\u03f2": "c", "\u03b5": "e", "\u03b7": "n",
+    "\u03b9": "i", "\u03ba": "k", "\u03bd": "v", "\u03bf": "o", "\u03c3": "o", "\u03c1": "p", "\u03c4": "t",
+    "\u03c5": "u", "\u03bc": "u", "\u03c7": "x", "\u03c9": "w", "\u03b3": "y", "\u03f3": "j", "\u0561": "w",
+    "\u0563": "q", "\u0566": "q", "\u0570": "h", "\u0578": "n", "\u057c": "n", "\u057d": "u", "\u0581": "g",
+    "\u0585": "o", "\u0131": "i", "\u0269": "i", "\u01c0": "l", "\u0142": "l", "\u00f8": "o", "\u0111": "d",
+    "\u0127": "h", "\u0251": "a", "\u0261": "g", "\u1d00": "a", "\u1d04": "c", "\u1d0b": "k", "\u1d0f": "o",
+    "\u1d1b": "t", "\u1d22": "z", "\u0280": "r", "\u028f": "y", "\ua731": "s", "\u0185": "b", "\u0180": "b",
+}  # fmt: skip  (version 1's hand-picked map, frozen here as a regression oracle)
+_V1_MULTI = (("rn", "m"), ("vv", "w"), ("cl", "d"))
+_V1_CLASSES = str.maketrans({"0": "o", "1": "l", "i": "l", "5": "s"})
+
+
+def _version_1_ascii_skeleton(label: str) -> str:
+    """Version 1's skeleton on a lower-case LDH label (its map had no ASCII entries; NFKC/NFKD are no-ops here)."""
+    for sequence, replacement in _V1_MULTI:
+        label = label.replace(sequence, replacement)
+    return label.translate(_V1_CLASSES)
+
+
+# Keys version 1 actually produced where they differ from its map: NFKC ran first, so GREEK LUNATE SIGMA SYMBOL
+# became final sigma, case-folded to sigma, which the map sent to "o" (its own "c" entry was never reached).
+_VERSION_1_OBSERVED = {"\u03f2": "o"}
+
+
+@pytest.mark.parametrize("char", [c for c in VERSION_1_CURATED if c != "\u0431"])
+def test_every_version_1_homoglyph_still_folds(char: str) -> None:
+    expected = _VERSION_1_OBSERVED.get(char, VERSION_1_CURATED[char].translate(_V1_CLASSES))
+    assert skeleton(char) == expected, (hex(ord(char)), unicodedata.name(char))
+
+
+def test_cyrillic_be_follows_uts39() -> None:
+    assert skeleton("\u0431") == "6"  # documented: UTS #39 maps it to the digit six; version 1 said b
+
+
+@settings(max_examples=1500, deadline=None, database=None, derandomize=True, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    label=st.one_of(
+        st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-", max_size=40),
+        st.text(alphabet="mrnvwcld01i5a-", max_size=24),  # the characters the ASCII folds act on
+    )
+)
+def test_ascii_keys_are_exactly_version_1(label: str) -> None:
+    """No ASCII domain (the whole corpus but five emails) can score differently from version 1."""
+    assert skeleton(label) == _version_1_ascii_skeleton(label)
+
+
+def test_domain_prototypes_extend_to_their_whole_confusable_class() -> None:
+    """Every character UTS #39 maps to one of the fifteen extension prototypes folds to the same ASCII letter."""
+    checked = 0
+    for source, proto in confusables_data.PROTOTYPES.items():
+        if len(proto) == 1 and ord(proto) in DOMAIN_PROTOTYPES:
+            char = chr(source)
+            if unicodedata.normalize("NFKC", char).casefold() != unicodedata.normalize("NFKC", char):
+                continue  # a capital: lower-case forms of it are what occurs in domain names
+            assert skeleton(char) == DOMAIN_PROTOTYPES[ord(proto)], (hex(source), unicodedata.name(char, "?"))
+            checked += 1
+    assert checked >= 60
+    assert skeleton("\u025b") == "e" == skeleton("\u03b5")  # LATIN OPEN E shares GREEK EPSILON's class
+    assert skeleton("\u00df") == "ss"  # a real sharp s is case-folded before the prototype step
+
+
+LEDGER_SEED = Path(__file__).resolve().parents[2] / "data" / "fixtures" / "ledger_seed.json"
+
+
+@pytest.mark.skipif(not LEDGER_SEED.exists(), reason="ledger seed not generated")
+def test_corpus_supplier_domains_never_hold_another_supplier() -> None:
+    suppliers = json.loads(LEDGER_SEED.read_text(encoding="utf-8"))["suppliers"]
+    owner = {domain: index for index, supplier in enumerate(suppliers) for domain in supplier["domains"]}
+    held = [
+        (a, b, match.score, match.techniques)
+        for a, b in itertools.permutations(owner, 2)
+        if owner[a] != owner[b] and (match := find_lookalike(a, {b: owner[b]})) is not None and match.score >= HOLD_THRESHOLD
+    ]
+    assert len(owner) >= 40 and held == []
+
+
+_FUZZ_CHARS = st.one_of(
+    st.sampled_from([chr(c) for c in sorted(confusables_data.PROTOTYPES)]),  # every UTS #39 source
+    st.sampled_from(list("abcdefghijklmnopqrstuvwxyz0123456789-")),
+    st.sampled_from(["\u0301", "\u0338", "\u200d", "\u200c", "\ufe0f", "\u00ad", "\U000e0041", "\u3164", "\ufdfa"]),
+    st.characters(codec="utf-8"),
+)
+
+
+@settings(max_examples=600, deadline=None, database=None, derandomize=True, suppress_health_check=[HealthCheck.too_slow])
+@given(label=st.text(_FUZZ_CHARS, min_size=1, max_size=40), suffix=st.sampled_from(["co.uk", "com", "uk", "example"]))
+def test_confusable_fuzz_is_total_bounded_and_fast(label: str, suffix: str) -> None:
+    started = time.perf_counter()
+    key = skeleton(label)
+    match = find_lookalike(f"{label}.{suffix}", SUPPLIERS)
+    assert time.perf_counter() - started < 0.5
+    assert isinstance(key, str)
+    if match is not None:
+        assert REPORT_THRESHOLD <= match.score <= 0.99 and match.techniques
+
+
+def test_non_ascii_candidate_against_a_large_directory_is_fast() -> None:
+    directory = {f"{domain.split('.')[0]}-{i}.co.uk": i for i in range(16) for domain in SME_DOMAINS}  # ~1,000
+    skeleton.cache_clear()
+    started = time.perf_counter()
+    find_lookalike(B10_DOMAINS[3], directory)
+    assert time.perf_counter() - started < 1.0  # ~40 ms measured

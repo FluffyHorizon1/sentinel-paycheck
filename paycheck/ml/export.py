@@ -50,7 +50,7 @@ from paycheck.contracts import FEATURE_NAMES, FEATURE_SCHEMA_HASH
 from paycheck.crypto.signing import key_fingerprint, public_key_bytes, sign
 from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.ml.model_format import MAX_FILE_BYTES, ModelFormatError, Tree, TreeModel, parse_pctree, write_pctree
-from paycheck.ml.pyscorer import PyScorer, adversarial_probes
+from paycheck.ml.pyscorer import PyScorer, adversarial_probes, max_abs_difference
 from paycheck.ml.serving import (
     ANOMALY_FILE,
     CLASSIFIER_FILE,
@@ -225,6 +225,9 @@ def export_gradient_boosting(gb: Any, *, feature_names: Sequence[str] = FEATURE_
     else:
         raise ExportError("only init=None (class prior) or init='zero' can be exported")
     learning_rate = float(gb.learning_rate)
+    if not (math.isfinite(learning_rate) and learning_rate > 0.0):
+        # PCTREE has no learning-rate field: it is folded into every stored value, which the output bound then covers.
+        raise ExportError("learning_rate must be finite and positive")
     trees = []
     for stage in gb.estimators_[:, 0]:
         sk_tree = stage.tree_
@@ -339,9 +342,10 @@ def verify_export_parity(estimator: Any, model: TreeModel, x: FloatArray | None 
     probes = adversarial_probes(model, max_nodes=512, n_random=64, seed=7) if x is None else np.asarray(x, np.float64)
     scorer = PyScorer(model)
     reference, reference_raw = _sklearn_reference(estimator, probes)
-    gap = float(np.max(np.abs(scorer.predict_batch(probes) - reference)))
+    # NaN-aware: a NaN on either side is an infinite gap (a plain max(gap, nan) would keep the finite gap).
+    gap = max_abs_difference(scorer.predict_batch(probes), reference)
     if reference_raw is not None:
-        gap = max(gap, float(np.max(np.abs(scorer.raw_batch(probes) - reference_raw))))
+        gap = max(gap, max_abs_difference(scorer.raw_batch(probes), reference_raw))
     if not gap <= PARITY_TOLERANCE:
         raise ExportError(f"exported model disagrees with scikit-learn (max |delta| = {gap:.3g})")
     return gap

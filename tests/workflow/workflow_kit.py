@@ -8,7 +8,7 @@ check digits. Invoices are rendered in memory with reportlab; nothing binary is 
 * :class:`CachedAnalyser` - wraps the real ``analyse_document`` and memoises by content hash, so a test suite that
   uploads the same synthetic PDF many times pays for the sandbox once (results are deterministic per bytes);
 * :func:`seed_supplier` - a ledger supplier with a verified domain, a callback number and an ACTIVE mandate
-  (owner-role historical import, exactly as ``paycheck seed`` does);
+  (owner-role historical import with signed attestations, exactly as ``paycheck seed`` does);
 * :class:`StubModel` - a ``LoadedModel`` with a fixed probability (exercises the ML hold/acknowledgement paths
   without training a model).
 """
@@ -217,12 +217,13 @@ def seed_supplier(
     activated_at: datetime | None = None,
     history: list[tuple[str, int, datetime]] | None = None,
 ) -> SeededSupplier:
-    """Supplier + domain + callback contact (application role) and an ACTIVE historical mandate with its signed
-    import activation plus optional paid history (owner role, as ``paycheck seed`` does: DB-9 allows
-    HISTORICAL_IMPORT only for the owner). Without ``history`` the mandate has never been paid, so its first invoice
-    is held for two call-backs (policy P-2)."""
+    """Supplier + domain (application role) and its call-back number, an ACTIVE historical mandate with its signed
+    import activation and optional paid history (owner role, as ``paycheck seed`` does: DB-9 and migration 0014 allow
+    HISTORICAL_IMPORT only for the owner; the number is attested with the import key, so it is VERIFIED). Without
+    ``history`` the mandate has never been paid, so its first invoice is held for two call-backs (policy P-2)."""
     from paycheck.ledger import repository as repo
     from paycheck.ledger.repository import new_public_id
+    from paycheck.policy.contact_statement import import_contact
 
     created = (activated_at or datetime(2024, 1, 2, 9, 0, tzinfo=UTC)) - timedelta(days=1)
     with db.transaction() as conn:
@@ -231,12 +232,12 @@ def seed_supplier(
                                         is_sole_trader=False, created_by=None, created_at=created)
         if domain:
             repo.add_domain(conn, supplier_id=supplier.supplier_id, domain=domain, verified_by=None, verified_at=created)
-        contact = repo.add_contact(conn, keyring, supplier_id=supplier.supplier_id, label="Accounts office", phone=phone,
-                                   contact_name="Jo Example", verified_by=None, verified_at=created)
     details = BankDetails.from_raw(sort_code=sort_code, account_number=account_number, account_name=account_name)
     from paycheck.policy.activation import sign_import_activation
 
     with owner_conn.transaction():  # the activation record is required at commit (migration 0006)
+        contact = import_contact(owner_conn, keyring, supplier_id=supplier.supplier_id, label="Accounts office",
+                                 phone=phone, contact_name="Jo Example", imported_at=created)
         mandate = repo.insert_mandate(owner_conn, keyring, supplier_id=supplier.supplier_id, details=details,
                                       status="ACTIVE", source="HISTORICAL_IMPORT", proposed_by=None,
                                       proposed_at=created, activated_at=created + timedelta(hours=1))
@@ -317,3 +318,18 @@ def create_user(core: Any, username: str, *roles: Any, password: str = KIT_PASSW
         wrapped = core.signing.prepare_new_key(user_public_id=record.public_id, password=password)
         core.signing.store_new_key(conn, record.user_id, wrapped)
     return KitUser(record.user_id, record.public_id, username, display, frozenset(roles), password, secret)
+
+
+def add_verified_number(workflow: Any, supplier_public_id: str, proposer: KitUser, verifier: KitUser, clock: Any, *,
+                        phone: str, label: str = "Finance office", source: str = "OFFICIAL_WEBSITE") -> str:
+    """A call-back number proposed by ``proposer`` and independently verified (signed, after step-up) by ``verifier``
+    through the services the console uses (security review round 2, N3). Returns the number's public id."""
+    from paycheck.api.schemas import ContactProposalRequest
+    from paycheck.policy import contacts
+
+    proposed = contacts.propose_contact(workflow, proposer.principal(), supplier_public_id, ContactProposalRequest(
+        label=label, phone=phone, source=source, source_note="Looked up on the supplier's own website"))  # type: ignore[arg-type]
+    contacts.verify_contact(workflow, verifier.principal(), supplier_public_id, proposed.public_id,
+                            source="PUBLIC_DIRECTORY", source_note="Matched in the business directory",
+                            password=verifier.password, totp_code=verifier.next_totp(clock))
+    return proposed.public_id

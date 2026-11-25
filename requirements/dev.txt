@@ -145,6 +145,9 @@ attrs==26.1.0 \
     # via
     #   jsonschema
     #   referencing
+authres==1.2.0 \
+    --hash=sha256:93d1b995ad7ce21e62db649f361048125dd6022563a0ae8a23909465f1fd25b7
+    # via -r requirements/dev.in
 bandit==1.9.4 \
     --hash=sha256:b589e5de2afe70bd4d53fa0c1da6199f4085af666fde00e8a034f152a52cd628 \
     --hash=sha256:f89ffa663767f5a0585ea075f01020207e966a9c0f2b9ef56a57c7963a3f6f8e
@@ -1009,6 +1012,7 @@ idna==3.20 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
     # via
     #   -c requirements/api.txt
+    #   -r requirements/api.in
     #   anyio
     #   httpx
     #   jsonschema

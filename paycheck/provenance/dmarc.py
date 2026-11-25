@@ -13,7 +13,10 @@
   passed for an identity (MAIL FROM, or HELO for a null reverse-path) aligned with the From domain; DKIM is
   aligned when any signature with ``result=pass`` has an aligned ``d=``. DMARC passes if either is aligned.
 * The From field must contain exactly one mailbox (s6.6.1). PayCheck evaluates a message with several From
-  fields or mailboxes, or none, as ``permerror``: its visible author cannot be authenticated unambiguously.
+  fields or mailboxes, or none, as ``permerror``: its visible author cannot be authenticated unambiguously. That
+  outcome does not depend on DNS, so it takes precedence over a ``temperror`` (a sender could otherwise pick a
+  first mailbox whose ``_dmarc`` lookup fails and have a permanent failure reported as a temporary one); the
+  policy is still looked up, so the reported record and policy are unchanged.
 """
 
 from __future__ import annotations
@@ -135,10 +138,10 @@ def evaluate_dmarc(
     adkim: Literal["r", "s"] = record.adkim if record else "r"
     spf_aligned = spf.result is AuthResult.PASS and aligned(spf.domain, from_domain, aspf)
     dkim_aligned = any(sig.result is AuthResult.PASS and aligned(sig.domain, from_domain, adkim) for sig in dkim)
-    if status == "temperror":
-        result = AuthResult.TEMPERROR
-    elif from_ambiguous:
+    if from_ambiguous:  # decided without DNS: permanent, whatever the lookup returned (module docstring)
         result = AuthResult.PERMERROR
+    elif status == "temperror":
+        result = AuthResult.TEMPERROR
     elif record is None:
         result = AuthResult.NONE
     else:

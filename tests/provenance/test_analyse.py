@@ -25,7 +25,7 @@ from provenance_testkit import (
 )
 
 from paycheck.config import settings_for_tests
-from paycheck.contracts import AuthResult, DomainIntel, ProvenanceReport, ReasonCode
+from paycheck.contracts import REASON_CATALOG, AuthResult, DomainIntel, ProvenanceReport, ReasonCode, Severity
 from paycheck.errors import PayloadTooLarge
 from paycheck.interfaces import AnalyseMessage, DnsAnswer, SupplierDirectory
 from paycheck.provenance import ANALYSER_VERSION, analyse_message
@@ -380,6 +380,25 @@ class TestRobustness:
         zone = resolver(acme_zone(rsa_txt(rsa_key(2048))), servfail=(ACME, f"_dmarc.{ACME}"))
         report = analyse(raw, zone)
         assert report.spf.result is AuthResult.TEMPERROR and report.dmarc.result is AuthResult.TEMPERROR
+
+    def test_dmarc_temperror_has_its_own_reason_code(self) -> None:
+        """A transient failure of the _dmarc lookup leaves the message unauthenticated, and says so (DMARC_TEMPERROR),
+        instead of reporting nothing. Unsigned, so not even DKIM vouches for it."""
+        raw = deliver(build_message())
+        report = analyse(raw, resolver(acme_zone(None), servfail=(f"_dmarc.{ACME}",)))
+        assert report.spf.result is AuthResult.PASS and report.dmarc.result is AuthResult.TEMPERROR
+        assert R.DMARC_TEMPERROR in report.reason_codes
+        assert R.DMARC_FAIL not in report.reason_codes and R.DMARC_WEAK_POLICY not in report.reason_codes
+        # The feature builder is unchanged: it reads dmarc_pass = dmarc_fail = 0 and policy strength 0 from these.
+        assert not report.dmarc.record_found and report.dmarc.policy is None and report.dmarc.effective_policy is None
+        assert REASON_CATALOG[R.DMARC_TEMPERROR].severity is Severity.MEDIUM
+
+    def test_no_dmarc_temperror_for_other_results(self) -> None:
+        raw, zone = genuine_message()
+        assert R.DMARC_TEMPERROR not in analyse(raw, zone).reason_codes
+        spoofed = deliver(build_message(), client_ip="203.0.113.66", mail_from="accounts@acme-supplies.co.uk")
+        codes = analyse(spoofed, resolver(acme_zone(None))).reason_codes
+        assert R.DMARC_FAIL in codes and R.DMARC_TEMPERROR not in codes
 
     def test_reason_codes_follow_enum_order(self) -> None:
         raw = (FORGED_AR + "\r\n").encode() + build_message(

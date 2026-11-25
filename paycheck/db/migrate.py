@@ -203,6 +203,12 @@ def scram_sha256_verifier(password: str, *, iterations: int = SCRAM_ITERATIONS, 
     return f"SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored_key)}:{b64(server_key)}"
 
 
+# Login roles whose passwords PayCheck manages. paycheck_migrator exists only in deployments (created by
+# deploy/postgres/initdb/10-paycheck.sh: LOGIN, NOINHERIT, may SET ROLE paycheck_owner); rotating its password goes
+# through here too, so no plaintext ALTER ROLE ... PASSWORD is ever needed after initialisation.
+LOGIN_ROLES = frozenset({"paycheck_app", "paycheck_auditor", "paycheck_migrator"})
+
+
 def set_role_password(admin_conn: psycopg.Connection, role: str, password: str) -> None:
     """Give a login role its password without the password ever reaching the server.
 
@@ -212,7 +218,7 @@ def set_role_password(admin_conn: psycopg.Connection, role: str, password: str) 
     ``SCRAM-SHA-256$`` form and stores it as is. A leaked verifier allows neither logging in nor (without an offline
     guessing attack against the salted, iterated hash) recovering the password.
     """
-    if role not in {"paycheck_app", "paycheck_auditor"}:
+    if role not in LOGIN_ROLES:
         raise ValueError("only login roles get passwords")
     if not password or "\x00" in password:
         raise ValueError("a role password must be non-empty and must not contain NUL")

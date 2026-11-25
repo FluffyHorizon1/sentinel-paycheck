@@ -144,6 +144,36 @@ def test_stale_state_version_is_a_conflict_and_rejection_is_audited(login, clerk
     assert not any("Duplicate" in r["p"] for r in audit)  # free text never enters the audit chain
 
 
+@pytest.mark.security
+def test_callback_is_a_signed_attestation_with_step_up(login, clerk, clerk2, ledger, clock, db):
+    """Security review round 2 (N1): POST /callback needs password + a fresh TOTP like a sign-off, and the view shows
+    each call-back's re-verified signature."""
+    held = _upload(login(clerk), invoice_pdf(invoice_number="ASH-3010", seed=20, sort_code=NEW_BANK["sort_code"],
+                                             account_number=NEW_BANK["account_number"]))
+    caller = login(clerk2)
+    body = {"contact_id": held["callback_contacts"][0]["id"], "outcome": "NO_ANSWER", "spoke_to": "Reception",
+            "checklist": {"used_number_on_file": True, "ignored_invoice_contact_details": True,
+                          "confirmed_sort_code": False, "confirmed_account_number": False,
+                          "confirmed_account_name": False, "confirmed_amount": False},
+            "state_version": held["state_version"]}
+    assert caller.post(f"/api/invoices/{held['id']}/callback", json=body).status_code == 422  # no step-up, no call-back
+    wrong = caller.post(f"/api/invoices/{held['id']}/callback",
+                        json={**body, "password": "not-the-password", "totp_code": clerk2.next_totp(clock)})
+    assert wrong.status_code == 401 and wrong.json()["error"]["code"] == "INVALID_CREDENTIALS"
+    code = clerk2.next_totp(clock)
+    done = caller.post(f"/api/invoices/{held['id']}/callback", json={**body, "password": clerk2.password, "totp_code": code})
+    assert done.status_code == 200, done.text
+    recorded = done.json()["callbacks"]
+    assert [(c["outcome"], c["signature_valid"]) for c in recorded] == [("NO_ANSWER", True)]
+    assert recorded[0]["key_fingerprint"].count(":") == 3
+    replay = caller.post(f"/api/invoices/{held['id']}/callback",  # the same TOTP time-step is never accepted twice
+                         json={**body, "state_version": done.json()["state_version"], "password": clerk2.password,
+                               "totp_code": code})
+    assert replay.status_code == 401
+    with db.connection() as conn:
+        assert fetch_one(conn, "SELECT count(*) AS n FROM callback_verification")["n"] == 1
+
+
 def test_detail_shows_risk_reasons_fields_and_actions(login, clerk, approver, ledger, clock):
     clerk_client = login(clerk)
     invoice = _upload(clerk_client, invoice_pdf(invoice_number="ASH-3007", seed=17, sort_code=NEW_BANK["sort_code"],

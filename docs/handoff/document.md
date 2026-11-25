@@ -1,9 +1,30 @@
 # Handoff: quarantined, sandboxed PDF/OCR invoice parser (`paycheck.document`)
 
-Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete (round 3); `ruff check paycheck/document tests/document`,
-`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (323 tests, ~70 s on the shared host).
+Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete (round 5); `ruff check paycheck/document tests/document`,
+`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (403 tests, ~120 s on the shared host).
 
 ## 0. Change log
+
+### Round 5 (review finding N4, confirmed by the round-2 adversarial review, 2026-11-25): content drawn without a text layer
+
+A text-layer page used to be read from its text layer alone: whatever it *drew* without text was never OCR'd,
+extracted or redacted. That covered a pasted image of the bank-details box (a common real-world invoice style) and
+any annotation appearance; the old s11 claimed only "images the OCR cannot read" were missed, which was false.
+Both reviewer PoCs reproduced: `sensitive_regions: []`, 0 pixels painted, and OCR of the "redacted" preview read
+the sort code, account number and IBAN. A fraudster could also put new bank details only in an image, while the
+text layer kept the genuine ones for the fraud checks.
+
+| # | Requirement | Resolution |
+|---|---|---|
+| 1 | Find every rendered region the text layer does not account for | New `unaccounted.py` (s6.6). It applies to each text-layer page with an annotation or an image object, Form XObjects walked (inline images are image objects too). The preview-scale rendering is diffed against one with every image object deactivated (`FPDFPageObj_SetIsActive`, on a separate page handle) and annotations off. The differing ink is pooled into a 6 pt grid, dilated by one cell and split into 8-connected components: these are the regions. The preview is the oracle, so rotated, clipped and tiled images, images behind text, and annotation flags (`/Hidden`, `/NoView`, `/Invisible`), `/OC` and generated appearances all behave exactly as PDFium draws them. Widgets are not drawn in previews (no form environment, verified); if one ever were, the diff would find it. |
+| 2 | OCR them like OCR'd pages; feed extraction, regions, cross-check; fail closed | Crops are rendered at `ocr_dpi` with the preview's flags. Each has its background lifted to white (a tinted panel defeated tesseract's global threshold) and is deskewed and noise-gated; all are read in **one** tesseract run (`ocr.ocr_regions`). Words repeating the text layer underneath are dropped; the rest join the page's text-layer words in a **merged page**, so a text-layer label pairs with a pasted value. Merged pages go through region rules 1, 2 and 4, so their regions are painted. Region values fill fields the text layer lacks (`source="ocr"`). Text-like ink that the read cannot vouch for (turned, stylised, upside down) is re-read turned level and painted whole. Anything not read (bounds, deadline, unrenderable crop, OCR failure or missing) is painted whole as a `bank_block` region, with warning `drawn-content-not-read` (or `visual-check-unavailable` when tesseract failed or is missing). |
+| 2b | Visual cross-check of images and annotations | A labelled region value of sort code, account number or total (any MOD-97-valid IBAN) that contradicts the text layer's value is re-read twice (`visual.corroborate`, the override's 2-of-3 rule). If any read shows the text-layer value, it was a misread and is dropped. If 2 of 3 agree on another valid value, the result is `text-layer-visual-mismatch:<f>` plus risk flag `text-layer-visual-mismatch` (feature `pdf_visual_mismatch`, rule R13). The text layer's value stays selected; the visible one is an alternative (`multiple-values:<f>`). |
+| 3 | Widen the annotation flag | `markup-annotations` (name kept) now covers every annotation except a `/Link` without `/AP`, a `/Popup` and a `/Widget`. Unknown and missing subtypes are included, because PDFium draws their appearances. |
+| 4 | Latency; caps | Pages with neither images nor annotations do no extra work (0.3 ms object walk; tested). Caps live in `limits.py`: `REGION_OCR_MAX_REGIONS` 48, `REGION_OCR_MAX_PIXELS` 4.2 MP per region, `REGION_OCR_MAX_TOTAL_PIXELS` 6 MP per document (smallest regions read first), and `REGION_OCR_RESERVE_S` 2 s of budget kept for the previews. Timings are in s8.3. |
+| 5 | Docs | `regions.py` docstring (rule 5, "Not covered"), `render.py` (what PDFium draws), s6.4, s6.6, s7, s11. The text for workflow limitation 1 went to the lead (another agent owns `workflow.md`). |
+
+Tests: 80 new (s9). Corpus: the change cannot alter any of its 964 PDFs except through the region pass, and only 30
+have images or annotations: 24 are scans (OCR'd whole), and 6 carry form widgets, which are not drawn (s8.1).
 
 ### Round 4 (lead request, 2026-11-25): redacted previews rendered inside the sandbox (control C44)
 
@@ -105,6 +126,7 @@ documents cannot be analysed."); `detail` contains only reason, exit status, std
 | `extract.py` | sandbox | label vocabulary, candidates, scoring/confidence, corroboration, document-level fields, located phone occurrences |
 | `visual.py` | sandbox | visual cross-check of text-layer money fields against the rendering; populates `visual_check` (s6) |
 | `regions.py` | sandbox | `ExtractionResult.sensitive_regions`: every confidential candidate, phone, e-mail, concealed value and bank block (s6.4) |
+| `unaccounted.py` | sandbox | content text-layer pages draw without text (images, annotation appearances): render-diff detection, region OCR, merged pages, contested values, fail-closed painting (s6.6) |
 | `redact.py` | sandbox (painting); geometry is pure | redaction geometry (`normalise_box`, `pixel_rect`, padding, fail-closed rules) and the redacted previews (s6.5); importing it never imports Pillow |
 
 ## 3. Data flow
@@ -118,8 +140,11 @@ spawn: python -I [-m paycheck.document.worker]  self-check (uid, no_new_privs, R
   no_new_privs, setres[ug]id(nobody),           (password -> exit 5) -> page count (> max_pages -> exit 4)
   PDEATHSIG, RLIMIT_AS last                     -> visible glyphs per page (content-order visibility model, s6.1);
 stdin: PCW1|hdr|len|document  ───────────────►    OCR pages with < 25 visible chars, hidden text, image occlusion or
-                                                  /Rotate -> label extraction -> visual cross-check (visual_check)
-                                                  -> sensitive regions (visible pass + concealed-text underlay, s6.4)
+                                                  /Rotate -> label extraction -> text-layer pages with images or
+                                                  annotations: render diff -> region OCR -> merged pages (s6.6)
+                                                  -> visual cross-check (visual_check; contested region values)
+                                                  -> sensitive regions (visible pass + concealed-text underlay
+                                                  + merged pages + regions painted unread, s6.4)
                                                   -> PNG previews + redacted previews (same bitmap, boxes painted)
 stdout (<= 48 MiB) / stderr (counted)  ◄───────  -> ExtractionResult JSON (ASCII) on a private fd
 wall-clock timeout -> killpg(SIGKILL)           PNG/JPEG: Pillow (MAX_IMAGE_PIXELS 40 MP, verify, reopen, 1 frame,
@@ -281,7 +306,7 @@ IBAN was left untouched.
   zip-signature html-markup markup-annotations object-walk-incomplete deep-nesting object-limit-reached unparseable-date
   moddate-before-creationdate xmp-producer-mismatch page-count-differential hidden-text overprinted-text text-layer-visual-mismatch`
 * `ExtractionResult.warnings`: `network-isolation-unavailable text-layer-unreadable hidden-text-layer-ignored
-  format-characters-removed mixed-script-text page-text-truncated rotated-pages-ocr deskewed overprinted-text
+  format-characters-removed mixed-script-text page-text-truncated drawn-content-not-read rotated-pages-ocr deskewed overprinted-text
   text-layer-hidden-candidate:<f> text-layer-visual-mismatch:<f> text-layer-not-visible:<f> visual-check-skipped:<f>
   visual-check-unavailable due-date-before-invoice-date multiple-values:<f> no-bank-details-found`
 * `ExtractedField.validation_detail` tokens (`; `-joined): `format mod97 checksum e164 iso4217 ocr-repaired out-of-range
@@ -304,6 +329,7 @@ depends on which candidate won extraction:
 | 2 unlabelled values | **Every occurrence** of every number in `phone_numbers`: the smallest non-overlapping word windows on which `values.phone_numbers_in` yields that number - the same decision that built the list, so boxes and list cannot drift. A number no window reproduces gets its whole line. Also: an e-mail scan of every line; MOD 97-10-valid IBAN shapes; `nn-nn-nn` that are not `dd-mm-yy` dates; 8-digit numbers on a line that holds a sort code ("...sort code 40 18 20, account 42271818..."). | phone / email / iban / sort_code / account_number |
 | 3 concealed text | Each text-layer page with concealed glyphs is re-read as an **underlay**: its concealed words plus the visible words not drawn over them (>= 30 % overlap of the smaller box). The retyped words are left out, so old and new glyphs do not interleave into one garbled line, and labels stay. Rules 1, 2 and 4 then apply. A page that was OCR'd contributes its whole text layer. This also covers the visibility model's blind spots: a value wrongly judged hidden (e.g. under a transparent "white" box) is still redacted, and over-redacting white paper costs nothing. | as above |
 | 4 bank block | Labels of **>= 2 distinct bank fields** (sort code, account number, IBAN, account name) within 2.5 line heights vertically and 12 horizontally (rows of side-by-side labels). Each label is taken with its value cell (first column run right of it) and its linked candidates (`Candidate.label_box`: values below the label, multi-run values). The block is padded by **0.6 line heights**; overlapping blocks from the visible and underlay passes are merged. A lone label is no block. | bank_block |
+| 5 drawn content (round 5) | On text-layer pages, what images and annotation appearances add to the rendering is OCR'd (s6.6) and merged with the page's text-layer words; rules 1, 2 and 4 then run on that merged page, so pasted bank details are candidates, scans and blocks like printed ones. A region that is not read within the bounds, or whose ink is text the read cannot vouch for, is painted **whole**. | as above; unread region: bank_block |
 
 * **Frames.** `layout.normalised_bbox` maps text-layer points (visible-page frame) and OCR pixels into the preview
   frame. For deskewed OCR it rotates the box back. Regions are tight word boxes; the workflow adds its own padding
@@ -337,9 +363,45 @@ Pillow is not in the API image). Per page the worker paints, in solid black, the
 * **Fail closed.** If the painted image ever exceeded the 1.5 MiB per-preview bound (not observed: flat black
   compresses better than text), the whole page is painted instead. The unredacted pixels are never the fallback.
 
+### 6.6 Content drawn without a text layer (`unaccounted.py`, round 5)
+
+**Why a render diff, not object geometry.** Enumerating image bounding boxes and annotation `/Rect`s would need a
+rule for every way a PDF can draw: clip paths and soft masks, transforms, tiles, nesting, occlusion by later
+content, and PDFium's own choices about annotations. Those choices were verified on the bundled PDFium (s2,
+`render.py`):
+
+* every subtype with `/AP` is drawn, unknown ones and `/Link` included; `/Popup` and `/Widget` are not;
+* appearances are generated for Circle, Square, Ink, Text, FreeText and Highlight that have no `/AP`;
+* `/Hidden` and `/NoView` are honoured; `/Invisible` and `/OC` are not.
+
+Diffing two renders with the preview's own flags follows all of this by construction, because the preview is the
+oracle.
+
+| Step | What | Bound / rule |
+|---|---|---|
+| qualify | A text-layer page whose objects (Form XObjects walked) include an image, or that has an annotation. Otherwise nothing happens: 0.3 ms. | > 50 000 objects or > 64 form levels -> the page is painted whole |
+| detect | Grey renders at the preview's scale: as shown, and with every image object deactivated (`FPDFPageObj_SetIsActive` on a second page handle - the preview's handle is never touched, tested) and annotations off. Pixels differing by >= 32 grey levels (~0.12, the visibility model's contrast) -> 6 pt cells -> dilated one cell -> 8-connected components (run-length union-find, pure Pillow/Python). | > 256 components -> one box |
+| plan | Smallest region first | 48 regions, 4.2 MP each, 6 MP per document at `ocr_dpi`; the last 2 s of budget are reserved; beyond -> painted |
+| read | Crops at `ocr_dpi` with the preview's flags. Each has its background lifted to white (`ocr.flatten_background`: tesseract's single global threshold turned a 170-grey panel into a solid block, so no word was read), then is deskewed and noise-gated. All are stacked in one sheet and read with `--psm 3`; words are mapped back to points. | tesseract failure/absence -> painted, `visual-check-unavailable` |
+| doubt | The ink the region adds (crop diffed again) has >= 8 glyph-like blobs, and the read got < 40 % of them as confident characters or has a mean word confidence < 0.75 (upside-down text reads as confident-looking garbage). The region is then re-read turned to the angle that levels its lines (projection-profile search over 180 degrees), both ways up, and **painted whole** whatever that read gets. Logos, photos, signatures and gradients have no glyph-like blobs (0 measured), so they are not touched. | painted; `drawn-content-not-read` |
+| merge | OCR words that repeat the visible text-layer word under them (same alphanumerics, or a piece of it) are dropped; the rest join the page's text-layer words in a merged page (source `ocr`) | - |
+| extract | Candidates of merged pages containing a region word. They fill fields the text layer lacks; otherwise they never outrank it. For bank fields and the total they become alternatives (ambiguity penalty). | - |
+| contest | A labelled region sort code, account number or total (any MOD-97 IBAN) that differs from a text-layer value: 2 confirmation reads (`visual.corroborate`). If a read shows the text-layer value -> misread, dropped. If 2 of 3 agree on another value -> `text-layer-visual-mismatch(:<f>)`. | - |
+| redact | Merged pages go through rules 1, 2 and 4; their phone numbers join `phone_numbers` | unread regions: one `bank_block` each |
+
+`ocr_used` becomes true (and `ocr_mean_confidence` includes the region words) only when a field's value came from a
+region. Text drawn over a background image is the text layer's: its words repeat and are dropped, so a letterhead
+raises nothing (tested). A searchable scan - one page image under an invisible OCR layer - reads its whole page as one
+region (~0.7 s): its words repeat the invisible layer, and only true disagreements are contested (tested: no false
+alarm).
+
 ## 7. Static triage
 
 pdfid-style counts after `#xx` name normalisation (`/J#61vaScript` counts as `/JavaScript` and sets `name-obfuscation`);
+`markup-annotations` (widened in round 5): the walk found an annotation - `/Type /Annot`, or a dictionary with `/Rect` and
+`/Subtype` or `/AP` - that can draw over the page. That is any subtype except a `/Link` without `/AP`, a `/Popup` and a
+`/Widget`; unknown and missing subtypes count, since PDFium draws their appearances. The flag is structural, so an
+annotation the preview hides (`/Hidden`, `/NoView`) is flagged too: other viewers and printers may draw it.
 `incremental_updates` = (`startxref <n> %%EOF` revisions) - 1, minus one more for a linearized file (Annex F); bounded pypdf walk
 (<= 10 000 objects incl. object streams, iterative, depth 64, 400 000 nodes) finds keys hidden in compressed object streams.
 Decompression bombs are measured **twice, independently**: a raw-bytes pass inflates every `stream` whose dictionary names
@@ -405,6 +467,16 @@ truth is `null` (e.g. no IBAN printed) are not scored, and no value was ever inv
 * **Cost:** region work takes a median of 1.8 ms per document (p95 3.0 ms, max 10.3 ms); F4 documents take 8.7 ms
   median (13.9 ms max) including the underlay re-read.
 
+**Round 5 check** (the 30 corpus PDFs with images or annotations plus every 10th other one - 127 documents, 341
+truth fields - through `worker.analyse_bytes`):
+
+* no benign document gained a flag (still only `acroform` and `incremental-update`), and no document did region OCR
+  or painting: the 24 image PDFs are scans (OCR'd whole) and the 6 annotated ones carry form widgets, which are not
+  drawn;
+* fields unchanged: the one miss (INV-0855, a scanned account number) is identical under the pre-round-5 code and is
+  one of the three scan omissions above;
+* median in-process time 0.21 s (unchanged).
+
 ### 8.2 Synthetic suites (generated in the tests; every FIXTURES.md label variant and value format)
 
 | Suite | Result | Target |
@@ -430,12 +502,19 @@ for this single-threaded pipeline) is the reliable figure. Final code:
 | PNG scan, 1 page | **1.37 s** | 1.42 s |
 | Hostile: Flate bomb refused / pixel bomb refused | 0.4 s / 0.3 s | parent RSS growth < 64 MiB |
 | Round 3-4 additions per document / page | regions 1.8 ms median (F4 8.7 ms); redacted preview 8.9 ms per page | - |
+| Round 5, page with neither images nor annotations | object walk 0.29 ms median (p95 0.40 ms) per page; nothing else | - |
+| Round 5, full invoice + header logo (detect, read logo, nothing painted) | - | 0.69-0.72 s (same invoice without the logo: 0.65-0.76 s in the same runs) |
+| Round 5, bank details only in a pasted image / only in a `/Circle` appearance | - | 0.67-0.85 s / 0.70-0.73 s |
+| Round 5, genuine details in the text layer, new ones in an image (2 confirmation reads per contested field) | - | 1.14-1.40 s |
+| Round 5, searchable scan (page image + invisible OCR layer: whole page read as one region) | - | 1.36-1.62 s |
 
-Target < 3 s per invoice: met for every single-page path; multi-page scans cost ~1.4 s CPU per extra page. Round-2
+Target < 3 s per invoice: met for every single-page path; multi-page scans cost ~1.4 s CPU per extra page. Round 5
+adds at most its caps: 6 MP of region OCR (~1.5-2 s of tesseract on dense text), a turned re-read within the same 6 MP,
+and two confirmation reads per contested field. Anything beyond the caps is painted, not read. Round-2
 performance work: tesseract is fed uncompressed netpbm instead of PNG (-0.25 s per OCR call), and ASCII85 image
 chains are not re-decoded in triage (they cost ~2 s per scanned page in pure-Python ASCII85).
 
-## 9. Tests (`tests/document`, 323 tests; ~70 s on the shared host)
+## 9. Tests (`tests/document`, 403 tests; ~120 s on the shared host)
 
 `test_document_sniff` (polyglots, signatures, size-first) - `test_document_values` (Hypothesis round-trips for amounts, dates,
 sort codes, IBANs; totality on arbitrary text) - `test_document_triage` (JS/OpenAction, Launch, EmbeddedFile, AA/URI/SubmitForm/XFA,
@@ -488,6 +567,37 @@ Round 4 added (21 tests):
   byte-identical), F4 overlay, PNG and JPEG OCR (deskewed), and over the unix socket. Mutation-checked: it fails for
   an unredacted image, for unpadded boxes and for over-painting.
 
+Round 5 added (80 tests; documents generated in the tests, no binaries). "Readable" is judged by an independent
+reader: tesseract on the served PNG, upscaled 2x (`factory.ocr_text`). Every redaction assertion first checks that
+the *unredacted* preview shows the secret, so none is vacuous.
+* `test_document_unaccounted` (49):
+  * both reviewer PoCs through the real sandbox:
+    * the pasted bank-box image: fields extracted, `source="ocr"`, no false flag;
+    * the `/Circle` appearance: flagged and extracted;
+    * in both, every inked pixel is painted (`factory.unpainted_ink`) and the redacted preview reads nothing.
+  * the image as inline image, inside a Form XObject, as 24 tiles, and clipped to its left half;
+  * turned 30/90/180 degrees: painted whole, sort code still read;
+  * on page 2 only: page 1 byte-identical;
+  * on a 200- and a 140-grey panel: read and painted (pixel oracle, since the independent reader fails there too).
+  * genuine details in the text layer with new ones in an image: `text-layer-visual-mismatch` flag and warnings,
+    text-layer values kept and verified, both painted;
+  * a fabricated misread is dropped by `combine`; text over a tinted background image raises nothing;
+  * annotation subtypes `/Polygon`, `/Line`, `/FreeText`, unknown and none.
+  * annotation flags against what the preview shows:
+    * `/Hidden` and `/NoView`: not drawn, nothing painted, byte-identical preview;
+    * `/Invisible` and `/OC` OFF: drawn, read and painted.
+  * widgets (AcroForm and bare): not drawn, nothing read or painted, no markup flag;
+  * fail closed: each of the three caps, OCR failure, deadline (the page painted whole), object walk over its bound;
+  * a header logo, with and without text, on a full invoice: no flag, no region on it, all fields verified;
+  * a searchable scan without false alarms (`slow`).
+  * units: the detection box against the image's ink; the preview's page handle untouched; white-on-white is no
+    region; 8-connected components; strict repeat rule; `unrotate_box` against Pillow at 7 angles; `glyph_count`
+    (text at 4 angles vs logo/gradient/signature/photo); region-sheet word placement; text-only documents do no
+    region work (call counting); a text-layer label paired with a pasted value.
+* `test_document_triage` (26): 22 drawing subtypes, including unknown and missing, are flagged; a `/Link` only with
+  `/AP`; `/Popup` and `/Widget` are not.
+* `test_document_performance` (5): end-to-end latency of the five round-5 variants of s8.3.
+
 ### 9.1 DevSecOps failures (docs/handoff/devsecops.md item 8): root causes and fixes
 
 | Failure | Root cause | Fix |
@@ -518,6 +628,15 @@ Round 4 added (21 tests):
   * For any geometry on the server side, import it from `paycheck.document.redact`: the functions are pure, and
     importing them never imports Pillow.
   * Keep Pillow out of the API image; a test guards the document package's parent-side imports.
+* **Content drawn without a text layer (round 5).**
+  * Pasted images and annotation appearances on text-layer pages are now read, extracted and redacted (s6.6).
+  * What could not be read is painted whole, as a `bank_block` region. The warning is `drawn-content-not-read`, or
+    `visual-check-unavailable` when tesseract failed or is missing; `page-text-truncated` keeps its original meaning
+    (a text layer cut at the word/character bounds).
+  * Workflow limitation 1 (`docs/handoff/workflow.md` s10) should be reworded; the text went to the lead.
+  * The console label for `markup-annotations` ("Annotations drawn over the page") still fits.
+  * `text-layer-visual-mismatch` can now also mean that a pasted image or an annotation shows bank details or a total
+    the text layer does not. Feature `pdf_visual_mismatch` / rule R13 apply unchanged.
 * **Redaction (workflow, round 3 note, superseded by round 4 for painting).**
   * Redact `sensitive_regions`. They contain every located confidential field box (enforced by the parent
     validator), so the per-field boxes add nothing; keeping them in the union is harmless defence in depth.
@@ -539,14 +658,29 @@ Round 4 added (21 tests):
   so this holds for every unrotated page whose visible size both libraries agree on. Pages where they disagree are OCR'd.
   Render-mode-3 detection is indirect (via OCR), not from the content stream.
 * Redaction regions do **not** cover:
-  * details with no text anywhere, such as vector outlines or images the OCR cannot read;
+  * details drawn as vector outlines (paths shaped like glyphs: no text layer, no image);
+  * images that are not page objects: inside tiling patterns, Type 3 glyph procedures or soft-mask groups;
+  * drawn content that OCR can neither read nor recognise as text (`glyph_count`, s6.6): isoluminant colours on a
+    background, handwriting, QR codes and other 2-D barcodes (which can encode an IBAN);
+  * turned or stylised text on pages OCR'd as a whole (scans, distrusted text layers): the turned re-read of s6.6
+    runs on regions of text-layer pages only;
   * an account name printed without any label;
   * hidden text on `/Rotate`'d pages or on pages whose text-layer geometry disagrees with PDFium. Their *visible*
     content is OCR'd and covered;
   * values an operator types;
   * phone numbers in formats `paycheck.phone` does not recognise.
 
-  A redacted preview must therefore still not be presented as "fully redacted".
+  A redacted preview must therefore still not be presented as "fully redacted". Images and annotation appearances
+  on text-layer pages are covered since round 5 (s6.6): read, or painted whole when they cannot be.
+* Round-5 residuals beyond redaction:
+  * only labelled drawn values (and MOD-97-valid IBANs) contest the text layer; an unlabelled `nn-nn-nn` in an image
+    can be a product code. It is still a region and an alternative;
+  * values in turned text are extracted only as far as the turned read and line building recover them (the region is
+    painted whole regardless);
+  * a document can push drawn content beyond the caps on purpose. That content is then painted and reported
+    (`drawn-content-not-read`), but neither extracted nor cross-checked;
+  * glyphs that differ from their own text layer through the font (a lying `ToUnicode`, unmapped `(cid:n)` glyphs,
+    Type 3 glyphs) are cross-checked only where the text layer locates a money field (s6.3), as before.
 * The parent cannot check that a redacted preview really is redacted: that would need an image decoder in the
   key-holding process, which is exactly what C44 forbids. It checks structure and dimensions only; the pixels are
   the worker's guarantee (tested end to end). A *compromised* worker could emit unredacted bytes - the same power
@@ -562,6 +696,12 @@ Round 4 added (21 tests):
 * Synthetic corpus only: real-world label/layout variety will be wider; re-measure on the team corpus (`tools/corpus`).
 
 ## 12. Requested contract changes
+
+Round 5: one additive change, made by the lead: warning `drawn-content-not-read` in `DOCUMENT_WARNINGS`. It marks
+drawn content painted whole unread: over the caps, out of budget, unrenderable, or text OCR cannot vouch for.
+Everything else is reused. A region painted unread -> `SensitiveRegion(kind="bank_block")` (kinds are advisory;
+its content is unknown and may be bank details). `visual-check-unavailable` (tesseract failed or missing),
+`text-layer-visual-mismatch` and `markup-annotations` (name kept, scope widened) are unchanged.
 
 Round 4: no contract changes. `DocumentAnalysis.redacted_page_images` is consumed as specified (populated in both sandbox
 modes, validated in the parent).

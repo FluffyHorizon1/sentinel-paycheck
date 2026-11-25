@@ -3,12 +3,14 @@
 Two connections, two roles, because the database refuses historical imports from the web application (DB-9):
 
 * **application role** (``settings.database_url``): development users, suppliers, verified domains and sender
-  addresses, callback contacts - exactly what the console would create;
-* **owner role** (``PAYCHECK_ADMIN_DSN`` + ``SET ROLE paycheck_owner``): the historical ACTIVE/SUPERSEDED mandates
-  and the paid invoice history (``HISTORICAL_IMPORT``, state BATCHED) that give the behavioural features a baseline
-  before the first corpus invoice arrives. Every imported activation is **signed** with the key ring's
-  ``ledger-import-signing`` key (:func:`paycheck.policy.activation.sign_import_activation`, finding F1): an ACTIVE
-  mandate without a verifying activation is never trusted or paid.
+  addresses - exactly what the console would create;
+* **owner role** (``PAYCHECK_ADMIN_DSN`` + ``SET ROLE paycheck_owner``): the call-back numbers on file, the historical
+  ACTIVE/SUPERSEDED mandates and the paid invoice history (``HISTORICAL_IMPORT``, state BATCHED) that give the
+  behavioural features a baseline before the first corpus invoice arrives. Every imported activation is **signed**
+  with the key ring's ``ledger-import-signing`` key (:func:`paycheck.policy.activation.sign_import_activation`,
+  finding F1): an ACTIVE mandate without a verifying activation is never trusted or paid. So is every imported
+  call-back number (source ``HISTORICAL_IMPORT``, :func:`paycheck.policy.contact_statement.import_contact`;
+  security review round 2, N3): a number without a verifying attestation can never be dialled for a call-back.
 
 Development users get generated passwords (``secrets.token_urlsafe``) and TOTP secrets, MFA confirmed and an
 approval signing key, and ``must_change_password=False`` (they are simulated staff, not accounts handed over by an
@@ -43,6 +45,7 @@ from paycheck.ledger import repository as repo
 from paycheck.ledger.matching import normalise_company_number
 from paycheck.ledger.repository import new_public_id
 from paycheck.policy.activation import sign_import_activation
+from paycheck.policy.contact_statement import import_contact
 from paycheck.provenance.domains import normalise_domain
 
 MAX_SEED_BYTES = 16 * 1024 * 1024
@@ -161,19 +164,20 @@ def seed_ledger(core: SecurityCore, owner_conn: psycopg.Connection[Any], *, ledg
                 repo.add_sender_address(conn, supplier_id=supplier.supplier_id, address=sender, verified_by=None,
                                         verified_at=created)
                 counts["addresses"] += 1
-            for contact in entry.get("contacts", []):
-                repo.add_contact(conn, core.keyring, supplier_id=supplier.supplier_id, label=contact["label"][:80],
-                                 phone=contact["phone"], contact_name=contact.get("name"), verified_by=None,
-                                 verified_at=created)
-                counts["contacts"] += 1
         core.audit.append(conn, action="ledger.seeded", actor_user_id=None,
                           details={"suppliers": len(supplier_ids), "domains": counts["domains"],
-                                   "senders": counts["addresses"], "contacts": counts["contacts"],
+                                   "senders": counts["addresses"],
+                                   "contacts": sum(len(e.get("contacts", [])) for e in document["suppliers"]),
                                    "users": len(credentials)})
 
     with owner_conn.transaction():
         for entry in document["suppliers"]:
             supplier_id = supplier_ids[entry["key"]]
+            for contact in entry.get("contacts", []):
+                # N3: an imported number is attested with the import key (owner role only, migration 0014).
+                import_contact(owner_conn, core.keyring, supplier_id=supplier_id, label=contact["label"][:200],
+                               phone=contact["phone"], contact_name=contact.get("name"), imported_at=_created_at(entry))
+                counts["contacts"] += 1
             for mandate in sorted(entry.get("mandates", []), key=lambda m: int(m["version"])):
                 activated = _aware(mandate["activated_at"])
                 superseded = _aware(mandate["superseded_at"]) if mandate.get("superseded_at") else None
@@ -200,7 +204,8 @@ def seed_ledger(core: SecurityCore, owner_conn: psycopg.Connection[Any], *, ledg
                 )
                 counts["history"] += 1
         core.audit.append(owner_conn, action="ledger.historical_import", actor_user_id=None,
-                          details={"mandates": counts["mandates"], "invoices": counts["history"], "role": "owner"})
+                          details={"mandates": counts["mandates"], "invoices": counts["history"],
+                                   "contacts": counts["contacts"], "role": "owner"})
     return SeedReport(users=len(credentials), suppliers=len(supplier_ids), domains=counts["domains"],
                       sender_addresses=counts["addresses"], contacts=counts["contacts"], mandates=counts["mandates"],
                       history_invoices=counts["history"], users_file=str(users_out) if users_out else None)

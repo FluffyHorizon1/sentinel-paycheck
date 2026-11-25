@@ -20,5 +20,6 @@ pyotp>=2.9
 segno>=1.6
 dkimpy>=1.1
 dnspython>=2.6
+idna>=3.7              # IDNA 2008 / UTS #46 A-labels for supplier and sender domains (paycheck.provenance.domains)
 tldextract>=5.1
 numpy>=1.26

@@ -528,6 +528,253 @@ def incremental_overlay(
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Content drawn without a text layer: images and annotation appearances (review finding N4)
+# ---------------------------------------------------------------------------------------------------------------
+
+BANK_IMAGE_LINES = ("Sort Code: 40-44-55", "Account No: 11223344", "IBAN: GB29 NWBK 6016 1331 9268 19")
+BANK_IMAGE_SECRETS = ("40-44-55", "11223344", "GB29", "1331")  # what must not be readable after redaction
+
+
+def text_image(lines, *, width: float = 300, line_pt: float = 18, size: float = 13, dpi: int = 300, colour: float = 0.0):
+    """A greyscale raster of ``lines`` (Helvetica, black on white): reportlab draws it, PDFium rasterises it, so no
+    font file is needed. ``width`` x ``len(lines) * line_pt`` points at ``dpi``."""
+    import pypdfium2 as pdfium
+    from reportlab.pdfgen import canvas
+
+    height = line_pt * len(lines) + 6
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(width, height))
+    c.setFillGray(colour)
+    c.setFont("Helvetica", size)
+    for k, line in enumerate(lines):
+        c.drawString(4, height - 4 - size - k * line_pt, line)
+    c.save()
+    doc = pdfium.PdfDocument(buf.getvalue())
+    image = doc[0].render(scale=dpi / 72, grayscale=True).to_pil().convert("L")
+    doc.close()
+    return image
+
+
+INVOICE_TEXT = ("Northwind Fixtures Ltd", "INVOICE", "Invoice No: NWF-2041", "Invoice Date: 01/11/2026",
+                "Description: shelving units, 12 x 104.17", "Total Due: 1,250.00 GBP",
+                "Please pay to the bank account shown below.")
+
+
+def image_invoice(
+    image=None,
+    *,
+    at: tuple[float, float] = (50, 520),
+    size: tuple[float, float] = (420, 66),
+    mode: str = "plain",
+    lines: tuple[str, ...] = INVOICE_TEXT,
+    extra_text: tuple[tuple[float, float, str], ...] = (),
+    pages: int = 1,
+    image_page: int = 0,
+) -> bytes:
+    """A text-layer invoice with ``image`` (default: the bank-details box) drawn at ``at`` (x, bottom y; points).
+
+    ``mode`` chooses how the image reaches the page, each a way PDFs really carry pictures (and an evasion to test):
+    ``plain`` (an image XObject), ``inline`` (BI/ID/EI), ``form`` (inside a Form XObject), ``rotated`` (30 degrees),
+    ``clipped`` (only its left half visible), ``tiles`` (cut into 8 x 3 adjacent tiles) and ``behind`` (drawn first,
+    with text printed over it: ``extra_text`` entries are (x, baseline y, text) drawn after the image).
+    """
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    picture = image if image is not None else text_image(BANK_IMAGE_LINES)
+    (x, y), (w, h) = at, size
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    for page in range(pages):
+        c.setFont("Helvetica", 12)
+        later = (f"Terms and conditions, page {page + 1}: payment is due within 30 days.",)  # a text-layer page
+        for k, line in enumerate(lines if page == 0 else later):
+            c.drawString(50, 800 - 18 * k, line)
+        if page == image_page:
+            if mode == "inline":
+                c.drawInlineImage(picture, x, y, width=w, height=h)
+            elif mode == "form":
+                c.beginForm(f"pasted{page}")
+                c.drawImage(ImageReader(picture), x, y, width=w, height=h)
+                c.endForm()
+                c.doForm(f"pasted{page}")
+            elif mode == "rotated":
+                c.saveState()
+                c.translate(x, y)
+                c.rotate(30)
+                c.drawImage(ImageReader(picture), 0, 0, width=w, height=h)
+                c.restoreState()
+            elif mode == "clipped":
+                c.saveState()
+                path = c.beginPath()
+                path.rect(x, y, w / 2, h)
+                c.clipPath(path, stroke=0, fill=0)
+                c.drawImage(ImageReader(picture), x, y, width=w, height=h)
+                c.restoreState()
+            elif mode == "tiles":
+                cols, rows = 8, 3
+                tw, th = picture.width / cols, picture.height / rows
+                for i in range(cols):
+                    for j in range(rows):
+                        tile = picture.crop((round(i * tw), round(j * th), round((i + 1) * tw), round((j + 1) * th)))
+                        c.drawImage(ImageReader(tile), x + i * w / cols, y + h - (j + 1) * h / rows, width=w / cols,
+                                    height=h / rows)
+            else:
+                c.drawImage(ImageReader(picture), x, y, width=w, height=h)
+            c.setFont("Helvetica", 12)
+            for tx, ty, text in extra_text:
+                c.drawString(tx, ty, text)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def stamp_image(pdf: bytes, image, *, at: tuple[float, float], size: tuple[float, float], page: int = 0) -> bytes:
+    """``pdf`` with ``image`` drawn on top of ``page`` at ``at`` (x, bottom y) with ``size`` (points); text kept."""
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+    target = writer.pages[page]
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(float(target.mediabox.width), float(target.mediabox.height)))
+    c.drawImage(ImageReader(image), at[0], at[1], width=size[0], height=size[1])
+    c.save()
+    target.merge_page(PdfReader(io.BytesIO(buf.getvalue())).pages[0])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def logo_image(text: str | None = None):
+    """A header logo: a dark disc and bar, with ``text`` (e.g. a company name) beside them if given."""
+    from PIL import Image, ImageDraw
+
+    logo = Image.new("L", (600, 240), 255)
+    draw = ImageDraw.Draw(logo)
+    draw.ellipse((10, 10, 220, 220), fill=40)
+    draw.rectangle((250, 60, 580 if text is None else 300, 180), fill=90)
+    if text is not None:
+        words = text_image((text,), width=200, line_pt=30, size=24, dpi=180)
+        logo.paste(words.resize((280, int(words.height * 280 / words.width))), (310, 90))
+    return logo
+
+
+def plain_invoice(lines: tuple[str, ...] = INVOICE_TEXT) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    c.setFont("Helvetica", 12)
+    for k, line in enumerate(lines):
+        c.drawString(50, 800 - 18 * k, line)
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def with_annotation(
+    pdf: bytes,
+    subtype: str | None,
+    *,
+    text: str = "Sort Code 20-00-00   Account No 55779911",
+    rect: tuple[float, float, float, float] = (50, 560, 490, 596),
+    flags: int = 4,
+    appearance: bool = True,
+    extra: dict | None = None,
+    oc_off: bool = False,
+) -> bytes:
+    """``pdf`` with one annotation of ``subtype`` (``None``: no /Subtype at all) on page 1 whose appearance stream
+    draws ``text`` (Helvetica 16)."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, FloatObject, NameObject, NumberObject, StreamObject
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+    page = writer.pages[0]
+    font = writer._add_object(DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                                                NameObject("/Subtype"): NameObject("/Type1"),
+                                                NameObject("/BaseFont"): NameObject("/Helvetica")}))
+    width, height = rect[2] - rect[0], rect[3] - rect[1]
+    annot = DictionaryObject({
+        NameObject("/Type"): NameObject("/Annot"),
+        NameObject("/Rect"): ArrayObject([FloatObject(v) for v in rect]), NameObject("/F"): NumberObject(flags),
+    })
+    if subtype is not None:
+        annot[NameObject("/Subtype")] = NameObject(subtype)
+    if appearance:
+        ap = StreamObject()
+        ap.set_data(f"BT /Helv 16 Tf 4 {max(2.0, height / 2 - 5):.1f} Td ({text}) Tj ET".encode("latin-1"))
+        ap.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
+                   NameObject("/BBox"): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(width), FloatObject(height)]),
+                   NameObject("/Resources"): DictionaryObject({NameObject("/Font"): DictionaryObject(
+                       {NameObject("/Helv"): font})})})
+        annot[NameObject("/AP")] = DictionaryObject({NameObject("/N"): writer._add_object(ap)})
+    if oc_off:
+        ocg = writer._add_object(DictionaryObject({NameObject("/Type"): NameObject("/OCG"),
+                                                   NameObject("/Name"): NameObject("/Hidden")}))
+        writer._root_object[NameObject("/OCProperties")] = DictionaryObject({
+            NameObject("/OCGs"): ArrayObject([ocg]),
+            NameObject("/D"): DictionaryObject({NameObject("/OFF"): ArrayObject([ocg])})})
+        annot[NameObject("/OC")] = ocg
+    for key, value in (extra or {}).items():
+        annot[NameObject(key)] = value
+    annots = page.get("/Annots")
+    existing = list(annots.get_object()) if annots is not None else []
+    page[NameObject("/Annots")] = ArrayObject([*existing, writer._add_object(annot)])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def searchable_scan(pdf: bytes, *, dpi: int = 200) -> bytes:
+    """What scanners call a searchable PDF: page 1 of ``pdf`` as a full-page image with its own text layer drawn
+    invisibly (text render mode 3) on top, in the same places."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(image_only_pdf(rasterise(pdf, dpi=dpi), dpi=dpi))))
+    text = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf))).pages[0]
+    content = text.get_contents()
+    content.set_data(b"3 Tr\n" + content.get_data())  # text render mode 3: invisible, as an OCR layer is
+    text.replace_contents(content)
+    writer.pages[0].merge_page(text)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def ocr_text(png: bytes) -> str:
+    """What tesseract reads on a preview, upscaled 2x (an independent reader: not the parser's OCR wrapper)."""
+    import pytesseract
+    from PIL import Image
+
+    image = Image.open(io.BytesIO(png)).convert("L")
+    return pytesseract.image_to_string(image.resize((image.width * 2, image.height * 2)))
+
+
+def unpainted_ink(analysis, page: int, box, *, darker_than: int = 160) -> int:
+    """Pixels inside the normalised ``box`` that show ink (grey below ``darker_than``) in the preview and are not solid
+    black in the redacted preview: 0 means everything printed there is painted over."""
+    import numpy as np
+    from PIL import Image
+
+    preview = np.asarray(Image.open(io.BytesIO(analysis.page_images[page])).convert("L"))
+    redacted = np.asarray(Image.open(io.BytesIO(analysis.redacted_page_images[page])).convert("L"))
+    height, width = preview.shape
+    x0, y0, x1, y1 = (int(box[0] * width), int(box[1] * height), int(box[2] * width) + 1, int(box[3] * height) + 1)
+    ink = preview[y0:y1, x0:x1] < darker_than
+    return int((redacted[y0:y1, x0:x1][ink] != 0).sum())
+
+
+def placement_box(at: tuple[float, float], size: tuple[float, float], page_size=(595.2756, 841.8898)):
+    """Normalised (top-left origin) box of an image drawn at ``at`` (x, bottom y) with ``size`` on an A4 page."""
+    (x, y), (w, h), (pw, ph) = at, size, page_size
+    return (x / pw, (ph - y - h) / ph, (x + w) / pw, (ph - y) / ph)
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Ground truth for redaction regions
 # ---------------------------------------------------------------------------------------------------------------
 

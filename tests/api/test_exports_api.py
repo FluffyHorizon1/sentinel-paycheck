@@ -25,13 +25,18 @@ CHECKS = {"used_number_on_file": True, "ignored_invoice_contact_details": True, 
 
 
 def _authorise(clerk_client, approver_client, clerk, approver, clock, document, callers=()):
-    """Upload, the independent call-backs a hold needs (``callers``: clients of two other users), stage 1, stage 2."""
+    """Upload, the independent call-backs a hold needs (``callers``: ``(client, user)`` of two other users - each
+    call-back is a signed attestation with step-up), stage 1, stage 2."""
     invoice = clerk_client.post("/api/invoices", files={"document": ("i.pdf", document, "application/pdf")}).json()["invoice"]
-    for caller in callers:
+    for caller, user in callers:
         assert invoice["state"] == "HELD", invoice["risk"]["reasons"]
-        invoice = caller.post(f"/api/invoices/{invoice['id']}/callback", json={
+        response = caller.post(f"/api/invoices/{invoice['id']}/callback", json={
             "contact_id": invoice["callback_contacts"][0]["id"], "outcome": "CONFIRMED", "spoke_to": "Accounts",
-            "checklist": CHECKS, "state_version": invoice["state_version"]}).json()
+            "checklist": CHECKS, "state_version": invoice["state_version"], "password": user.password,
+            "totp_code": user.next_totp(clock)})
+        assert response.status_code == 200, response.text
+        invoice = response.json()
+        assert invoice["callbacks"][-1]["signature_valid"], invoice["callbacks"]
     assert invoice["state"] == ("VERIFIED" if callers else "READY"), invoice["risk"]["reasons"]
     stage1 = clerk_client.post(f"/api/invoices/{invoice['id']}/approvals", json={
         "stage": 1, "decision": "APPROVE", "password": clerk.password, "totp_code": clerk.next_totp(clock),
@@ -53,7 +58,15 @@ def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, clerk2, appr
     clerk_client, approver_client = login(clerk), login(approver)
     supplier = clerk_client.post("/api/suppliers", json={
         "legal_name": "Gannet Logistics Ltd", "vat_number": "GB123456782", "domains": ["gannet-logistics.co.uk"],
-        "callback_label": "Accounts", "callback_phone": "0113 496 0456"}).json()
+        "callback_label": "Accounts", "callback_phone": "0113 496 0456", "callback_source": "SIGNED_CONTRACT",
+        "callback_source_note": "Signed framework agreement, signature page"}).json()
+    # N3: the clerk's number is usable only once another approver verified it independently (approver2 - the
+    # checker, who is never a confirmer anyway; the verifier may not confirm through the number).
+    verified = login(approver2).post(
+        f"/api/suppliers/{supplier['id']}/contacts/{supplier['contacts'][0]['id']}/verify",
+        json={"source": "OFFICIAL_WEBSITE", "source_note": "Contact page of gannet-logistics.co.uk",
+              "password": approver2.password, "totp_code": approver2.next_totp(clock)})
+    assert verified.status_code == 200, verified.text
     proposal = clerk_client.post(f"/api/suppliers/{supplier['id']}/mandates", json={
         "sort_code": "40-11-22", "account_number": "12345678", "account_name": '=HYPERLINK("https://evil.example/x","pay")',
         "evidence": "Bank letter received and checked by phone"}).json()
@@ -66,7 +79,8 @@ def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, clerk2, appr
     _authorise(clerk_client, login(approver2), clerk, approver2, clock,
                invoice_pdf(supplier_name="Gannet Logistics Ltd", vat_number="GB123456782", company_number=None,
                            phone="0113 496 0456", sort_code=None, account_number=None, account_name=None,
-                           invoice_number="=1+1", total_pence=55_500), callers=(login(clerk2), approver_client))
+                           invoice_number="=1+1", total_pence=55_500),
+               callers=((login(clerk2), clerk2), (approver_client, approver)))
     batch = _export(approver_client, approver, clock)
     assert batch.status_code == 201, batch.text
     content = approver_client.get(f"/api/exports/{batch.json()['id']}/file").content.decode("utf-8")

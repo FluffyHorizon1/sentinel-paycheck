@@ -23,7 +23,10 @@ token: ``csrf = base64url(HMAC-SHA-256(key=session_token, msg="paycheck-csrf-v1"
 * the server stores only ``HMAC-SHA-256(k, "csrf|" + csrf)`` (the schema's ``csrf_token_hash``; the same key,
   domain-separated from the token MAC) and compares in constant time;
 * because it is a function of the cookie, ``GET /api/auth/session`` can hand it to the SPA again after a page
-  reload without the server ever storing it, and the middleware can check it statelessly before routing;
+  reload without the server ever storing it, and the middleware can check it statelessly before routing - as a
+  cheap first filter only: since round 2 the middleware also resolves the session and compares the header with
+  the *stored* MAC before an unsafe request's body is read (a self-made cookie and its derived token pass the
+  stateless check, never the stored one);
 * it rotates automatically whenever the session token rotates.
 
 Lifetimes (ASVS 3.3.2, L2)

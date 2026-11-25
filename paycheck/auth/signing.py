@@ -54,6 +54,12 @@ Key lifecycle (policy)
 * If a live key cannot be unwrapped with the user's correct password (a corrupted or tampered envelope) or has no
   valid certificate, it is revoked and replaced during login/password change rather than leaving the user unable
   to sign.
+* **One revocation path** (round 2): every revocation goes through :meth:`ApprovalSigningService.revoke`, which
+  runs the listeners registered in :mod:`paycheck.auth.hooks` inside the revoking transaction (a failing listener
+  aborts the revocation - fail closed). Nothing else may set ``revoked_at``.
+* **Bounded KDF memory** (round 2, B3): wrapping, unwrapping and re-wrapping run inside the process-wide Argon2
+  gate (:mod:`paycheck.auth.argon2gate`); KDF parameters read from a stored envelope beyond the ceiling are refused
+  as :class:`IntegrityFailure` instead of being computed.
 
 Limitation (ADR-005): the server sees the password while unwrapping, so a fully compromised application server
 could sign as a user *during* that user's sign-off; FIDO2 transaction confirmation is the production upgrade.
@@ -62,6 +68,7 @@ could sign as a user *during* that user's sign-off; FIDO2 transaction confirmati
 from __future__ import annotations
 
 import base64
+import re
 from datetime import datetime
 from typing import Any
 
@@ -69,7 +76,9 @@ import psycopg
 from psycopg import errors as pg_errors
 
 from paycheck.audit.checkpoints import isoformat_utc
+from paycheck.auth.argon2gate import Argon2Gate, process_gate, within_ceiling
 from paycheck.auth.clock import Clock, SystemClock, utc
+from paycheck.auth.hooks import notify_signing_key_revoked
 from paycheck.auth.passwords import normalise_password
 from paycheck.canonical import canonical_json
 from paycheck.config import Argon2Params
@@ -93,6 +102,7 @@ CERTIFICATION_PURPOSE = "signing-key-certification"
 CERTIFICATE_VERSION = 1
 STATEMENT_MIN_BYTES = 16
 STATEMENT_MAX_BYTES = 8192
+_KDF_TEXT = re.compile(r"argon2id\$v=19\$m=([0-9]{1,9}),t=([0-9]{1,4}),p=([0-9]{1,4})")
 
 
 def kdf_params_text(params: Argon2Params) -> str:
@@ -113,10 +123,27 @@ def certificate_message(*, user_public_id: str, public_key: bytes, created_at: d
 
 
 class ApprovalSigningService:
-    def __init__(self, keyring: Keyring, kdf_params: Argon2Params, *, clock: Clock | None = None) -> None:
+    def __init__(self, keyring: Keyring, kdf_params: Argon2Params, *, clock: Clock | None = None,
+                 gate: Argon2Gate | None = None) -> None:
         self._keyring = keyring
         self._params = kdf_params
         self._clock = clock or SystemClock()
+        self._gate = gate if gate is not None else process_gate()
+
+    @property
+    def kdf_cost_kib(self) -> int:
+        """Memory of one KDF computation with the configured parameters (for callers admitting a whole flow)."""
+        return self._params.memory_cost_kib
+
+    def _stored_kdf_cost(self, row: SigningKeyRow) -> int:
+        """Memory the stored envelope's KDF needs; parameters beyond the ceiling are refused (fail closed)."""
+        match = _KDF_TEXT.fullmatch(row.kdf_params or "")
+        if match is None:
+            raise IntegrityFailure(detail="unparseable signing-key KDF parameters")
+        memory, time_cost, lanes = (int(group) for group in match.groups())
+        if not within_ceiling(self._gate, memory_kib=memory, time_cost=time_cost, parallelism=lanes):
+            raise IntegrityFailure(detail="signing-key KDF parameters exceed the permitted ceiling")
+        return memory
 
     # ------------------------------------------------------------------ signing
     def sign_statement(
@@ -147,9 +174,10 @@ class ApprovalSigningService:
         if row.owner_public_id != user_public_id or not self.certificate_valid(row):
             # Its signatures could never verify; the next password login replaces the key.
             raise IntegrityFailure(detail="live signing key is not certified by the server")
-        private_key = crypto_signing.unwrap_signing_key(
-            row.envelope(), password=normalise_password(password), user_ref=user_public_id, keyring=self._keyring
-        )
+        with self._gate.admit(self._stored_kdf_cost(row)):
+            private_key = crypto_signing.unwrap_signing_key(
+                row.envelope(), password=normalise_password(password), user_ref=user_public_id, keyring=self._keyring
+            )
         signature = crypto_signing.sign(private_key, domain, statement)
         # Verify-after-sign: a fault during signing must never yield a bad signature (or leak key material).
         if not crypto_signing.verify(row.public_key, domain, statement, signature):
@@ -218,23 +246,27 @@ class ApprovalSigningService:
     # ------------------------------------------------------------------ lifecycle helpers
     def prepare_new_key(self, *, user_public_id: str, password: str) -> WrappedSigningKey:
         """Generate and wrap a new key pair (CPU-heavy Argon2; call outside database transactions)."""
-        return crypto_signing.generate_signing_key(
-            password=normalise_password(password), user_ref=user_public_id, keyring=self._keyring, params=self._params
-        )
+        with self._gate.admit(self._params.memory_cost_kib):
+            return crypto_signing.generate_signing_key(
+                password=normalise_password(password), user_ref=user_public_id, keyring=self._keyring,
+                params=self._params,
+            )
 
     def needs_rewrap(self, row: SigningKeyRow) -> bool:
         return row.kdf_params != kdf_params_text(self._params) or row.wrap_key_id != self._keyring.active_key_id
 
     def rewrap(self, row: SigningKeyRow, *, user_public_id: str, old_password: str, new_password: str) -> WrappedSigningKey:
         """Same key pair under a new password / parameters / server key (raises like ``sign_approval``)."""
-        return crypto_signing.rewrap_signing_key(
-            row.envelope(),
-            old_password=normalise_password(old_password),
-            new_password=normalise_password(new_password),
-            user_ref=user_public_id,
-            keyring=self._keyring,
-            params=self._params,
-        )
+        # Unwrap (stored parameters) then wrap (configured ones), one after the other: the peak is the larger.
+        with self._gate.admit(max(self._stored_kdf_cost(row), self._params.memory_cost_kib)):
+            return crypto_signing.rewrap_signing_key(
+                row.envelope(),
+                old_password=normalise_password(old_password),
+                new_password=normalise_password(new_password),
+                user_ref=user_public_id,
+                keyring=self._keyring,
+                params=self._params,
+            )
 
     def store_new_key(
         self, conn: psycopg.Connection[Any], user_id: int, wrapped: WrappedSigningKey, *, now: datetime | None = None
@@ -264,9 +296,16 @@ class ApprovalSigningService:
     def active_key(conn: psycopg.Connection[Any], user_id: int) -> SigningKeyRow | None:
         return keys_repo.get_active(conn, user_id)
 
-    @staticmethod
-    def revoke(conn: psycopg.Connection[Any], user_id: int, *, now: datetime) -> int | None:
-        return keys_repo.revoke_active(conn, user_id, now=now)
+    def revoke(self, conn: psycopg.Connection[Any], user_id: int, *, now: datetime, reason: str = "unspecified") -> int | None:
+        """Revoke the user's live key (if any) and return its id - **the** revocation path: the listeners of
+        :mod:`paycheck.auth.hooks` run inside the caller's transaction right after the update; an exception from
+        one propagates, so the caller's transaction rolls back and the key stays live (fail closed)."""
+        revoked_at = utc(now)
+        key_id = keys_repo.revoke_active(conn, user_id, now=revoked_at)
+        if key_id is not None:
+            notify_signing_key_revoked(conn, user_id=user_id, signing_key_id=key_id, reason=reason,
+                                       revoked_at=revoked_at)
+        return key_id
 
     def public_key(self, conn: psycopg.Connection[Any], signing_key_id: int) -> bytes | None:
         """Public key of a *certified* key (revoked or not), for re-verifying stored approvals; ``None`` for an

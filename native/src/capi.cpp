@@ -1,15 +1,27 @@
 // PayCheck (Team Sentinel, CITY2165) - C ABI wrapper around paycheck/pctree.hpp.
-// Every entry point is noexcept and validates its arguments before touching them (see pctree_capi.h).
+// Every entry point is noexcept and validates its arguments before touching them, and its results before
+// returning them (see pctree_capi.h).
 #include "paycheck/pctree_capi.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+// The parser's output bound may only be compiled out of a dedicated test executable (it exercises the score-time
+// checks below, which are otherwise unreachable); two independent definitions are required, so the shipped
+// library can never be built without the bound by accident.
+#if defined(PAYCHECK_PCTREE_UNSAFE_NO_OUTPUT_BOUND_FOR_TESTING) && !defined(PAYCHECK_CAPI_UNBOUNDED_TEST_EXECUTABLE)
+#error "PAYCHECK_PCTREE_UNSAFE_NO_OUTPUT_BOUND_FOR_TESTING is only allowed in the unbounded C ABI test executable"
+#endif
 
 #include "paycheck/pctree.hpp"
 
@@ -18,6 +30,7 @@ namespace {
 namespace pt = paycheck::pctree;
 
 constexpr std::uint64_t kHandleMagic = 0x3145455254435050ULL;  // "PPCTREE1"
+constexpr std::size_t kStackScratch = 512;                     // contributions of <= 512 features: no allocation
 
 struct Handle {
   std::uint64_t magic = kHandleMagic;
@@ -121,6 +134,7 @@ PC_API int pc_model_predict(void* model, const double* x, size_t n, double* out_
   if (n != h->model.n_features()) return PC_ERR_DIMENSION;
   if (!pt::inputs_finite(x, n)) return PC_ERR_NON_FINITE;
   const pt::Prediction p = h->model.predict(x);
+  if (!pt::valid_prediction(p)) return PC_ERR_NON_FINITE_OUTPUT;
   *out_raw = p.raw;
   *out_final = p.value;
   return PC_OK;
@@ -133,7 +147,20 @@ PC_API int pc_model_contributions(void* model, const double* x, size_t n, double
   if (h == nullptr) return PC_ERR_BAD_HANDLE;
   if (n != h->model.n_features()) return PC_ERR_DIMENSION;
   if (!pt::inputs_finite(x, n)) return PC_ERR_NON_FINITE;
-  *bias_out = h->model.contributions(x, contrib_out);
+  // Computed into scratch memory and copied out only when every value is finite (outputs are written only on
+  // PC_OK). The schema has 49 features, so the heap path exists for completeness only.
+  std::array<double, kStackScratch> stack_scratch;
+  std::unique_ptr<double[]> heap_scratch;
+  double* scratch = stack_scratch.data();
+  if (n > kStackScratch) {
+    heap_scratch.reset(new (std::nothrow) double[n]);
+    if (!heap_scratch) return PC_ERR_INTERNAL;
+    scratch = heap_scratch.get();
+  }
+  const double bias = h->model.contributions(x, scratch);
+  if (!std::isfinite(bias) || !pt::inputs_finite(scratch, n)) return PC_ERR_NON_FINITE_OUTPUT;
+  std::copy(scratch, scratch + n, contrib_out);
+  *bias_out = bias;
   return PC_OK;
 }
 
@@ -145,8 +172,14 @@ PC_API int pc_model_predict_batch(void* model, const double* X, size_t rows, siz
   if (rows == 0) return PC_OK;
   if (X == nullptr || out_final == nullptr) return PC_ERR_NULL_ARGUMENT;
   if (rows > std::numeric_limits<std::size_t>::max() / n) return PC_ERR_DIMENSION;
+  if (rows > std::numeric_limits<std::size_t>::max() / sizeof(double)) return PC_ERR_DIMENSION;
   if (!pt::inputs_finite(X, rows * n)) return PC_ERR_NON_FINITE;
-  h->model.predict_batch(X, rows, out_final);
+  // Model::predict_batch accumulates in its output buffer, so it runs on scratch memory: the caller's buffer
+  // is written only when every row is valid. The copy is O(rows), negligible next to rows * T tree traversals.
+  std::unique_ptr<double[]> scratch(new (std::nothrow) double[rows]);
+  if (!scratch) return PC_ERR_INTERNAL;
+  if (!h->model.predict_batch(X, rows, scratch.get())) return PC_ERR_NON_FINITE_OUTPUT;
+  std::copy(scratch.get(), scratch.get() + rows, out_final);
   return PC_OK;
 }
 

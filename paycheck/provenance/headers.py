@@ -16,9 +16,10 @@
   a known platform, nor infrastructure that handled the message (see :func:`message_id_mismatch`).
 * **anomaly_count** counts: multiple From fields; multiple From mailboxes; Message-ID domain mismatch;
   ``|Date - trusted arrival time| > 24 h``; missing/invalid Date; missing Message-ID; an ignored
-  Authentication-Results field claiming ``pass``; plus three PayCheck extensions: no parseable From mailbox
-  (RFC 5322 s3.6 requires one), a parser safety limit hit (header count, MIME depth or part count), and a
-  boundary Received field contradicting our own ARC seal (:mod:`.trust`, threat T43).
+  Authentication-Results field claiming ``pass``; plus four PayCheck extensions: no parseable From mailbox
+  (RFC 5322 s3.6 requires one), a parser safety limit hit (header count, MIME depth or part count), a
+  boundary Received field contradicting our own ARC seal (:mod:`.trust`, threat T43), and ``Received`` fields
+  whose topmost non-internal one is not written by a boundary MTA (:attr:`.received.Boundary.anomaly`, finding B4).
 * **boundary_trust**, the HELO identity and the arrival time come from the orchestrator (:mod:`.trust`); the
   sealed values take precedence. The two heuristics above read the boundary Received field even when it is
   unsealed (``arc-required`` mode): their other input is sender-written, so a forged trace could only hide
@@ -247,6 +248,7 @@ def analyse_headers(
         primary is None,
         bool(parsed.anomalies & Anomaly.SEVERE),
         context.seal_contradiction,
+        context.boundary.anomaly is not None,
     )
     return HeaderFindings(
         from_address=primary.address[:320] if primary else None,

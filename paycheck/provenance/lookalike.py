@@ -8,7 +8,8 @@ NDSS 2015; Kintis et al., CCS 2017 "combosquatting"; Dinaburg, Black Hat 2011 "b
 =====================  ===================================================================================
 technique              test
 =====================  ===================================================================================
-``homoglyph``          UTS #39-style confusable *skeletons* of the registrable labels are equal
+``homoglyph``          the confusable *skeletons* (below) of the registrable labels are equal; also tagged on
+                       a ``typo`` found between the skeletons of a non-ASCII candidate
 ``idn``/``mixed_script``  candidate label is an IDN (punycode) / mixes scripts (UTS #39 s5.1)
 ``hyphenation``        labels equal after removing hyphens (``acmesupplies`` vs ``acme-supplies``)
 ``tld_swap``           same label under a different public suffix (``.com`` for ``.co.uk``)
@@ -21,11 +22,38 @@ technique              test
 
 Skeleton
 --------
-NFKC + case folding, NFKD with combining marks removed (diacritic folding - stricter than UTS #39, which
-keeps marks), a curated map of Cyrillic, Greek, Armenian and Latin-extension homoglyphs to Latin
-prototypes, then the multi-character confusables ``rn->m``, ``vv->w``, ``cl->d``, and finally the
-ASCII look-alike classes ``0->o``, ``1->l``, ``i->l``, ``5->s``. Multi-character rules run *before* the
-class folding so that ``i->l`` cannot manufacture an ``cl`` (``acid`` must not equal ``add``).
+:func:`skeleton` is the comparison key. Every non-ASCII code point goes through the *full* UTS #39 skeleton
+(:func:`paycheck.provenance.confusables.uts39_skeleton`: NFD, default-ignorables removed, all 6,311
+``confusables.txt`` prototypes, NFD), so whole-script confusables of a supplier label (``acme`` spelt with the
+Cyrillic letters U+0430 U+0441 U+043C U+0435), mixed-script ones (a Cyrillic U+0430 in ``acme``) and single-script
+ones (Latin extensions such as U+1D1C SMALL CAPITAL U, U+026A SMALL CAPITAL I, U+028B V WITH HOOK) all get the
+supplier's key. Steps:
+
+1. NFKC + case folding (the identity on IDNA U-labels, which UTS #46 has already mapped);
+2. the UTS #39 skeleton with ASCII left unmapped (``map_ascii=False``; step 5 folds ASCII);
+3. :data:`DOMAIN_PROTOTYPES`: fifteen UTS #39 *prototypes* that render like an ASCII letter in a lower-case domain
+   name - the small capitals A, B, H, R and T, U+0138 KRA (prototype of Cyrillic ka and Greek kappa), U+028D TURNED
+   W (prototype of Cyrillic em), Greek pi, Cyrillic sha, Greek mu, chi and omega, U+0185 TONE SIX, U+00DF SHARP S as
+   the prototype of Greek beta, and U+A793 C WITH BAR as the prototype of Greek epsilon. They are the version-1
+   curated homoglyphs that UTS #39 maps to such a prototype; keying them on the prototype extends each to its whole
+   confusable class (U+025B LATIN SMALL LETTER OPEN E shares Greek epsilon's class, so it folds to ``e`` as epsilon
+   did);
+4. case folding, NFKD with combining marks removed (diacritic folding - stricter than UTS #39, which keeps marks),
+   and removal of ASCII punctuation that a prototype can introduce (U+0491 CYRILLIC GHE WITH UPTURN -> ``r'``;
+   never present in an LDH label);
+5. the multi-character confusables ``rn->m``, ``vv->w``, ``cl->d`` and then the ASCII look-alike classes ``0->o``,
+   ``1->l``, ``i->l``, ``5->s``. Multi-character rules run *before* the class folding so that ``i->l`` cannot
+   manufacture a ``cl`` (``acid`` must not equal ``add``).
+
+Among characters that can occur in a domain label, UTS #39 maps only the ASCII ``m->rn``, ``0->O`` and ``1->l``; step 5
+contains all three (as ``rn->m``, ``0->o``, ``1->l``), so labels that UTS #39 calls confusable share a key, with one
+deliberate exception kept from version 1: the digit ``1`` is folded after the multi-character rules, so ``c1`` keys as
+``cl`` while the letters ``cl`` key as ``d`` (an edit of one character, still scored as a typo). Mapping ASCII before
+step 5 instead would make ``c1`` equal ``d`` and change the key of about 2 % of random ASCII labels. As it is, the
+key of every ASCII label is exactly the version-1 skeleton (``test_lookalike.py`` checks this on random labels), so
+ASCII domains - and the ``lookalike_score`` feature for them - score as before. One version-1 equivalence was
+dropped because UTS #39 contradicts it with an ASCII prototype: U+0431 CYRILLIC SMALL LETTER BE is confusable with
+the digit ``6``, not ``b`` (BE for ``b`` is still a one-character edit, held in names of seven or more characters).
 
 Scoring (``score`` in [0, 1]; downstream, score >= 0.75 forces a hold and an out-of-band callback)
 ---------------------------------------------------------------------------------------------------
@@ -40,7 +68,11 @@ combined with a suffix change. ``L`` is the length of the supplier's registrable
   ``ltd``...; 0.70 for L <= 4), 0.84 with a one-edit typo inside, 0.60 for other extra tokens when L >= 8;
 * typo, distance 1: "fat-finger" sub-types (transposition, repetition, keyboard-adjacent, bitsquat) 0.90 for
   L >= 7, 0.86 for L 5-6, 0.62 for L <= 4; other edits 0.88 (L >= 10), 0.84 (7-9), 0.70 (5-6), 0.45 (<= 4);
-* typo, distance 2: 0.76 for L >= 14, 0.66 for L 10-13, 0.50 for L 7-9.
+* typo, distance 2: 0.76 for L >= 14, 0.66 for L 10-13, 0.50 for L 7-9;
+* for a candidate label with non-ASCII characters, the typo rules are also applied to the two *skeletons*: a label
+  that mixes folded homoglyphs with one character UTS #39 does not list (``bluebell`` with Cyrillic BE for ``b`` -
+  confusable with ``6``, not ``b`` - and Cyrillic IE for both ``e``) is one edit from the supplier after folding,
+  and is scored like that edit. ASCII candidates are never scored on skeletons (``acid``/``add`` would collide).
 
 A typo is only credited when every hyphen-token it changes keeps at least 2/3 of its characters, so
 ``north-east-plumbing`` vs ``north-west-plumbing`` (a different *word*, not a slip) is not a typo.
@@ -61,32 +93,33 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from paycheck.contracts import LookalikeMatch
+from paycheck.provenance.confusables import uts39_skeleton
 from paycheck.provenance.domains import is_idn, is_mixed_script, normalise_domain, org_domain, split_domain, to_unicode
 
 REPORT_THRESHOLD = 0.50
 HOLD_THRESHOLD = 0.75  # documented downstream hard-hold threshold (ReasonCode.LOOKALIKE_DOMAIN)
 
-# Single code point -> Latin prototype (lower case). Sources: Unicode confusables.txt (UTS #39) entries for
-# Cyrillic, Greek, Armenian and Latin-extension letters that render like ASCII letters in common fonts.
-_CONFUSABLES: dict[str, str] = {
-    # Cyrillic
-    "\u0430": "a", "\u0431": "b", "\u0432": "b", "\u0441": "c", "\u0501": "d", "\u0435": "e", "\u04bd": "e",
-    "\u0433": "r", "\u04bb": "h", "\u043d": "h", "\u0456": "i", "\u0457": "i", "\u0458": "j", "\u043a": "k",
-    "\u04cf": "l", "\u043c": "m", "\u043f": "n", "\u043e": "o", "\u0440": "p", "\u051b": "q", "\u0455": "s",
-    "\u0442": "t", "\u0443": "y", "\u04af": "y", "\u0445": "x", "\u051d": "w", "\u0448": "w", "\u0475": "v",
-    "\u044c": "b", "\u0491": "r",
-    # Greek
-    "\u03b1": "a", "\u03b2": "b", "\u03f2": "c", "\u03b5": "e", "\u03b7": "n", "\u03b9": "i", "\u03ba": "k",
-    "\u03bd": "v", "\u03bf": "o", "\u03c3": "o", "\u03c1": "p", "\u03c4": "t", "\u03c5": "u", "\u03bc": "u",
-    "\u03c7": "x", "\u03c9": "w", "\u03b3": "y", "\u03f3": "j",
-    # Armenian
-    "\u0561": "w", "\u0563": "q", "\u0566": "q", "\u0570": "h", "\u0578": "n", "\u057c": "n", "\u057d": "u",
-    "\u0581": "g", "\u0585": "o",
-    # Latin extensions that do not decompose under NFKD
-    "\u0131": "i", "\u0269": "i", "\u01c0": "l", "\u0142": "l", "\u00f8": "o", "\u0111": "d", "\u0127": "h",
-    "\u0251": "a", "\u0261": "g", "\u1d00": "a", "\u1d04": "c", "\u1d0b": "k", "\u1d0f": "o", "\u1d1b": "t",
-    "\u1d22": "z", "\u0280": "r", "\u028f": "y", "\ua731": "s", "\u0185": "b", "\u0180": "b",
-}  # fmt: skip
+# Domain-context extension (module docstring, step 3): UTS #39 *prototype* -> the ASCII letter it renders like in a
+# lower-case domain name. Each entry is a version-1 curated homoglyph (in brackets) that UTS #39 maps to the prototype;
+# the entry applies to the prototype's whole confusable class. Keys are non-ASCII, so ASCII labels are unaffected.
+DOMAIN_PROTOTYPES: dict[int, str] = {
+    0x1D00: "a",  # LATIN LETTER SMALL CAPITAL A           [small capital A]
+    0x0299: "b",  # LATIN LETTER SMALL CAPITAL B           [Cyrillic ve]
+    0x0185: "b",  # LATIN SMALL LETTER TONE SIX            [Cyrillic soft sign, tone six]
+    0x00DF: "b",  # LATIN SMALL LETTER SHARP S as prototype [Greek beta]; a real sharp s is case-folded to "ss" first
+    0xA793: "e",  # LATIN SMALL LETTER C WITH BAR          [Greek epsilon]; class also holds Latin open e, lunate epsilon
+    0x029C: "h",  # LATIN LETTER SMALL CAPITAL H           [Cyrillic en]
+    0x0138: "k",  # LATIN SMALL LETTER KRA                 [Cyrillic ka, Greek kappa, small capital K]
+    0x028D: "m",  # LATIN SMALL LETTER TURNED W            [Cyrillic em]; class also holds small capital M
+    0x03C0: "n",  # GREEK SMALL LETTER PI                  [Cyrillic pe]
+    0x0280: "r",  # LATIN LETTER SMALL CAPITAL R           [small capital R]
+    0x1D1B: "t",  # LATIN LETTER SMALL CAPITAL T           [Cyrillic te, Greek tau, small capital T]
+    0x03BC: "u",  # GREEK SMALL LETTER MU                  [Greek mu]; class also holds the micro sign
+    0x0448: "w",  # CYRILLIC SMALL LETTER SHA              [Cyrillic sha] (Unicode 17.0 data maps it to w as well)
+    0x03C9: "w",  # GREEK SMALL LETTER OMEGA               [Greek omega]
+    0x03C7: "x",  # GREEK SMALL LETTER CHI                 [Greek chi]
+}
+_DROP_PUNCTUATION = {code: None for code in range(0x21, 0x7F) if not chr(code).isalnum() and chr(code) != "-"}
 _MULTI = (("rn", "m"), ("vv", "w"), ("cl", "d"))
 _CLASSES = str.maketrans({"0": "o", "1": "l", "i": "l", "5": "s"})
 
@@ -123,10 +156,15 @@ _LDH = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 @functools.lru_cache(maxsize=16384)
 def skeleton(label: str) -> str:
-    """UTS #39-style confusable skeleton of a (Unicode) label; see the module docstring."""
-    text = unicodedata.normalize("NFKC", label).casefold()
-    text = "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
-    text = "".join(_CONFUSABLES.get(ch, ch) for ch in text)
+    """Confusable comparison key of a (Unicode) label: the UTS #39 skeleton plus the domain-context folds.
+
+    See the module docstring ("Skeleton"). Depends on ``label`` only through ``uts39_skeleton`` of its NFKC case
+    fold, so labels that UTS #39 calls confusable always share a key. Total; linear in ``len(label)``.
+    """
+    text = uts39_skeleton(unicodedata.normalize("NFKC", label).casefold(), map_ascii=False)
+    text = text.translate(DOMAIN_PROTOTYPES)
+    text = unicodedata.normalize("NFKD", text.casefold()).translate(DOMAIN_PROTOTYPES)  # e.g. a capital prototype
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).translate(_DROP_PUNCTUATION)
     for sequence, replacement in _MULTI:
         text = text.replace(sequence, replacement)
     return text.translate(_CLASSES)
@@ -191,6 +229,26 @@ def _typo_plausible(candidate: str, reference: str, distance: int) -> bool:
     return distance * 3 <= len(reference)
 
 
+_FAT_FINGER = frozenset({"transposition", "repetition", "keyboard", "bitsquat"})
+
+
+def _typo(candidate: str, reference: str, length: int) -> tuple[float, list[str]] | None:
+    """Base strength and tags of a plausible 1- or 2-edit typo (module docstring), else ``None``."""
+    gap = abs(len(candidate) - len(reference))
+    distance = osa_distance(candidate, reference) if gap <= 2 else gap
+    if distance not in (1, 2) or not _typo_plausible(candidate, reference, distance):
+        return None
+    if distance == 1:
+        kinds = classify_single_edit(candidate, reference)
+        if _FAT_FINGER & set(kinds):
+            base = 0.90 if length >= 7 else (0.86 if length >= 5 else 0.62)
+        else:
+            base = 0.88 if length >= 10 else (0.84 if length >= 7 else (0.70 if length >= 5 else 0.45))
+        return base, ["typo", *kinds]
+    base = 0.76 if length >= 14 else (0.66 if length >= 10 else (0.50 if length >= 7 else 0.0))
+    return (base, ["typo"]) if base else None
+
+
 def _lure_only(extras: list[str]) -> bool:
     return bool(extras) and all(_word_break(e) for e in extras)
 
@@ -253,20 +311,17 @@ def assess(candidate: str, reference: str) -> Assessment | None:
     if c == r and suffix_changed:
         offer("tld_swap", _length_band(length, 0.82, 0.90), ["tld_swap"], label_change=False)
 
-    distance = osa_distance(c, r) if abs(len(c) - len(r)) <= 2 else abs(len(c) - len(r))
-    if not skeleton_match and c_flat != r_flat and distance in (1, 2) and _typo_plausible(c, r, distance):
-        if distance == 1:
-            kinds = classify_single_edit(c, r)
-            fat_finger = bool({"transposition", "repetition", "keyboard", "bitsquat"} & set(kinds))
-            if fat_finger:
-                base = 0.90 if length >= 7 else (0.86 if length >= 5 else 0.62)
-            else:
-                base = 0.88 if length >= 10 else (0.84 if length >= 7 else (0.70 if length >= 5 else 0.45))
-            offer("typo", base, ["typo", *kinds])
-        else:
-            base = 0.76 if length >= 14 else (0.66 if length >= 10 else (0.50 if length >= 7 else 0.0))
-            if base:
-                offer("typo", base, ["typo"])
+    if not skeleton_match and c_flat != r_flat and (typo := _typo(c, r, length)) is not None:
+        offer("typo", *typo)
+    # Non-ASCII candidate: homoglyphs that UTS #39 folds plus edits it does not (module docstring, "typo").
+    if (
+        not skeleton_match
+        and not c.isascii()
+        and skeleton(c_flat) != skeleton(r_flat)
+        and (folded := _typo(sk_c, sk_r, length)) is not None
+    ):
+        marks = ["homoglyph", *(["idn"] if idn else []), *(["mixed_script"] if mixed else [])]
+        offer("typo", folded[0], [*marks, *folded[1]])
 
     c_tokens, r_tokens = c.split("-"), r.split("-")
     width = len(r_tokens)

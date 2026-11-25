@@ -13,7 +13,7 @@ from paycheck.contracts import PdfTriage
 from paycheck.document.triage import DecompressionBomb, parse_pdf_date, raw_scan, triage
 
 from .conftest import BANK_LINES, pypdf_bytes
-from .factory import make_spec, objstm_pdf, render_invoice
+from .factory import make_spec, objstm_pdf, plain_invoice, render_invoice, with_annotation
 
 pytestmark = pytest.mark.security
 
@@ -32,6 +32,29 @@ def test_clean_invoice_has_no_risk_flags(sample_invoice) -> None:
     assert result.producer == "Fictional Accounts 3.2"
     assert result.creation_date is not None and result.creation_date.tzinfo is not None
     assert result.keyword_counts["%%EOF"] == 1
+
+
+@pytest.mark.parametrize("subtype", [
+    "/Circle", "/Square", "/Polygon", "/PolyLine", "/Line", "/Ink", "/Text", "/FreeText", "/Stamp", "/Highlight",
+    "/Underline", "/StrikeOut", "/Squiggly", "/Caret", "/FileAttachment", "/Sound", "/Screen", "/Redact", "/Watermark",
+    "/3D", "/Bogus", None,
+])
+def test_every_annotation_that_can_draw_is_flagged(subtype: str | None) -> None:
+    """``markup-annotations``: PDFium draws the appearance of any annotation but a /Popup or a /Widget (without a form
+    environment) - unknown subtypes and a missing one included - so every such annotation is flagged (finding N4:
+    the old list of five missed e.g. /Circle and /Polygon)."""
+    assert "markup-annotations" in _triage(with_annotation(plain_invoice(), subtype)).risk_flags
+
+
+@pytest.mark.parametrize(
+    ("subtype", "appearance", "flagged"),
+    [("/Link", False, False), ("/Link", True, True), ("/Popup", True, False), ("/Widget", True, False)],
+)
+def test_links_popups_and_widgets_are_not_markup(subtype: str, appearance: bool, flagged: bool) -> None:
+    """A /Link is a hotspot unless it carries an appearance (then it draws, and is flagged); PDFium never draws a
+    file's /Popup; a /Widget is a form field (flag ``acroform`` when the form is declared), not drawn in previews."""
+    result = _triage(with_annotation(plain_invoice(), subtype, appearance=appearance))
+    assert ("markup-annotations" in result.risk_flags) is flagged
 
 
 def test_javascript_open_action(pdf_with) -> None:

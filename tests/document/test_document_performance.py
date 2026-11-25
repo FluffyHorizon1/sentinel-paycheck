@@ -14,7 +14,19 @@ import pytest
 
 from paycheck.document import analyse_document, ocr
 
-from .factory import make_spec, rasterise, render_invoice
+from .factory import (
+    BANK_IMAGE_LINES,
+    image_invoice,
+    logo_image,
+    make_spec,
+    plain_invoice,
+    rasterise,
+    render_invoice,
+    searchable_scan,
+    stamp_image,
+    text_image,
+    with_annotation,
+)
 
 TARGET_S = 3.0
 
@@ -30,6 +42,37 @@ def test_text_layer_end_to_end_latency(doc_settings, record_property) -> None:
     median = statistics.median(samples)
     record_property("text_layer_e2e_median_s", round(median, 3))
     print(f"\ntext-layer end-to-end (sandbox + visual check): median {median:.2f}s, max {max(samples):.2f}s")
+    assert median < 3 * TARGET_S
+
+
+def _drawn_variant(name: str) -> bytes:
+    spec = make_spec(11, include_all=True)
+    if name == "logo":  # the common benign case: a header logo on a text-layer invoice
+        return stamp_image(render_invoice(spec), logo_image("ACME"), at=(470, 802), size=(90, 36))
+    if name == "pasted-bank-details":  # bank details only in an image
+        return image_invoice()
+    if name == "annotation":  # bank details drawn by an annotation appearance
+        return with_annotation(plain_invoice(), "/Circle")
+    if name == "contested":  # new details in an image, genuine ones in the text layer: + 2 confirmation reads each
+        return stamp_image(render_invoice(spec), text_image(BANK_IMAGE_LINES[:2]), at=(320, 60), size=(240, 40))
+    return searchable_scan(render_invoice(spec))  # one page image under an invisible text layer: the whole page read
+
+
+@pytest.mark.skipif(not ocr.available(), reason="tesseract not installed")
+@pytest.mark.parametrize("variant", ["logo", "pasted-bank-details", "annotation", "contested", "searchable-scan"])
+def test_drawn_content_end_to_end_latency(doc_settings, record_property, variant: str) -> None:
+    """Content drawn without a text layer is OCR'd (finding N4): images and annotation appearances only - a text-only
+    page does no extra work (test_document_unaccounted.test_text_only_documents_do_no_region_work)."""
+    pdf = _drawn_variant(variant)
+    analyse_document(pdf, settings=doc_settings)  # warm-up
+    samples = []
+    for _ in range(3):
+        started = time.monotonic()
+        analyse_document(pdf, settings=doc_settings)
+        samples.append(time.monotonic() - started)
+    median = statistics.median(samples)
+    record_property(f"drawn_{variant}_e2e_median_s", round(median, 3))
+    print(f"\n{variant} end-to-end (sandbox, region detection + OCR): median {median:.2f}s, max {max(samples):.2f}s")
     assert median < 3 * TARGET_S
 
 

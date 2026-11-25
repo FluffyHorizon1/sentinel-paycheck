@@ -1,6 +1,7 @@
 # PayCheck HTTP API contract (v1)
 
-Source of truth for shapes: `paycheck/api/schemas.py`. This document fixes the routes, roles and protocol.
+Source of truth for shapes: `paycheck/api/schemas.py` (and `paycheck/api/schemas_auth.py` for `AdminRecoveryView` and
+`SecurityNoticesView`). This document fixes the routes, roles and protocol.
 All routes are under `/api`. The React console is served from `/` by the same origin.
 
 ## Session, CSRF and transport protocol
@@ -15,22 +16,49 @@ All routes are under `/api`. The React console is served from `/` by the same or
   `mfa_enrolment` (none yet) → (`POST /auth/mfa/verify` or `POST /auth/mfa/enrolment/confirm`) → `mfa_verified`;
   an administrator-set password adds `password_change_required` (next bullet). Every non-auth route requires
   `mfa_verified`; clients should simply follow `stage`.
-* **Forced password change**: an account whose password was set by an administrator (created via
-  `POST /admin/users` or `paycheck user create`, or reset via `POST /admin/users/{id}/reset-mfa` or
-  `paycheck user reset-password`) must pass `password_change_required`, in which only `GET /auth/session`,
-  `POST /auth/logout` and `POST /auth/password` are available (everything else → `403 PASSWORD_CHANGE_REQUIRED`).
-  Where it comes depends on the account's authenticator (every step rotates the session):
-  * **confirmed TOTP** (password reset): `password_verified` → `mfa/verify` → `password_change_required` →
-    `POST /auth/password` → `mfa_verified`. The second factor comes first, so the temporary password alone never
-    reaches the password change (`POST /auth/password` in `password_verified` → `403 MFA_REQUIRED`).
-  * **no confirmed TOTP** (new account, after an MFA reset): `password_change_required` → `POST /auth/password` →
-    `mfa_enrolment` → `mfa/enrolment/confirm` → `mfa_verified`.
+* **Forced password change**: an account that signs in with an *administrator-issued credential* must pass
+  `password_change_required`, in which only `GET /auth/session`, `POST /auth/logout` and `POST /auth/password` are
+  available (everything else → `403 PASSWORD_CHANGE_REQUIRED`). Administrator-issued credentials are the initial
+  password of an account created via `POST /admin/users` or `paycheck user create`, and the one-time **recovery
+  code** that `POST /admin/users/{id}/reset-mfa` and `paycheck user reset-password` put *in place of* the password -
+  after a reset the old password opens nothing. Every such credential expires `temporary_credential_ttl_hours` (24)
+  after it was issued; a recovery code (`XXXXX-XXXXX-XXXXX-XXXXX`, case and separators ignored) also works for **one
+  sign-in only** - the first successful login redeems it, and only that session can then complete the change. An
+  expired or reused credential is a plain `401 INVALID_CREDENTIALS`; an administrator must reset again. Where the
+  change comes depends on the account's authenticator (every step rotates the session):
+  * **confirmed TOTP** (`paycheck user reset-password`): `password_verified` → `mfa/verify` → `password_change_required` →
+    `POST /auth/password` (`current_password` = the recovery code) → `mfa_verified`. The second factor comes first, so
+    the issued credential alone never reaches the password change (`POST /auth/password` in `password_verified` →
+    `403 MFA_REQUIRED`).
+  * **no confirmed TOTP** (new account, after an MFA reset): `password_change_required` → `POST /auth/password`
+    (`current_password` = the initial password or the recovery code) → `mfa_enrolment` → `mfa/enrolment/confirm` →
+    `mfa_verified`.
 * **CSRF**: every unsafe request (POST/PUT/PATCH/DELETE) except `POST /auth/login` must send header
   `X-CSRF-Token: <csrf_token from SessionInfo>`; the server compares against a per-session hash in constant time.
   The token changes whenever the session token rotates: `mfa/verify` and `mfa/enrolment/confirm` return the new
   one; after `POST /auth/password` (204) fetch it from `GET /auth/session`, which always returns the current token.
   The server also rejects unsafe requests whose `Origin` is missing or not allow-listed, or that carry
   `Sec-Fetch-Site: cross-site` - including `POST /auth/login`.
+* **Sign-in throttling** (security review round 2): failed logins are counted per *(account, client)* (IPv4 address
+  / IPv6 /64), by all clients without a device cookie together per account, and per *trusted device* - never against
+  the budget that MFA, step-up and password changes spend, so failed logins can never lock anyone out of an existing
+  session. A block (after 5 failures - 20 for the account-wide budget of untrusted clients - for 15 min, doubling up
+  to 24 h) answers `423 ACCOUNT_LOCKED` with `Retry-After` and the message "Sign-in is temporarily blocked after
+  repeated failed attempts. Try again later." - for unknown usernames exactly as for real ones - and refuses even the
+  right password. The **device cookie** `__Host-paycheck_device` (`Secure; HttpOnly; SameSite=Strict; Path=/`,
+  `Max-Age` 90 days), set whenever a session becomes `mfa_verified`, marks a browser that has completed a sign-in of
+  that account: its sign-ins are never blocked by failures from elsewhere. It is not a credential and any password
+  change or administrator reset voids it.
+* **Bodies are authenticated before they are read**: an unsafe request (except login and logout) without a live
+  session gets `401 UNAUTHENTICATED` (`403 CSRF_FAILED` when the CSRF header does not match the session's stored MAC)
+  before any byte of its body is read; a `multipart/form-data` body also needs stage `mfa_verified`
+  (`403 MFA_REQUIRED` / `PASSWORD_CHANGE_REQUIRED`) and a free upload slot (`429 RATE_LIMITED` while the user already
+  has 2 uploads in flight, `503 SERVICE_BUSY` while the server has `upload_max_concurrent` (4), both with
+  `Retry-After`). Every body must arrive within `request_body_timeout_seconds` (120) of the request head, otherwise
+  `408 REQUEST_TIMEOUT`. At the edge proxy uploads are streamed and must declare `Content-Length` (no
+  `Transfer-Encoding`; else `411`), and every other body is limited to 128 KiB.
+* **Credential checks are memory-bounded**: when the server's Argon2 budget stays exhausted, login, password change
+  and step-up answer `503 SERVICE_BUSY` with `Retry-After` at once; a refused attempt counts against no budget.
 * **Optimistic concurrency**: state-changing invoice requests carry `state_version`; a stale value → `409 STATE_CONFLICT`.
 * **Step-up**: approvals, call-backs, mandate activation, call-back number verification and payment-batch
   creation require `password` + a fresh `totp_code` in the body (a TOTP time-step can be used once only). Each of
@@ -45,18 +73,25 @@ All routes are under `/api`. The React console is served from `/` by the same or
   generated by the server; a value sent by a trusted reverse proxy (`trusted_proxies`) is adopted only if it
   matches `^[A-Za-z0-9-]{8,64}$`. Behind trusted proxies the client address is the rightmost untrusted
   `X-Forwarded-For` hop (rate limits); audit records store only its /24 (IPv4) or /48 (IPv6) network.
-* Request bodies: `multipart/form-data` ≤ max upload + max email + 1 MiB, every other type ≤ 1 MiB (`413`).
+* Request bodies: `multipart/form-data` ≤ max upload + max email + 1 MiB (only for requests authenticated before their
+  body - never login or logout, whatever `Content-Type` they declare), every other type ≤ 1 MiB (`413`); the edge proxy
+  allows 128 KiB for every body except uploads.
 
 ## Errors
 
 `{"error": {"code": "...", "message": "...", "request_id": "..."}}` — codes from `paycheck/errors.py`:
 `VALIDATION_ERROR` 400/422, `UNAUTHENTICATED`/`INVALID_CREDENTIALS` 401, `MFA_REQUIRED`/`PASSWORD_CHANGE_REQUIRED`/
 `FORBIDDEN`/`CSRF_FAILED`/`SEPARATION_OF_DUTIES` 403, `NOT_FOUND` 404, `METHOD_NOT_ALLOWED` 405, `STATE_CONFLICT` 409,
-`PAYLOAD_TOO_LARGE` 413, `UNSUPPORTED_MEDIA_TYPE` 415, `DOCUMENT_ANALYSIS_FAILED` 422, `ACCOUNT_LOCKED` 423,
-`RATE_LIMITED` 429 (with `Retry-After`), `INTERNAL_ERROR`/`INTEGRITY_FAILURE` 500. Messages never contain personal
+`REQUEST_TIMEOUT` 408, `VALIDATION_ERROR` 411 (edge: upload without `Content-Length`), `PAYLOAD_TOO_LARGE` 413,
+`UNSUPPORTED_MEDIA_TYPE` 415, `DOCUMENT_ANALYSIS_FAILED` 422, `ACCOUNT_LOCKED` 423 (sign-in blocks carry `Retry-After`),
+`RATE_LIMITED` 429 (with `Retry-After`), `INTERNAL_ERROR`/`INTEGRITY_FAILURE` 500, `SERVICE_BUSY` 503 (with
+`Retry-After`: retry shortly; nothing was attempted). Messages never contain personal
 data or internals; validation errors name field locations and error types, never submitted values.
 Unknown resources and resources the caller may not see both return `404` (no existence oracle). `423` is returned
-for unknown usernames exactly as for real ones, so lockout reveals nothing about which accounts exist.
+for unknown usernames exactly as for real ones, so lockout reveals nothing about which accounts exist. A `423` from
+`POST /auth/login` blocks sign-in from *this* client (or, for clients without a device cookie, the account) for the
+`Retry-After` seconds - show "try again later", not a fixed wait; a `423` from MFA, step-up or a password change means
+the account's in-session budget is spent (all its sessions were revoked).
 
 ## Routes
 
@@ -67,12 +102,13 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 |---|---|---|---|---|---|
 | GET | `/api/health` | public | – | `{"status":"ok"}` | no DB details |
 | GET | `/api/auth/session` | public | – | `SessionInfo` | `stage: anonymous` when no session |
-| POST | `/api/auth/login` | public | `LoginRequest` | `SessionInfo` | sets cookie; stage `password_verified` (authenticator enrolled, also with an administrator-set password), `mfa_enrolment` or `password_change_required` (administrator-set password, no authenticator); creates the user's approval signing key at the first password login (deferred to the password change when the password was set by an administrator); uniform error + timing for unknown users; per-IP rate limit; lockout after 5 failures (unknown usernames identical) |
+| POST | `/api/auth/login` | public | `LoginRequest` | `SessionInfo` | sets cookie; stage `password_verified` (authenticator enrolled, also with an administrator-set password), `mfa_enrolment` or `password_change_required` (administrator-set password, no authenticator); creates the user's approval signing key at the first password login (deferred to the password change when the password was set by an administrator); uniform error + timing for unknown users; per-IP rate limit; sign-in throttling per client, per trusted device and account-wide for untrusted clients (`423` + `Retry-After`, unknown usernames identical, existing sessions never affected); an administrator-issued credential expires after 24 h and a recovery code opens one sign-in only |
 | GET | `/api/auth/mfa/enrolment` | stage `mfa_enrolment` | – | `MfaEnrolment` | creates (unconfirmed) secret once |
-| POST | `/api/auth/mfa/enrolment/confirm` | stage `mfa_enrolment` | `MfaCodeRequest` | `SessionInfo` | confirms TOTP, rotates session → `mfa_verified`, or → `password_change_required` while an administrator-set password is pending (the signing key already exists: see login) |
-| POST | `/api/auth/mfa/verify` | stage `password_verified` | `MfaCodeRequest` | `SessionInfo` | rotates session → `mfa_verified`, or → `password_change_required` while an administrator-set password is pending |
-| POST | `/api/auth/logout` | any stage | – | 204 | revokes session, clears cookie |
-| POST | `/api/auth/password` | any; stage `password_change_required` | `PasswordChangeRequest` | 204 | re-wraps (or creates) the signing key; revokes other sessions; rotates this session (fetch `GET /auth/session` for the new CSRF token); from `password_change_required` continues to `mfa_verified` (second factor already passed in this session) or `mfa_enrolment` (no authenticator yet); refused (`403 MFA_REQUIRED`) for an enrolled account whose session has not passed the second factor |
+| POST | `/api/auth/mfa/enrolment/confirm` | stage `mfa_enrolment` | `MfaCodeRequest` | `SessionInfo` | confirms TOTP, rotates session → `mfa_verified` (sets the device cookie), or → `password_change_required` while an administrator-issued credential is pending (the signing key already exists: see login) |
+| POST | `/api/auth/mfa/verify` | stage `password_verified` | `MfaCodeRequest` | `SessionInfo` | rotates session → `mfa_verified` (sets the device cookie), or → `password_change_required` while an administrator-issued credential is pending |
+| POST | `/api/auth/logout` | any stage | – | 204 | revokes session, expires the session cookie; `Clear-Site-Data: "cache", "storage"` (the device cookie is kept) |
+| POST | `/api/auth/password` | any; stage `password_change_required` | `PasswordChangeRequest` | 204 | re-wraps (or creates) the signing key; revokes other sessions; rotates this session (fetch `GET /auth/session` for the new CSRF token); from `password_change_required` continues to `mfa_verified` (second factor already passed in this session) or `mfa_enrolment` (no authenticator yet); refused (`403 MFA_REQUIRED`) for an enrolled account whose session has not passed the second factor; after a reset `current_password` is the recovery code; a fresh device cookie when the session continues to `mfa_verified` |
+| GET | `/api/auth/notices` | any | – | `SecurityNoticesView` | security events about the caller's own account, last 30 days, newest first, ≤ 20 - administrator resets, recovery-code redemption, password changes, enrolments, lockouts, signing-key revocations, role changes, unlocks: `{notices: [{action, occurred_at, client_net}], previous_sign_in_at}`; show after sign-in |
 | GET | `/api/invoices` | C A S | query: `state`, `band`, `q` (invoice no./supplier), `held` (bool), `page`, `page_size`≤100, `sort` (`risk`\|`submitted`) | `Page[InvoiceSummary]` | default sort: risk desc |
 | POST | `/api/invoices` | C | multipart: `document` (PDF/PNG/JPEG ≤10 MiB), optional `email` (.eml ≤2 MiB) | `UploadResponse` (201) | synchronous analysis (target < 3 s); magic-byte sniffing, never trusts client MIME/filename |
 | GET | `/api/invoices/{id}` | C A S | – | `InvoiceDetail` | bank details masked, the account name too (first letter of each word); `callbacks_required` (2 for a payee change or the first payment to a mandate, 1 for any other hold, else 0) and `callbacks_confirmed` (independent confirmers so far); `mandate_diff.ledger` shows only a mandate whose signed activation verifies |
@@ -93,7 +129,7 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | POST | `/api/suppliers/{id}/mandates` | C A | `MandateProposalRequest` | `SupplierDetail` | creates PROPOSED (MANUAL/ONBOARDING) mandate |
 | POST | `/api/suppliers/{id}/mandates/{mandate_id}/activate` | A | `MandateActivationRequest` | `SupplierDetail` | step-up; activator ≠ proposer (DB-8); the activator signs the activation statement (Ed25519, own certified key); the mandate's first invoice is held (`UNPROVEN_MANDATE`) for two independent call-backs |
 | GET | `/api/exports` | A S | – | `list[ExportView]` | |
-| POST | `/api/exports` | A | `ExportCreateRequest` | `ExportView` (201) | step-up; re-verifies, per invoice, both approval signatures (certified key of the approver, valid when signed, not revoked since) and statements, dual control and SoD, the call-backs the approvals committed to (signatures, statements, eligibility) and the payee mandate's signed activation; any failure refuses the whole batch with `500 INTEGRITY_FAILURE` and `security.signature_invalid` (`stage: export`) per invoice; the file is AES-256-GCM encrypted at rest |
+| POST | `/api/exports` | A | `ExportCreateRequest` | `ExportView` (201) | step-up; re-verifies, per invoice, both approval signatures (certified key of the approver, valid when signed, not revoked since) and statements, dual control and SoD, the call-backs the approvals committed to (signatures, statements, eligibility) and the payee mandate's signed activation; until an invoice is paid an approval or committed call-back whose signer's key has been revoked since does not count; any failure refuses the whole batch with `500 INTEGRITY_FAILURE` and `security.signature_invalid` (`stage: export`) per invoice; not payable - skipped, or `409` when listed in `invoice_ids` - is an invoice whose payee is no longer the supplier's ACTIVE mandate, a non-GBP / non-UK payee, or a never-paid mandate activated less than `new_payee_cooling_off_hours` ago (default 24); the file is AES-256-GCM encrypted at rest |
 | GET | `/api/exports/{id}/file` | A | – | `text/csv` attachment | formula-injection-safe CSV, decrypted and re-verified (ciphertext digest, GCM tag bound to the batch, plaintext SHA-256, manifest signature) before serving - otherwise `500 INTEGRITY_FAILURE` + `security.signature_invalid` (`stage: download`); `404` once retention (`payment_export`, 90 days) deleted the file - batch, manifest and signature remain |
 | GET | `/api/exports/{id}/signature` | A S | – | `application/json` `{manifest, signature_b64, public_key_b64}` | |
 | GET | `/api/audit/events` | S | query: `action`, `object_type`, `object_id`, `actor`, `since`, `until`, `page`, `page_size` | `Page[AuditEventView]` | |
@@ -103,12 +139,12 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | GET | `/api/analytics/summary` | C A S | – | `AnalyticsSummary` | |
 | GET | `/api/analytics/clusters` | A S | – | `ClusterExplorerView` | CITY2161 cluster explorer |
 | GET | `/api/analytics/model` | A S | – | `ModelCardView` | |
-| GET | `/api/admin/users` | X | – | `list[AdminUserView]` | |
+| GET | `/api/admin/users` | X | – | `list[AdminUserView]` | `locked_until`: the later of the in-session block and any sign-in block of the account (in this server process) |
 | POST | `/api/admin/users` | X | `UserCreateRequest` | `AdminUserView` (201) | toxic role pairs rejected; the user must change the initial password at first login |
 | PUT | `/api/admin/users/{id}/roles` | X | `RoleChangeRequest` | `AdminUserView` | admin cannot change own roles |
 | POST | `/api/admin/users/{id}/deactivate` | X | – | `AdminUserView` | revokes sessions |
-| POST | `/api/admin/users/{id}/reset-mfa` | X | – | `AdminUserView` | forces a password change and re-enrolment at next login; revokes sessions and the signing key |
-| POST | `/api/admin/users/{id}/unlock` | X | – | `AdminUserView` | |
+| POST | `/api/admin/users/{id}/reset-mfa` | X | – | `AdminRecoveryView` | every `AdminUserView` field plus `recovery_code` and `recovery_code_expires_at`: the authenticator is deleted and the **password replaced by the one-time recovery code** - show it once, deliver it out of band (never stored, logged or audited); the user signs in with it, sets a new password and enrols; revokes sessions and the signing key, clears failure budgets, notifies the user |
+| POST | `/api/admin/users/{id}/unlock` | X | – | `AdminUserView` | clears the in-session block and the account's sign-in blocks (this server process) |
 
 ## Page previews and reveals
 
@@ -165,14 +201,20 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 `mandate.activated`, `mandate.superseded`, `mandate.rejected`, `export.created`, `export.downloaded`,
 `audit.checkpoint.created`, `audit.verified`, `retention.purged`, `security.callback_denied`,
 `security.signature_invalid` (`stage`: `ingestion` - an ACTIVE mandate whose signed activation does not
-verify, treated as no mandate -, `export` or `download`); workflow additionally: `invoice.reanalysis_requested`,
+verify, treated as no mandate -, `export`, `download`, `approval` - stage 1 or 2 met a state its authentic evidence
+does not support, `approval_stage` 1|2 - or `contact` - a call-back attempted through a VERIFIED number whose
+verification attestation does not verify; `severity: critical` at `approval`, `contact` and `export`); workflow
+additionally: `invoice.reanalysis_requested`,
 `approval.denied`, `callback.denied`, `export.download_refused`,
 `mandate.activation_denied`, `bank_details.reveal_refused`, `bank_details.page_revealed`,
 `bank_details.page_reveal_refused`, `supplier.created`, `supplier.contact.proposed`, `supplier.contact.verified`,
 `supplier.contact.verification_denied`, `supplier.contact.retired`, `callback.invalidated`, `ledger.seeded`,
 `ledger.historical_import`,
-`security.model_rejected`; security core additionally: `access.denied`, `admin.sod.denied`, `admin.user.unlocked`,
-`admin.password.reset`, `auth.stepup.succeeded`, `auth.stepup.failed`, `auth.mfa.enrolment_started`,
+`security.model_rejected`, `security.model_absent` (every start without a model), `security.model_break_glass`
+(every start of a deployment that requires the model - allow-list configured or `env` `prod` - running rules-only
+because `PAYCHECK_MODEL_BREAK_GLASS` is set; without it such a deployment refuses to start); security core additionally: `access.denied`, `admin.sod.denied`, `admin.user.unlocked`,
+`admin.password.reset` (both resets: `method` `recovery_code`, `expires_at`), `auth.recovery_code.redeemed`,
+`auth.stepup.succeeded`, `auth.stepup.failed`, `auth.mfa.enrolment_started`,
 `auth.password.change_failed`, `auth.signing_key.created`, `auth.signing_key.rewrapped`,
 `auth.signing_key.revoked`. Authentication events carry `client_net` (the client's /24 or /48 network, never the
 address). `paycheck.audit.pii` rejects anything else that looks like personal data (see docs/handoff/security-core.md).

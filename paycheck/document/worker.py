@@ -33,6 +33,7 @@ from typing import Any
 from paycheck.document.limits import (
     IMAGE_MAX_PIXELS,
     IMAGES_TOTAL_MAX_BYTES,
+    MAX_PHONE_NUMBERS,
     MAX_RISK_FLAGS,
     MAX_WARNINGS,
     MAX_WORKER_OUTPUT_BYTES,
@@ -190,7 +191,7 @@ def _analyse_pdf(
     import pypdfium2.raw as pdfium_c
 
     from paycheck.contracts import PdfTriage
-    from paycheck.document import ocr, visual
+    from paycheck.document import ocr, unaccounted, visual
     from paycheck.document.extract import finalise, find_candidates, select_all
     from paycheck.document.layout import PageText
     from paycheck.document.redact import page_boxes, redacted_preview
@@ -270,15 +271,27 @@ def _analyse_pdf(
             flags.append("overprinted-text")
             notes.append("overprinted-text")
         candidates, lines = found.candidates, found.lines
+        # What text-layer pages draw beyond their text layer - images, annotation appearances - is read from the
+        # rendering, so it is extracted, cross-checked and redacted like an OCR'd page (paycheck.document.unaccounted).
+        text_pages = {i: p for i, p in enumerate(pages) if p.source == "text-layer" and i in mapped}
+        drawn = unaccounted.scan(doc, text_pages, ocr_dpi=request.ocr_dpi, deadline=deadline)
+        drawn_candidates, drawn_found = unaccounted.region_candidates(drawn, found)
         selections = select_all(candidates)
         outcome = visual.verify(doc, selections, deadline=deadline)
         flags.extend(outcome.risk_flags)
-        extraction = finalise(outcome.selections, lines, extra_warnings=[*notes, *outcome.warnings])
+        combined = unaccounted.combine(doc, outcome.selections, drawn_candidates, deadline=deadline)
+        flags.extend(combined.risk_flags)
+        extraction = finalise(combined.selections, lines,
+                              extra_warnings=[*notes, *outcome.warnings, *drawn.warnings, *combined.warnings])
         regions = collect(found, extraction.selections, extraction.phone_hits)
         if layer is not None:
             if time.monotonic() > deadline:
                 raise WorkerError(WorkerExit.BUDGET_EXHAUSTED)  # never return a result with redaction gaps
             regions.extend(hidden_regions(underlay_pages(layer, pages, mapped)))
+        drawn_regions, drawn_phones = unaccounted.merged_regions(drawn, drawn_found)
+        regions.extend(drawn_regions)
+        phones = list(extraction.phone_numbers)
+        phones.extend(n for n in dict.fromkeys(drawn_phones) if n not in extraction.phone_numbers)
         sensitive = finalise_regions(regions, page_count=page_count)
         previews: list[bytes] = []
         redacted: list[bytes] = []
@@ -298,15 +311,16 @@ def _analyse_pdf(
         doc.close()
     triage_fields = dict(report.fields)
     triage_fields["risk_flags"] = _bounded(flags, MAX_RISK_FLAGS)
+    read_pages = [*pages, *drawn.merged] if combined.from_regions else pages  # a field was read from a region
     payload = {
         "page_count": page_count,
         "triage": PdfTriage(page_count=page_count, **triage_fields),
         "fields": extraction.fields,
-        "phone_numbers": extraction.phone_numbers,
+        "phone_numbers": tuple(phones[:MAX_PHONE_NUMBERS]),
         "sensitive_regions": sensitive,
-        "text_chars": sum(len(w.text) for p in pages for w in p.words),
-        "ocr_used": any(p.source == "ocr" for p in pages),
-        "ocr_mean_confidence": _ocr_mean(pages),
+        "text_chars": sum(len(w.text) for p in pages for w in p.words) + drawn.chars,
+        "ocr_used": any(p.source == "ocr" for p in read_pages),
+        "ocr_mean_confidence": _ocr_mean(read_pages),
         "iban_consistent": extraction.iban_consistent,
         "vat_checksum_valid": extraction.vat_checksum_valid,
         "warnings": _bounded(list(extraction.warnings), MAX_WARNINGS),

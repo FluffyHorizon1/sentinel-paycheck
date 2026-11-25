@@ -14,7 +14,7 @@ from paycheck.export.service import create_batch
 from paycheck.ingest.service import ingest_invoice
 from paycheck.policy import approvals
 from paycheck.policy.invoice_state import get_invoice
-from paycheck.policy.records import approvals_for
+from paycheck.policy.records import approvals_for, callbacks_for
 from paycheck.policy.verification import approval_valid, payment_problems
 from tests.workflow.workflow_kit import create_user, invoice_pdf, monthly_history, seed_supplier
 
@@ -119,8 +119,9 @@ def test_post_approval_amount_tampering_with_triggers_disabled_is_refused_at_exp
         owner_conn.execute("ALTER TABLE invoice ENABLE TRIGGER invoice_guard")
     invoice = _invoice(workflow, tampered)
     with workflow.database.connection() as conn:
-        signatures = [approval_valid(conn, workflow, invoice, a) for a in approvals_for(conn, invoice.invoice_id)]
-        problems = payment_problems(conn, workflow, invoice, approvals_for(conn, invoice.invoice_id), [])
+        loaded = callbacks_for(conn, workflow, invoice.invoice_id)
+        signatures = [approval_valid(conn, workflow, invoice, a, loaded) for a in approvals_for(conn, invoice.invoice_id)]
+        problems = payment_problems(conn, workflow, invoice, approvals_for(conn, invoice.invoice_id), loaded)
     assert signatures == [False, False]  # the signature still verifies, but the statement no longer matches
     assert "statement_mismatch" in problems
 

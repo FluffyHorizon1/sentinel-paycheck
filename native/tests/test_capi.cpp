@@ -50,6 +50,38 @@ void* load_ok() {
 PCT_TEST(version_string) {
   const char* v = pc_version();
   PCT_CHECK(v != nullptr && std::strncmp(v, "pctree/1 ", 9) == 0);
+  PCT_CHECK(std::strcmp(v, "pctree/1 libpaycheck_scorer/1.1.0") == 0);
+  PCT_CHECK(PC_ERR_NON_FINITE_OUTPUT == -6);
+}
+
+PCT_TEST(load_enforces_the_output_bound) {
+  // B8 proof of concept: every value is finite, but the worst-case sum is not; refused before any scoring.
+  std::string poc(kModel);
+  poc.replace(poc.find("node 1 -1 0.0 -1 -1 -0.2"), 24, "node 1 -1 0.0 -1 -1 1e308");
+  char err[128];
+  PCT_CHECK(pc_model_load(poc.data(), poc.size(), 3, err, sizeof err) == nullptr);
+  PCT_CHECK(std::strstr(err, "output bound") != nullptr);
+}
+
+PCT_TEST(wide_model_contributions_use_heap_scratch) {
+  // > 512 features: contributions are computed into heap scratch memory, with the same results.
+  const std::size_t n = 600;
+  std::string text = "PCTREE 1\nkind gb\nn_features " + std::to_string(n) + "\n";
+  for (std::size_t i = 0; i < n; ++i) text += "feature " + std::to_string(i) + " f" + std::to_string(i) + "\n";
+  text += "aggregation sum_logit\nbase_score 0.25\nmax_samples 0\ncalibration none 0\nn_trees 1\ntree 0 3\n"
+          "node 0 599 0.1 1 2 0.5\nnode 1 -1 0.0 -1 -1 -1.0\nnode 2 -1 0.0 -1 -1 1.0\nend\n";
+  char err[128];
+  void* h = pc_model_load(text.data(), text.size(), n, err, sizeof err);
+  PCT_CHECK(h != nullptr);
+  std::vector<double> x(n, 0.0);
+  std::vector<double> contrib(n, 12345.0);
+  double bias = 0.0;
+  PCT_CHECK(pc_model_contributions(h, x.data(), n, contrib.data(), &bias) == PC_OK);
+  PCT_CHECK(bias == 0.75 && contrib[599] == -1.5 && contrib[0] == 0.0);
+  double raw = 0.0;
+  double fin = 0.0;
+  PCT_CHECK(pc_model_predict(h, x.data(), n, &raw, &fin) == PC_OK && raw == -0.75);
+  pc_model_free(h);
 }
 
 PCT_TEST(load_reports_errors_without_echo) {

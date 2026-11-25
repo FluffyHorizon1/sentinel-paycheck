@@ -4,19 +4,29 @@ Commands
 --------
 ``db bootstrap-roles``            create the cluster roles (admin DSN from ``PAYCHECK_ADMIN_DSN[_FILE]``)
 ``db migrate``                    apply migrations + sync reference data as ``paycheck_owner`` (admin DSN)
-``db set-role-password``          set the password of ``paycheck_app`` / ``paycheck_auditor`` (admin DSN)
+``db set-role-password``          set the password of ``paycheck_app`` / ``paycheck_auditor`` / ``paycheck_migrator``
+                                  (admin DSN; only a client-side SCRAM-SHA-256 verifier is sent)
 ``user create``                   create a user (e.g. the first SYSTEM_ADMIN); password via ``--password-file``
                                   or an interactive prompt (never a command-line argument: it would leak through
                                   the process list and shell history). The user must change it at first login.
-``user reset-password``           break-glass reset to a temporary password the user must change at next login
-                                  (sessions and the approval signing key are revoked; the authenticator is kept)
-``audit verify``                  full chain/checkpoint/witness verification; exit status 3 on any problem
-``audit checkpoint``              sign the committed head now (schedule it to bound the window of vulnerability)
+``user reset-password``           break-glass reset: the password is replaced by a one-time **recovery code**,
+                                  printed once on stdout (never logged, never audited) for out-of-band delivery. It
+                                  opens one sign-in, expires after ``temporary_credential_ttl_hours`` and must be
+                                  replaced by the user's own password (TOTP first: the authenticator is kept);
+                                  sessions, failure budgets and the approval signing key are revoked/cleared
+``audit verify``                  full chain/checkpoint/witness verification: exit status 0 intact, 4 when the only
+                                  problems are forged/altered events already recorded by signed checkpoints (known
+                                  anomalies), 3 for any chain-structural problem or any problem not yet recorded
+``audit checkpoint``              sign the committed head now (schedule it to bound the window of vulnerability;
+                                  it re-verifies the segment itself - do not gate it on ``audit verify``)
+``audit witness-rotate``          archive a witness file that contradicts the database (after a deliberate reset or
+                                  a recorded restore); refuses while the witness agrees with the chain
 ``keys generate-root``            new root key entry ``<id>:<base64>`` for ``PAYCHECK_ROOT_KEYS``
 ``keys generate-model-signing``   Ed25519 model-signing key pair: PKCS#8 PEM private key written 0600 (never
                                   overwrites), base64 raw public key printed for ``PAYCHECK_MODEL_PUBLIC_KEY``
 
-Exit status: 0 success, 1 operational error, 2 usage error (argparse), 3 integrity problem found.
+Exit status: 0 success, 1 operational error, 2 usage error (argparse), 3 integrity problem found, 4 only known
+anomalies (``audit verify``: every problem is an event anomaly an authentic checkpoint recorded - alert on 3, not 4).
 
 Extending
 ---------
@@ -64,6 +74,7 @@ EXTENSION_MODULES: tuple[str, ...] = ("paycheck.retention.cli", "paycheck.replay
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_INTEGRITY = 3
+EXIT_KNOWN_ANOMALIES = 4  # audit verify: only event anomalies already recorded by signed checkpoints
 
 Handler = Callable[[argparse.Namespace, "CliContext"], int]
 Configure = Callable[[argparse.ArgumentParser], None]
@@ -228,7 +239,9 @@ def register_core_commands(registry: CommandRegistry) -> None:
         return EXIT_OK
 
     def _configure_role_password(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--role", required=True, choices=["paycheck_app", "paycheck_auditor"])
+        from paycheck.db.migrate import LOGIN_ROLES
+
+        parser.add_argument("--role", required=True, choices=sorted(LOGIN_ROLES))
         parser.add_argument("--password-file", type=Path)
 
     @registry.command("db", "set-role-password", help="set a login role's password", configure=_configure_role_password)
@@ -264,22 +277,30 @@ def register_core_commands(registry: CommandRegistry) -> None:
 
     def _configure_user_reset(parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--username", required=True)
-        parser.add_argument("--password-file", type=Path, help="file whose first line is the temporary password")
 
-    @registry.command("user", "reset-password", help="set a temporary password the user must change at next login",
+    @registry.command("user", "reset-password",
+                      help="replace the password with a one-time recovery code (printed once) the user must redeem",
                       configure=_configure_user_reset)
     def user_reset_password(args: argparse.Namespace, ctx: CliContext) -> int:
+        """No administrator-chosen password any more (review round 2, B2): a server-generated, single-use,
+        short-lived recovery code, whose Argon2 hash is computed before the transaction."""
         from paycheck.db.repositories import users as users_repo
 
-        password = _read_secret_file(args.password_file, ctx) if args.password_file else _prompt_secret("Temporary password")
         core = ctx.core()
+        prepared = core.users.prepare_recovery_code()
         with core.database.transaction() as conn:
             target = users_repo.get_by_username(conn, args.username.strip().lower())
             if target is None:
                 raise PayCheckError("No such user.")
             users_repo.lock_row(conn, target.user_id)
-            user = core.users.reset_password(conn, actor_user_id=None, target=target, password=password, via="cli")
-        ctx.out(json.dumps({"id": user.public_id, "username": user.username, "forced_change": True}))
+            target = users_repo.get_by_id(conn, target.user_id) or target
+            issued = core.users.reset_password_with_code(conn, actor_user_id=None, target=target, via="cli",
+                                                         prepared=prepared)
+        core.notifier.deliver(issued.notice)  # after commit
+        # The code appears exactly once, here, on stdout - not on stderr, in a log line or in the audit chain.
+        ctx.out(json.dumps({"id": issued.user.public_id, "username": issued.user.username, "forced_change": True,
+                            "recovery_code": issued.code,
+                            "recovery_code_expires_at": issued.expires_at.isoformat()}))
         return EXIT_OK
 
     @registry.command("audit", "verify", help="verify the audit chain, checkpoints and witness file")
@@ -292,9 +313,11 @@ def register_core_commands(registry: CommandRegistry) -> None:
         with core.database.transaction() as conn:
             core.audit.append(conn, action="audit.verified", actor_user_id=None,
                               details={"ok": report.ok, "events_checked": report.events_checked,
-                                       "problems": report.problems_total, "head_seq": report.head_seq, "via": "cli"})
+                                       "problems": report.problems_total, "head_seq": report.head_seq,
+                                       "structural": report.structural_total, "unrecorded": report.unrecorded_total,
+                                       "via": "cli"})
         ctx.out(report.to_view().model_dump_json(indent=2))
-        return EXIT_OK if report.ok else EXIT_INTEGRITY
+        return {"intact": EXIT_OK, "known_anomalies": EXIT_KNOWN_ANOMALIES}.get(report.status, EXIT_INTEGRITY)
 
     @registry.command("audit", "checkpoint", help="sign the committed chain head now")
     def audit_checkpoint(args: argparse.Namespace, ctx: CliContext) -> int:
@@ -306,6 +329,44 @@ def register_core_commands(registry: CommandRegistry) -> None:
                                        "via": "cli"})
         ctx.out(json.dumps({"seq": checkpoint.seq, "head_hash": checkpoint.head_hash.hex(),
                             "key_fingerprint": checkpoint.key_fingerprint, "created": created}))
+        return EXIT_OK
+
+    @registry.command("audit", "witness-rotate",
+                      help="archive a witness file that contradicts the database (after a reset or a recorded restore)")
+    def audit_witness_rotate(args: argparse.Namespace, ctx: CliContext) -> int:
+        """Why a command and not ``mv``: it refuses unless the witness really contradicts the chain (so it cannot be
+        used to discard the evidence of a healthy one), never overwrites or deletes (hard-link archive named with
+        the time and a digest), and records the archive's SHA-256 and its last line's SHA-256 in the audit chain
+        (``audit.witness.rotated``) and on stdout, so the rotation is itself evidence and the archive can be matched
+        with the off-host copies."""
+        from paycheck.audit.checkpoints import rotate_witness, witness_conflict
+        from paycheck.errors import StateConflict
+
+        core = ctx.core()
+        path = core.audit.witness_path
+        if not path.exists():
+            raise StateConflict(f"There is no witness file at {path}; nothing to rotate.")
+        with core.database.transaction() as conn:
+            conflict = witness_conflict(conn, core.keyring, path)
+            if conflict is None:
+                raise StateConflict("The witness file agrees with the audit chain (or holds no authentic checkpoint); "
+                                    "it is evidence and is not rotated.")
+            entry, head_seq, reason = conflict
+            rotation = rotate_witness(path, now=core.clock.now())
+            try:
+                core.audit.append(conn, action="audit.witness.rotated", actor_user_id=None,
+                                  details={"archive_sha256": rotation.sha256,
+                                           "last_line_sha256": rotation.last_line_sha256, "lines": rotation.lines,
+                                           "witnessed_seq": entry.seq, "head_seq": head_seq, "via": "cli"})
+            except Exception:
+                ctx.err(f"witness archived as {rotation.archive} (sha256 {rotation.sha256}), but the audit event "
+                        "could not be written")
+                raise
+        ctx.out(json.dumps({"archive": str(rotation.archive), "sha256": rotation.sha256,
+                            "last_line_sha256": rotation.last_line_sha256, "lines": rotation.lines,
+                            "witnessed_seq": entry.seq, "head_seq": head_seq, "reason": reason}))
+        ctx.err("witness rotated: restart every API process (each one remembers the newest checkpoint it has seen), "
+                "then run `paycheck audit checkpoint`")
         return EXIT_OK
 
     def _configure_root(parser: argparse.ArgumentParser) -> None:

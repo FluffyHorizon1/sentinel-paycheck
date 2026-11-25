@@ -11,7 +11,10 @@ useDefault = true
 [[rules]]
 id = "paycheck-root-key"
 description = "PayCheck root key ring entry (PAYCHECK_ROOT_KEYS format <key_id>:<base64 of 32 bytes>)"
-regex = '''\b(k[0-9A-Za-z]{0,15}):([A-Za-z0-9+/]{43}=)'''
+# Key ids are any 1-16 ASCII alphanumerics (paycheck.config Settings._check_root_keys), not only "k..." ids
+# (security review stream B, INFO): a ring with id "prod2027" must be caught too. The entropy floor keeps
+# low-entropy placeholders out.
+regex = '''\b([0-9A-Za-z]{1,16}):([A-Za-z0-9+/]{43}=)'''
 secretGroup = 2
 entropy = 3.5
 

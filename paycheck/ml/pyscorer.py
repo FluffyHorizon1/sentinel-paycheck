@@ -24,6 +24,15 @@ Evaluation (``T`` trees, ``v_t`` the leaf value reached in tree ``t``, ``c`` the
 Saabas contributions: walking root -> leaf, ``contrib[f] += value(child) - value(node)`` for each split
 feature ``f``; ``bias`` accumulates the root values (starting from ``base_score`` for gb). For rf and
 iforest both are divided by ``T`` at the end. Hence ``bias + sum(contrib) == raw`` up to rounding.
+
+Output validation (fail closed)
+-------------------------------
+Every result is checked before it is returned: a non-finite raw output, bias or contribution, or a final
+output outside [0, 1] (NaN included), raises :class:`ModelOutputError`. The parser's output bound
+(:func:`paycheck.ml.model_format.output_bound`) makes this impossible for every model that validates; the check
+is defence in depth, so that a broken model can never yield a silently saturated probability of 0 or 1 (a raw
+output of ``-inf`` gives ``sigmoid = 0.0`` and an Isolation Forest sum of ``+inf`` an anomaly score of exactly
+0). The C++ scorer performs the same checks (``PC_ERR_NON_FINITE_OUTPUT``).
 """
 
 from __future__ import annotations
@@ -36,21 +45,78 @@ from collections.abc import Sequence
 import numpy as np
 import numpy.typing as npt
 
+from paycheck.errors import IntegrityFailure
 from paycheck.ml.model_format import TreeModel, average_path_length
 
 __all__ = [
+    "ModelOutputError",
     "PyScorer",
     "adversarial_probes",
     "adversarial_values",
     "as_feature_matrix",
     "as_feature_row",
+    "check_batch",
+    "check_contributions",
+    "check_prediction",
     "float32_neighbours",
     "interp_breakpoints",
+    "max_abs_difference",
     "round_to_float32",
     "sigmoid",
 ]
 
 FloatArray = npt.NDArray[np.float64]
+
+
+class ModelOutputError(IntegrityFailure):
+    """A scorer produced a non-finite raw output, bias or contribution, or a final output outside [0, 1].
+
+    Impossible for a model within the PCTREE/1 output bound; raised by both scorers (and checked again by
+    :class:`paycheck.ml.serving.BundleModel`) as defence in depth. It is an
+    :class:`~paycheck.errors.IntegrityFailure`, so the ingestion workflow records the invoice as
+    ``ANALYSIS_FAILED`` (reason ``model_integrity``): re-analysable, never payable, never a silent 0 or 1.
+    ``detail`` names the check only, never a value.
+    """
+
+
+def check_prediction(raw: float, final: float) -> tuple[float, float]:
+    """``(raw, final)`` unchanged if ``raw`` is finite and ``0 <= final <= 1``; else :class:`ModelOutputError`."""
+    if not (math.isfinite(raw) and 0.0 <= final <= 1.0):  # the chained comparison is False for NaN
+        raise ModelOutputError(detail="scorer produced a non-finite raw output or a final output outside [0, 1]")
+    return raw, final
+
+
+def check_contributions(contributions: FloatArray, bias: float) -> tuple[FloatArray, float]:
+    """``(contributions, bias)`` unchanged if all are finite; else :class:`ModelOutputError`."""
+    if not (math.isfinite(bias) and bool(np.isfinite(contributions).all())):
+        raise ModelOutputError(detail="scorer produced a non-finite Saabas contribution or bias")
+    return contributions, bias
+
+
+def check_batch(values: FloatArray, *, unit_interval: bool) -> FloatArray:
+    """``values`` unchanged if all are finite (and, with ``unit_interval``, in [0, 1]); else ModelOutputError."""
+    ok = bool(((values >= 0.0) & (values <= 1.0)).all()) if unit_interval else bool(np.isfinite(values).all())
+    if not ok:
+        raise ModelOutputError(detail="scorer produced a non-finite or out-of-range batch output")
+    return values
+
+
+def max_abs_difference(a: npt.ArrayLike, b: npt.ArrayLike) -> float:
+    """``max |a - b|`` over two equally shaped arrays (or scalars), NaN-aware.
+
+    Any non-finite difference - NaN or an infinity on either side, including ``inf`` on both - and a shape
+    mismatch give ``+inf`` instead of disappearing: Python's ``max(0.0, nan)`` is ``0.0``, and ``np.max`` would
+    broadcast a ``(1,)`` array against a ``(n,)`` one. Empty arrays differ by 0.
+    """
+    x = np.asarray(a, dtype=np.float64)
+    y = np.asarray(b, dtype=np.float64)
+    if x.shape != y.shape:
+        return math.inf
+    if x.size == 0:
+        return 0.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        gap = float(np.max(np.abs(x - y)))
+    return gap if math.isfinite(gap) else math.inf
 
 
 def round_to_float32(values: FloatArray) -> FloatArray:
@@ -227,7 +293,7 @@ class PyScorer:
     def _finish(self, acc: float) -> tuple[float, float]:
         t = float(self.n_trees)
         if self.kind == "iforest":
-            return acc / t, math.exp2(-(acc / (t * self._c)))
+            return check_prediction(acc / t, math.exp2(-(acc / (t * self._c))))
         if self.kind == "rf":
             raw = acc / t
             p = raw
@@ -236,10 +302,13 @@ class PyScorer:
             p = sigmoid(acc)
         if self._cal_x is not None and self._cal_y is not None:
             p = interp_breakpoints(p, self._cal_x, self._cal_y)
-        return raw, min(max(p, 0.0), 1.0)
+        return check_prediction(raw, min(max(p, 0.0), 1.0))  # max(p, 0.0) keeps a NaN p (p is the first argument)
 
     def predict(self, x: Sequence[float] | FloatArray) -> tuple[float, float]:
-        """Return ``(raw, final)`` for one row (see module docstring for the definition per kind)."""
+        """Return ``(raw, final)`` for one row (see module docstring for the definition per kind).
+
+        Raises :class:`ModelOutputError` instead of returning a non-finite or out-of-range result.
+        """
         xr = self._rounded(x)
         acc = self.model.base_score if self.kind == "gb" else 0.0
         for feature, threshold, left, right, value in self._lists:
@@ -252,7 +321,10 @@ class PyScorer:
         return self._finish(acc)
 
     def contributions(self, x: Sequence[float] | FloatArray) -> tuple[FloatArray, float]:
-        """Return ``(contributions, bias)`` (Saabas); ``bias + contributions.sum() == raw`` up to rounding."""
+        """Return ``(contributions, bias)`` (Saabas); ``bias + contributions.sum() == raw`` up to rounding.
+
+        Raises :class:`ModelOutputError` if any contribution or the bias is not finite.
+        """
         xr = self._rounded(x)
         contrib = [0.0] * self.n_features
         bias = self.model.base_score if self.kind == "gb" else 0.0
@@ -269,29 +341,31 @@ class PyScorer:
             t = float(self.n_trees)
             contrib = [c / t for c in contrib]
             bias /= t
-        return np.array(contrib, dtype=np.float64), bias
+        return check_contributions(np.array(contrib, dtype=np.float64), bias)
 
     # ------------------------------------------------------------------------------------------
     # Vectorised batch path (same per-row operation order as the scalar path)
     # ------------------------------------------------------------------------------------------
 
     def _leaf_sums(self, x: Sequence[Sequence[float]] | FloatArray) -> FloatArray:
+        """Per-row ``base + sum v_t`` (tree order); :class:`ModelOutputError` if any sum is not finite."""
         matrix = round_to_float32(as_feature_matrix(x, self.n_features))
         rows = matrix.shape[0]
         acc = np.full(rows, self.model.base_score if self.kind == "gb" else 0.0, dtype=np.float64)
         all_rows = np.arange(rows)
-        for feature, threshold, left, right, value in self._np_trees:
-            node = np.zeros(rows, dtype=np.intp)
-            active = all_rows[feature[node] >= 0]
-            while active.size:
-                current = node[active]
-                f = feature[current]
-                go_left = matrix[active, f] <= threshold[current]
-                nxt = np.where(go_left, left[current], right[current])
-                node[active] = nxt
-                active = active[feature[nxt] >= 0]
-            acc += value[node]
-        return acc
+        with np.errstate(over="ignore", invalid="ignore"):  # an overflow is reported by check_batch, not a warning
+            for feature, threshold, left, right, value in self._np_trees:
+                node = np.zeros(rows, dtype=np.intp)
+                active = all_rows[feature[node] >= 0]
+                while active.size:
+                    current = node[active]
+                    f = feature[current]
+                    go_left = matrix[active, f] <= threshold[current]
+                    nxt = np.where(go_left, left[current], right[current])
+                    node[active] = nxt
+                    active = active[feature[nxt] >= 0]
+                acc += value[node]
+        return check_batch(acc, unit_interval=False)
 
     def raw_batch(self, x: Sequence[Sequence[float]] | FloatArray) -> FloatArray:
         """Raw outputs for many rows (rf: mean leaf fraction, gb: log-odds, iforest: mean path length)."""
@@ -299,14 +373,15 @@ class PyScorer:
         return acc if self.kind == "gb" else acc / float(self.n_trees)
 
     def predict_batch(self, x: Sequence[Sequence[float]] | FloatArray) -> FloatArray:
-        """Final outputs for many rows; equal, row by row, to ``predict(row)[1]``."""
+        """Final outputs for many rows; equal, row by row, to ``predict(row)[1]`` (and checked the same way)."""
         acc = self._leaf_sums(x)
         t = float(self.n_trees)
         if self.kind == "iforest":
             denominator = t * self._c
-            return np.fromiter((math.exp2(-(s / denominator)) for s in acc.tolist()), np.float64, acc.shape[0])
+            scores = np.fromiter((math.exp2(-(s / denominator)) for s in acc.tolist()), np.float64, acc.shape[0])
+            return check_batch(scores, unit_interval=True)
         # libm exp per element (not numpy's SIMD exp) keeps the batch path bit-identical to predict().
         p = acc / t if self.kind == "rf" else np.fromiter((sigmoid(r) for r in acc.tolist()), np.float64, acc.shape[0])
         if self._cal_x is not None and self._cal_y is not None:
             p = np.interp(p, self._cal_x, self._cal_y)
-        return np.clip(p, 0.0, 1.0)
+        return check_batch(np.clip(p, 0.0, 1.0), unit_interval=True)

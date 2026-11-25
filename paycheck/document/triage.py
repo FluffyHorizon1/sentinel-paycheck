@@ -88,6 +88,16 @@ _ACTIVE_FLAGS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+# Annotations that never draw content of their own over the page (``markup-annotations`` is raised for every other
+# subtype - also unknown or missing ones - because PDFium draws any appearance stream it is given):
+# * a /Link is a hotspot; one that carries an /AP does draw and is counted separately (WalkStats.drawn_links);
+# * a /Popup is the window of another annotation's note, which PDFium itself never draws from the file;
+# * a /Widget is a form field (flag ``acroform``), not drawn in the previews because no form environment is set up.
+#   Should a widget ever be drawn, paycheck.document.unaccounted finds its ink like any other annotation's.
+NON_DRAWING_ANNOTATIONS: Final = frozenset({"/Link", "/Popup", "/Widget"})
+NO_SUBTYPE: Final = "/(none)"
+
+
 class DecompressionBomb(Exception):
     """A FlateDecode stream (or all of them together) inflates beyond the triage caps."""
 
@@ -274,6 +284,7 @@ class WalkStats:
     names: Counter[str] = field(default_factory=Counter)
     actions: Counter[str] = field(default_factory=Counter)  # values of /S in action dictionaries
     annotation_subtypes: Counter[str] = field(default_factory=Counter)
+    drawn_links: int = 0  # /Link annotations with an appearance stream (PDFium draws it)
     objects_visited: int = 0
     nodes: int = 0
     errors: int = 0
@@ -361,6 +372,7 @@ def _visit(root: Any, stats: WalkStats, deadline: float, budget: _Budget) -> Non
             continue
         if isinstance(node, DictionaryObject):
             subtype = None
+            annot_type = False
             for key, value in dict.items(node):
                 k = str(key)
                 stats.names[k] += 1
@@ -371,10 +383,17 @@ def _visit(root: Any, stats: WalkStats, deadline: float, budget: _Budget) -> Non
                         stats.actions[v] += 1
                     elif k == "/Subtype":
                         subtype = v
+                    elif k == "/Type" and v == "/Annot":
+                        annot_type = True
                 elif isinstance(value, (DictionaryObject, ArrayObject)):
                     stack.append((value, depth + 1))
-            if subtype is not None and dict.get(node, "/Rect") is not None:
-                stats.annotation_subtypes[subtype] += 1
+            has_rect, has_ap = dict.get(node, "/Rect") is not None, dict.get(node, "/AP") is not None
+            if annot_type or (has_rect and (subtype is not None or has_ap)):
+                # An annotation (only annotations carry an appearance dictionary). PDFium draws an unknown or
+                # missing subtype from its /AP like any other, so it is counted under a placeholder name.
+                stats.annotation_subtypes[subtype or NO_SUBTYPE] += 1
+                if subtype == "/Link" and has_ap:
+                    stats.drawn_links += 1
             if isinstance(node, StreamObject):
                 _measure_stream(node, stats, budget)
         elif isinstance(node, ArrayObject):
@@ -524,8 +543,8 @@ def triage(data: bytes, *, deadline: float) -> TriageReport:
         flags.append("zip-signature")
     if scan.html_markup:
         flags.append("html-markup")
-    markup = {s: n for s, n in walk.annotation_subtypes.items() if s in ("/FreeText", "/Stamp", "/Square", "/Ink", "/Redact")}
-    if markup or present("/FreeText", "/Stamp"):
+    drawing = {s: n for s, n in walk.annotation_subtypes.items() if s not in NON_DRAWING_ANNOTATIONS}
+    if drawing or walk.drawn_links or present("/FreeText", "/Stamp"):
         flags.append("markup-annotations")
     if walk.incomplete or walk.errors:
         flags.append("object-walk-incomplete")

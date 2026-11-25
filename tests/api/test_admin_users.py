@@ -98,13 +98,16 @@ def test_mfa_reset_forces_password_change_re_enrolment_and_a_new_signing_key(log
         old_key = core.signing.active_key(conn, approver.user_id)
     response = login(admin).post(f"/api/admin/users/{approver.public_id}/reset-mfa")
     assert response.status_code == 200 and response.json()["mfa_enrolled"] is False
+    code = response.json()["recovery_code"]  # replaced the password (review round 2, B2); shown once
     client = make_client()
-    info = client.post("/api/auth/login", json={"username": approver.username, "password": approver.password}).json()
+    stale = client.post("/api/auth/login", json={"username": approver.username, "password": approver.password})
+    assert stale.status_code == 401  # the old password alone no longer opens the account
+    info = client.post("/api/auth/login", json={"username": approver.username, "password": code}).json()
     assert info["stage"] == "password_change_required"
     with core.database.connection() as conn:
-        assert core.signing.active_key(conn, approver.user_id) is None  # not re-created with the old password
+        assert core.signing.active_key(conn, approver.user_id) is None  # not re-created with an issued credential
     client.headers["X-CSRF-Token"] = info["csrf_token"]
-    changed = client.post("/api/auth/password", json={"current_password": approver.password, "new_password": NEW_PASSWORD})
+    changed = client.post("/api/auth/password", json={"current_password": code, "new_password": NEW_PASSWORD})
     assert changed.status_code == 204, changed.text
     session = client.get("/api/auth/session").json()
     assert session["stage"] == "mfa_enrolment"  # no authenticator any more: change first, then enrol

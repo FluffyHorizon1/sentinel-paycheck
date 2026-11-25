@@ -189,6 +189,14 @@ def test_ambiguous_or_missing_from_is_permerror() -> None:
     assert run(None, {}).outcome.result is PE
 
 
+def test_ambiguous_from_stays_permerror_when_dns_fails() -> None:
+    """Several From mailboxes are a permanent error that no DNS answer changes; a sender must not be able to have
+    it reported as a temporary failure by choosing a first mailbox whose _dmarc lookup fails."""
+    evaluation = run("flaky-dns.example", {}, servfail=("_dmarc.flaky-dns.example",), ambiguous=True)
+    assert evaluation.outcome.result is PE and not evaluation.outcome.record_found
+    assert run("flaky-dns.example", {}, servfail=("_dmarc.flaky-dns.example",)).outcome.result is TE
+
+
 def test_query_count() -> None:
     counted = CountingResolver(FixtureResolver(policy("v=DMARC1; p=reject")))
     evaluate_dmarc("acme-supplies.co.uk", from_ambiguous=False, spf=spf(), dkim=(), resolver=counted)

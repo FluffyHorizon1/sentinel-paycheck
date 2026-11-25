@@ -8,9 +8,14 @@ in the request body even though the session is already MFA-verified. :class:`Ste
 
 Semantics
 ---------
-* The attempt is reserved against the account's failure budget *before* checking anything (see
-  :mod:`paycheck.auth.lockout`); a success resets the counter, a failure keeps it, and reaching the maximum locks
-  the account **and revokes all of its sessions** (whoever holds this session does not hold the credentials).
+* The attempt is reserved against the account's **in-session** failure budget *before* checking anything (see
+  :mod:`paycheck.auth.lockout`); a success resets the counter, a failure keeps it, and reaching the maximum blocks
+  step-up (and the second factor and password change) progressively - 15 min, doubling up to
+  ``Settings.login_backoff_cap_minutes`` - **and revokes all of the account's sessions** (whoever holds this
+  session does not hold the credentials). Anonymous login failures never spend this budget (review round 2, B1):
+  an attacker who only knows a username cannot stop an approver from approving.
+* The Argon2 verification runs inside the process-wide gate (:mod:`paycheck.auth.argon2gate`), admitted *before*
+  the attempt is reserved: a busy server answers ``503 SERVICE_BUSY`` and costs the user nothing from the budget.
 * The TOTP time-step is consumed atomically, so a code observed by a shoulder-surfer cannot be replayed for a
   second approval within its validity window. The TOTP is only checked when the password is correct, so the
   attacker learns nothing about which factor failed; the response is a uniform ``InvalidCredentials``
@@ -73,16 +78,18 @@ class StepUpService:
         now = self._clock.now()
         with conn.transaction():
             user = users_repo.get_by_id(conn, principal.user_id)
-            if user is None or not user.is_active:
-                raise InvalidCredentials(detail="step-up for a missing or inactive user")
-            reservation = self._lockout.reserve(conn, user.user_id, now=now)
-        if not reservation.allowed:
-            self._passwords.burn(password)
+        if user is None or not user.is_active:
+            raise InvalidCredentials(detail="step-up for a missing or inactive user")
+        cost = max(self._passwords.verification_cost_kib(user.password_hash), self._passwords.cost_kib)
+        with self._passwords.gate.admit(cost):  # fail fast (503) before anything is reserved
             with conn.transaction():
-                self._fail_event(conn, user.user_id, user.public_id, "locked", reservation.failures)
-            raise AccountLocked(detail="step-up refused: account locked")
-
-        password_ok = self._passwords.verify(user.password_hash, password)
+                reservation = self._lockout.reserve(conn, user.user_id, now=now)
+            if not reservation.allowed:
+                self._passwords.burn(password)
+                with conn.transaction():
+                    self._fail_event(conn, user.user_id, user.public_id, "locked", reservation.failures)
+                raise AccountLocked(detail="step-up refused: account locked")
+            password_ok = self._passwords.verify(user.password_hash, password)
         locked_until = None
         with conn.transaction():
             now = self._clock.now()
@@ -114,8 +121,7 @@ class StepUpService:
                     object_type="user",
                     object_id=user.public_id,
                     details={"source": "step_up", "failures": reservation.failures,
-                             "lockout_minutes": int(self._lockout.lockout.total_seconds() // 60),
-                             "sessions_revoked": revoked},
+                             "lockout_minutes": reservation.block_minutes(now), "sessions_revoked": revoked},
                 )
         if locked_until is not None:
             raise AccountLocked(detail="step-up failure limit reached")

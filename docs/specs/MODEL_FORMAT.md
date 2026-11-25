@@ -89,9 +89,17 @@ fail closed.
 5. Read each model file once, compare its SHA-256 with the manifest, and parse exactly those bytes. There is
    no second read, so there is no TOCTOU window.
 6. Parse with the full rules below, and require each file's `kind` to match the manifest.
-7. If the native scorer is preferred (`Settings.prefer_native_scorer`) and available (see
-   `PAYCHECK_NATIVE_LIB` under "Native C ABI"), cross-check it against the Python scorer on deterministic
-   adversarial probes. Any difference above 1e-12 disables it for the bundle, and the event is logged.
+7. If the native scorer is preferred (`Settings.prefer_native_scorer`) and available (see "Loading the
+   library" under "Native C ABI"), cross-check it against the Python scorer on deterministic adversarial probes.
+   The check covers raw, final, bias, every contribution and the batch output. Any of the following disables the
+   native scorer for the bundle, and the event is logged:
+   * a difference above 1e-12;
+   * a NaN or infinity on either side, including equal infinities;
+   * a shape mismatch;
+   * an output error raised by the native scorer.
+
+   The comparison MUST be NaN-aware: Python's builtin `max(0.0, nan)` is `0.0`, so a plain maximum would report a
+   NaN as perfect agreement. An output error raised by the *Python* scorer fails the whole load.
 
 ## Text grammar
 
@@ -156,8 +164,63 @@ end
   ("hidden") nodes. Because child ids exceed their parents', it cannot contain cycles either.
 * **Values**: every value is finite. rf values are in [0, 1] (class fractions) and iforest values are ≥ 0
   (path lengths). Together these guarantee final outputs in [0, 1].
+* **Output bound**: the model's worst-case output bound `W` (below) MUST NOT exceed `1e30`.
 * Error messages MUST name only the record number and the violated rule, and MUST NOT echo input bytes
   (CWE-209/117).
+
+### Output bound
+
+Finite values alone do not make finite outputs: two gb leaves of `1e308` sum to `+inf`, which `sigmoid` turns
+into a probability of exactly 1 (`-inf` into exactly 0), and Saabas differences such as `1e308 − (−1e308)`
+overflow and then cancel to NaN. Every model is therefore checked statically. Let `I_t` be the number of internal
+nodes of tree `t` and `M_t` the largest `|value|` over **all** its nodes, internal ones included. Then
+
+```
+W = |base_score|
+for t = 0 .. T−1:   W = W + (2·I_t + 1) · M_t
+```
+
+is evaluated in IEEE-754 binary64, in tree order, with one rounded multiply and one rounded add per tree (no FMA).
+The maximum and the integer scale are exact, so both parsers MUST reach the same verdict bit for bit; a term
+below half an ulp of the running sum is absorbed exactly as the arithmetic dictates. An overflow makes `W = +inf`,
+which is rejected. A model is valid only if `W ≤ 1e30` (the binary64 value nearest 10^30). The error message is
+`worst-case model output exceeds the output bound`, without a record number or any value.
+
+`W` bounds every output for **every** input:
+
+* the raw accumulator, and each of its partial sums, by `|base| + Σ M_t`;
+* the bias likewise, as it adds the root values;
+* `Σ_f |contrib_f|` by `Σ 2·I_t·M_t`, because a root-to-leaf path has at most `I_t` edges and each adds
+  `|v_child − v_node| ≤ 2·M_t`.
+
+Division by `T` (rf, iforest) only shrinks these. Inputs never enter the arithmetic. They are rounded to float32,
+which may turn a finite input into ±∞, and then only compared with thresholds. So the bound is static, and the
+comparisons are always defined. Rounding enlarges a computed sum by at most a factor `1 + 1.5·10⁻⁸`
+(≤ 2,000 × 65,535 additions).
+
+The limit `1e30` is chosen as follows:
+
+* **Below float32 overflow** (`FLT_MAX ≈ 3.4·10³⁸`). Every model value and every output stays finite when it is
+  narrowed to float32, for example in PostgreSQL `real` columns or numpy casts.
+* **278 orders of magnitude below binary64 overflow.** Neither rounding nor downstream arithmetic on outputs can
+  overflow. This covers sums of contributions per reason or the Saabas identity check, and even the square of
+  `65,535 · W`.
+* **At least 17 orders of magnitude above genuine models.**
+  * rf values are ≤ 1, so `W ≤ 2,000 · 65,535 ≈ 1.3·10⁸` for every legal rf.
+  * iforest path lengths are ≤ 65,534 + c(2³¹ − 1), so `W ≤ 8.6·10¹²`.
+  * gb log-odds contributions are O(1).
+  * The deployed integration bundle has `W = 1.2·10⁴` (rf) and `3.3·10⁵` (iforest). The test bundles have
+    `W` from `1.3·10²` to `5.2·10⁴`.
+
+  No model that the exporter can produce from scikit-learn is affected. PCTREE has no learning-rate field: the
+  exporter folds `learning_rate` into every stored value, refuses a non-finite or non-positive rate, and the bound
+  covers the product.
+
+The writer (`write_pctree`), the exporter and `TreeModel.validate` enforce the same rule, so no tool can produce a
+file that the parsers would refuse. The scorers also check every output when they score (raw, final, bias and each
+contribution). This check is defence in depth and cannot fire for a model within the bound. It fails closed:
+Python raises `ModelOutputError`, an `IntegrityFailure`, and the C ABI returns `PC_ERR_NON_FINITE_OUTPUT` (−6) and
+writes nothing.
 
 ## Evaluation
 
@@ -224,25 +287,80 @@ Both parsers reject:
 * a child index ≤ its parent or out of range, or a node with zero or two parents;
 * a non-leaf with feature outside [0, N);
 * non-finite or out-of-range values;
+* a worst-case output bound `W` above `1e30` (see "Output bound"), although every value is finite;
 * every lexical and semantic violation above, trailing garbage, and files over 64 MiB.
 
 Both parsers MUST accept and reject exactly the same inputs. This is tested with a shared corpus
 (`native/tests/corpus`) and differential mutation fuzzing. Evaluation MUST terminate: ids strictly increase,
 and implementations MUST NOT recurse.
 
-## Native C ABI (`libpaycheck_scorer.so`)
+## Native C ABI (`libpaycheck_scorer.so`, ABI 1.1.0)
 
-The library is located by `PAYCHECK_NATIVE_LIB` (an absolute path) or, by default,
-`native/build/libpaycheck_scorer.so`.
+The library is located by `PAYCHECK_NATIVE_LIB` or, by default, `native/build/libpaycheck_scorer.so`. Only the
+`pc_*` symbols are exported. ABI 1.1.0 adds the output bound and `PC_ERR_NON_FINITE_OUTPUT`. Every 1.x
+library is accepted, because the binding re-checks every output itself.
 
-Loaders MUST refuse a library that:
-* is not a regular file;
-* is owned by a user other than root or the current user;
-* is group- or world-writable;
-* sits in a world-writable directory without the sticky bit;
-* reports a version that does not start with `pctree/1 `.
+### Loading the library
 
-Only the `pc_*` symbols are exported.
+Loading a shared library runs its initialisers, so the file is treated as code. Loaders (`paycheck.ml.native`)
+MUST apply the rules below. Any violation, and any failure to open a path component, refuses the library. The
+refusal is logged at INFO with a reason that names only the rule (no path, owner or mode), and the Python scorer
+is used. A missing file is reported as `library not found`.
+
+1. **The path is absolute** and does not end in `/`. A relative path would depend on the working directory
+   (CWE-427).
+2. **Resolution is descriptor-based.** The path is resolved as the kernel resolves it: symbolic links are
+   followed, at most 40, and `..` is physical. But it is resolved one component at a time from `/` with
+   `openat(O_PATH | O_NOFOLLOW)`, so each check applies to the descriptor of the object that is traversed next.
+   Nothing can be swapped between a check and its use (CWE-367). This replaces `realpath()` followed by
+   path-based checks, which has exactly that race.
+3. **Every directory traversed, up to and including `/`,** is owned by root or the effective uid and is not
+   group- or world-writable. One exception applies: a **root-owned directory with the sticky bit**, such as
+   `/tmp`, may be traversed. It MUST NOT hold the library itself or a symbolic link that is followed.
+4. **Every symbolic link followed** is owned by root or the effective uid and sits in a directory that no one else
+   can write. Its target is read from the link's own descriptor.
+5. **The library** is opened with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` relative to its verified
+   directory. With `O_NONBLOCK`, a FIFO is refused instead of blocking start-up. `fstat` of that descriptor MUST
+   show:
+   * the inode that was probed;
+   * a regular file;
+   * an owner that is root or the effective uid;
+   * no group or world write permission.
+6. **It is loaded with `dlopen("/proc/self/fd/<n>")`.** The inode that passed the checks is the inode that is
+   mapped, whatever happens to the path in the meantime. The descriptor is closed afterwards.
+   * glibc returns an already-loaded object whose *name* matches without opening the file. A `/proc/self/fd/<n>`
+     name is therefore never used twice in a process: a descriptor number used before is first moved past every
+     number used so far (`F_DUPFD_CLOEXEC`).
+   * This needs Linux (`O_PATH`, `/proc/self/fd`). Elsewhere the library is refused.
+7. **`pc_version()`** starts with `pctree/1 `.
+
+These rules follow OpenSSH `StrictModes` (`auth_secure_path`: the owner is root or the user, and neither the file
+nor any directory above it is group- or world-writable). There are three deliberate differences.
+* **The walk always reaches `/`.** OpenSSH stops at `$HOME`.
+* **Root-owned sticky directories are an exception.** OpenSSH has none.
+  * Why it is safe: in a sticky directory only an entry's owner, the directory's owner or root may rename or remove
+    the entry. Below a *root-owned* one, an unprivileged user can neither replace an entry we own nor plant one we
+    would accept, because an entry they create is theirs and fails the ownership check.
+  * Why it is needed: pytest's `tmp_path` and CI scratch space live under `/tmp`.
+  * A sticky directory owned by anyone else gets no exception, because its owner may remove any entry.
+  * The directory that holds the library, or a followed link, gets no exception either. There an untrusted user
+    could pre-empt the *name* itself, for example with a hard link to a root-owned file where
+    `fs.protected_hardlinks` is off, and that file would pass the ownership checks.
+* **Every check is made on a descriptor**, which closes the stat-then-open window.
+
+Consequences:
+* **`umask 002` build directories are refused.** Ubuntu user-private groups produce group-writable (0775)
+  directories. Such a library is refused, the refusal is logged, and the Python scorer is used. OpenSSH upstream
+  behaves the same way; Debian patches in a user-private-group exception, and these rules deliberately do not.
+  Fix with `chmod g-w`.
+* **Kernel-reported ownership is trusted.** A filesystem whose metadata an unprivileged user controls, such as a
+  FUSE mount with `allow_other`, defeats any ownership-based check, OpenSSH's included. This residual risk is
+  accepted: `user_allow_other` is off by default.
+
+The API image (`/app/native/build`, root-owned 0755) and CI (`$GITHUB_WORKSPACE`, owned by the runner user)
+satisfy the rules.
+
+### Interface
 
 The interface is declared in `native/include/paycheck/pctree_capi.h`. No C++ exception crosses it, and every
 argument is validated before use.
@@ -257,15 +375,31 @@ argument is validated before use.
 | `int pc_model_predict_batch(void* model, const double* X, size_t rows, size_t n, double* out_final)` | Row-major batch. Each value is bit-identical to `pc_model_predict`. `rows == 0` is a no-op. |
 | `size_t pc_model_num_features(void* model)` | Feature count; 0 for an invalid handle. |
 | `int pc_model_kind(void* model)` | `PC_KIND_RF` 0, `PC_KIND_GB` 1, `PC_KIND_IFOREST` 2, or `PC_ERR_BAD_HANDLE`. |
-| `const char* pc_version(void)` | Static string, e.g. `pctree/1 libpaycheck_scorer/1.0.0`. |
+| `const char* pc_version(void)` | Static string, currently `pctree/1 libpaycheck_scorer/1.1.0`. |
 
 Status codes:
 * `PC_OK` 0
 * `PC_ERR_NULL_ARGUMENT` −1
 * `PC_ERR_BAD_HANDLE` −2
-* `PC_ERR_DIMENSION` −3: `n` ≠ the model's feature count, or `rows·n` overflows
-* `PC_ERR_NON_FINITE` −4
-* `PC_ERR_INTERNAL` −5
+* `PC_ERR_DIMENSION` −3: `n` ≠ the model's feature count, `rows·n` overflows, or `rows` doubles of scratch
+  space cannot be addressed
+* `PC_ERR_NON_FINITE` −4: a feature value is NaN or infinite
+* `PC_ERR_INTERNAL` −5: an unexpected internal failure, including no memory for scratch space
+* `PC_ERR_NON_FINITE_OUTPUT` −6 (since 1.1.0). The result is invalid: a non-finite raw output, bias or
+  contribution, or a final output outside [0, 1] (NaN included). The parser's output bound makes this impossible
+  for every model it accepts. The check is defence in depth, so that a violated invariant fails closed instead of
+  surfacing as a probability of exactly 0 or 1. The Python binding raises `ModelOutputError`, an
+  `IntegrityFailure`, so the invoice becomes `ANALYSIS_FAILED`. The binding also re-checks every value that it
+  returns, so a library older than 1.1.0 cannot pass a NaN through.
 
-Outputs are written only on `PC_OK`, and callers size the output buffers from `pc_model_num_features`. A
-handle is immutable: concurrent calls are safe, but `pc_model_free` MUST NOT race with them.
+**Nothing is written on error.** Output buffers are written only on `PC_OK`, for every status, including
+`PC_ERR_NON_FINITE_OUTPUT`, which is detected only after evaluation. Results are therefore computed into private
+scratch memory and copied out only once they are valid. Contributions use the stack for up to 512 features and
+the heap beyond that. A batch uses `rows` doubles of heap, because `Model::predict_batch` accumulates in its
+output buffer. Callers size the output buffers from `pc_model_num_features`. A handle is immutable: concurrent
+calls are safe, but `pc_model_free` MUST NOT race with them.
+
+The score-time output checks are unreachable through the shipped library. `native/tests/test_capi_unbounded.cpp`
+exercises them by compiling `src/capi.cpp` with the bound removed. The macro that removes it is refused unless a
+second, test-only definition is also present, so the shipped library cannot be built without the bound by
+accident.

@@ -67,6 +67,10 @@ def test_canonical_json_is_deterministic_and_round_trips(value):
 def test_subkeys_are_separated_by_purpose_and_key_id(ring):
     keys = {ring.subkey(p) for p in ("field-encryption", "blind-index/bank-account", "totp-secret", "signing-key-wrap")}
     assert len(keys) == 4
+    # Authentication state keys (auth round 2): session tokens, login throttling and device cookies each have their
+    # own HKDF purpose - none is derived from another's key.
+    auth_keys = {p: ring.subkey(p) for p in ("session-token-mac", "login-throttle", "device-cookie")}
+    assert len(set(auth_keys.values())) == 3
     assert ring.subkey("field-encryption", "k1") != ring.subkey("field-encryption", "k2")
     with pytest.raises(ConfigurationError):
         ring.subkey("unregistered-purpose")

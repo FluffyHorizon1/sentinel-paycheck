@@ -232,6 +232,26 @@ def unskew_box(box: Box, width: float, height: float, skew: float) -> Box:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def unrotate_box(box: Box, angle: float, size: tuple[int, int], rotated_size: tuple[int, int]) -> Box:
+    """The box, in an image's own frame, of a box found in ``image.rotate(angle, expand=True)``.
+
+    Pillow keeps the image centre at the centre of the expanded canvas, so each corner maps back with the same
+    rotation as :func:`unskew_box`, offsets taken from the canvas centre and added to the image centre (checked against
+    Pillow for 30, 90, 150, 180, 270, -40 and 4 degrees: within 0.3 px). The result is the corners' axis-aligned box,
+    which contains the rotated original.
+    """
+    t = math.radians(angle)
+    cos_t, sin_t = math.cos(t), math.sin(t)
+    (width, height), (rotated_width, rotated_height) = size, rotated_size
+    xs: list[float] = []
+    ys: list[float] = []
+    for x, y in ((box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])):
+        dx, dy = x - rotated_width / 2, y - rotated_height / 2
+        xs.append(width / 2 + dx * cos_t - dy * sin_t)
+        ys.append(height / 2 + dx * sin_t + dy * cos_t)
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
 def normalised_bbox(box: Box, width: float, height: float, *, skew: float = 0.0) -> Box:
     """Convert a top-left-origin page box to the contract's 0..1 frame (un-deskewed, clamped, ordered)."""
     if width <= 0 or height <= 0:

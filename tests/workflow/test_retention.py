@@ -17,6 +17,7 @@ from paycheck.export.service import create_batch, download, list_batches, signat
 from paycheck.ingest.service import ingest_invoice
 from paycheck.policy import approvals, callbacks
 from paycheck.policy.invoice_state import get_invoice
+from paycheck.policy.records import callbacks_for
 from paycheck.retention import purge_rejected_mandates, run_retention
 from tests.workflow.workflow_kit import ACME, FRAUD_BANK, invoice_pdf, monthly_history, plain_email, seed_supplier
 
@@ -42,7 +43,8 @@ def test_retention_purges_files_previews_callback_pii_and_sessions(workflow, cor
                               checklist=CallbackChecklist(used_number_on_file=True, ignored_invoice_contact_details=True,
                                                           confirmed_sort_code=False, confirmed_account_number=False,
                                                           confirmed_account_name=False, confirmed_amount=False),
-                              notes="Left a message", state_version=invoice.state_version)
+                              notes="Left a message", state_version=invoice.state_version, password=clerk.password,
+                              totp_code=clerk.next_totp(clock))
     files = _files(workflow)
     email_sha, doc_sha = files["message/rfc822"]["sha"], files["application/pdf"]["sha"]
     assert (settings.quarantine_dir / email_sha).is_file() and (settings.pages_dir / doc_sha / "0.png").is_file()
@@ -72,6 +74,8 @@ def test_retention_purges_files_previews_callback_pii_and_sessions(workflow, cor
         events = fetch_all(conn, "SELECT 1 FROM audit_event WHERE action = 'retention.purged'")
     assert callback["spoke_to_ct"] is None and callback["notes_ct"] is None and callback["pii_purged_at"] is not None
     assert callback["outcome"] == "NO_ANSWER"
+    with db.connection() as conn:  # the purge removes the free text, not the performer's signed attestation (N1)
+        assert [c.signature_valid for c in callbacks_for(conn, workflow, invoice.invoice_id)] == [True]
     assert all(r["storage_name"] is None and r["purged_at"] is not None for r in purged)
     assert len(events) == 3  # dry runs are not audited
 
@@ -87,7 +91,8 @@ def test_rejected_mandate_plaintext_is_purged_by_the_owner_only(workflow, db, ow
                               checklist=CallbackChecklist(used_number_on_file=True, ignored_invoice_contact_details=True,
                                                           confirmed_sort_code=False, confirmed_account_number=False,
                                                           confirmed_account_name=False, confirmed_amount=False),
-                              notes=None, state_version=invoice.state_version)
+                              notes=None, state_version=invoice.state_version, password=clerk.password,
+                              totp_code=clerk.next_totp(clock))
     # No column grant: the application role can never strip bank details.
     with pytest.raises(Exception, match="permission denied"), db.transaction() as conn:
         conn.execute("UPDATE bank_mandate SET sort_code_ct = NULL WHERE status = 'REJECTED'")

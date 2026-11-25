@@ -1,27 +1,96 @@
 # Handoff: email provenance verifier (`paycheck.provenance`)
 
-**Status:** complete (version 1.2: ARC boundary trust for T43, address matching, settings wiring, and
-attachment digests for F9). 748 tests (747 pass, 1 environment-dependent skip) in 15–30 s on the shared host. `ruff check` and `bandit -q -r` report nothing on
-`paycheck/provenance` and `tests/provenance`. The verifier agrees with `data/corpus/expectations.jsonl` on every
-compared field for all 920 corpus emails. No shared file was edited. `authres` was installed for tests only
-(section 8).
+**Status:** complete (version 1.3: review round 2 - strict boundary walk with `internal_mta_hosts` (B4), the full
+UTS #39 skeleton from a hash-pinned, vendored `confusables.txt` (B10), and `DMARC_TEMPERROR`; see section 0.
+Version 1.2: ARC boundary trust for T43, address matching, settings wiring, and attachment digests for F9).
+`ruff check` and `bandit -q -r` report nothing on `paycheck/provenance` and `tests/provenance`. The verifier agrees
+with `data/corpus/expectations.jsonl` on every compared field for all 920 corpus emails, and every field of all 920
+corpus reports is identical before and after round 2. `authres` was installed for tests only (section 8).
+
+## 0. Review round 2 (stream B findings B4, B10 and the DMARC temperror note)
+
+**B4 - an external spoof passed SPF and DMARC through a receiving host missing from `boundary_mta_hosts`.**
+`find_boundary` used to skip every `Received` field not written by a listed host and trust the first listed one,
+which could be the attacker's own forged `by mx...` field below the genuine top field (backup MX, renamed MX,
+front-ends). It now walks from the top: fields by hosts in the new setting **`internal_mta_hosts`** (default empty;
+`PAYCHECK_INTERNAL_MTA_HOSTS`, comma-separated) are skipped, and the first other field **must** be by a boundary host.
+Otherwise the boundary is absent: SPF `none` with the explanation `trust boundary unknown: topmost Received field is by
+<host>, which is in neither boundary_mta_hosts nor internal_mta_hosts` (no address, no DNS), Authentication-Results
+and Return-Path untrusted, `boundary_trust="absent"`, and one more header anomaly (`HEADER_ANOMALY`). A host in both
+lists counts as a boundary host (never skipped); internal hosts count only contiguously from the top; a message with
+no `Received` field at all stays absent *without* an anomaly, as before. ARC semantics are unchanged: a seal is bound
+to the boundary field found by this walk (sealed below listed internal hops; contradiction still detected there);
+with no recognised boundary field a valid seal does not stand in for one (absent, fail closed).
+**Deployment: list every MX and every internet-facing front-end in `boundary_mta_hosts`, and every host that writes a
+`Received` field above them (final delivery/LMTP, filters, internal relays) in `internal_mta_hosts`.** Until then such
+mail gets SPF `none` plus an anomaly; DMARC can still pass through aligned DKIM. The corpus is delivered by the
+boundary MTA directly, so no corpus verdict changed (no fixture problem found).
+
+**B10 - Latin-script homoglyphs avoided the lookalike hold.** The hand-picked map is replaced by the full UTS #39
+skeleton (`paycheck/provenance/confusables.py`: NFD, `Default_Ignorable_Code_Point` removed, all 6,311 prototypes,
+NFD - the Unicode 15.1 definition). `lookalike.skeleton` applies it to every non-ASCII code point, then version 1's
+folds, plus `DOMAIN_PROTOTYPES`: the fifteen UTS #39 prototypes onto which version 1's curated homoglyphs map (small
+capitals, Greek pi/mu/chi/omega, Cyrillic sha, U+A793 for epsilon...), keyed on the prototype so that each extends to
+its whole confusable class - e.g. U+025B LATIN OPEN E shares Greek epsilon's class and now folds to `e`. A non-ASCII
+candidate is also scored as a typo between the two skeletons, so mixing folded homoglyphs with one unlisted
+substitution cannot evade the hold. Both PoC domains and the three-substitution variants now score 0.97 and hold.
+ASCII labels keep exactly their version-1 key (property-tested): ASCII scores - and so `lookalike_score` for them -
+cannot change. Deliberate differences: Cyrillic be (U+0431) follows UTS #39 (confusable with `6`, not `b`), and the
+digit `1` still cannot complete the `cl -> d` contraction (`c1` keys as `cl`), as in version 1.
+
+*Data provenance and supply-chain reasoning.* Vendored, not a dependency: `confusable-homoglyphs` 3.3.1 ships a
+symmetric JSON derived from the *comment* column (it loses the source -> prototype direction the skeleton needs) and
+would add code and an update channel to the trusted base for a static table. The build host reaches registries only,
+so the verbatim Unicode file came from the PyPI sdist `confusables-1.2.0.tar.gz` (SHA-256
+`429caad05333832e1edabb80815704cd26530514369430f913002b2ba548c38e`), the only registry artefact found that ships it
+unmodified: `confusables.txt` Version 13.0.0 (2020-02-13), 718,282 bytes, SHA-256
+`96f2500ec78fd96f11561d4b40237435dfece70303b1db3c0974138a333aa206`, kept gzip-compressed at
+`tests/provenance/data/confusables-13.0.0.txt.gz` (the digest is of the decompressed file; compressed because
+`.editorconfig` and the `end-of-file-fixer` hook would otherwise rewrite its trailing spaces and final blank line). Its publisher is a third party, so it is trusted because it was
+**verified independently**: the skeleton computed from it equals ICU 74.2's `uspoof_getSkeleton` (Unicode 15.1.0 data;
+Ubuntu libicu74 74.2-1ubuntu3.1, called via ctypes) for all 287,346 code points assigned in Unicode 15.1 and 25,000
+random strings, with zero differences. `paycheck/provenance/confusables_data.py` is generated
+(`python -m paycheck.provenance.confusables_build generate`; `... check` exits 1 on drift) and carries the Unicode
+licence notice (Unicode License V3, SPDX Unicode-3.0, successor of the Unicode-DFS-2016 terms of the 2020 file - please
+have the licence reviewer confirm the wording). `test_confusables.py` checks the digest, that the module equals what the
+generator derives from the file, the parser's strictness, the default-ignorable ranges, and - when an ICU with Python's
+Unicode version is present - the ICU equivalence. npm and Go-proxy copies were all derived tables (one with custom
+"amendments"); none was used.
+
+*Residual (data version).* Unicode 16.0/17.0 revised `confusables.txt` again; for Latin/Greek/Cyrillic/Armenian letters
+the only effective differences for PayCheck's keys are U+00FE thorn, U+01BF wynn and U+03F8 Greek sho (-> `p`) and
+U+0582 Armenian yiwn (-> `i`) (measured against a third-party table, unverified). Refresh from the official file when
+unicode.org is reachable: gzip it into `tests/provenance/data/`, update `PINNED_SHA256`, run the generator, and repeat the
+ICU comparison with an ICU of the same Unicode version (Python 3.13 = 15.1; 3.14 = 16.0).
+
+**DMARC temperror.** A transient failure of the `_dmarc` lookup now yields **`DMARC_TEMPERROR`** (severity MEDIUM,
+title "DMARC could not be checked"). No feature changed (`dmarc_pass = dmarc_fail = 0`, strength 0, as before). Small
+related fix: an ambiguous From (several mailboxes) is now `permerror` even when the lookup fails - it is decided
+without DNS, and a sender could otherwise choose a first mailbox whose `_dmarc` lookup fails to turn `DMARC_FAIL` into
+a temporary error (features unchanged: both results give `dmarc_pass = dmarc_fail = 0`).
+
+Shared files touched (minimal, additive): `paycheck/config.py` (`internal_mta_hosts`, its environment variable and an
+explicit `settings_for_tests` value) and `paycheck/contracts.py` (`ReasonCode.DMARC_TEMPERROR` and its catalogue
+entry). The feature schema (`fs-2`, `FEATURE_SPECS`, hash) and `paycheck/features/builder.py` are untouched.
 
 ## 1. Public API
 
 | Module | API |
 |---|---|
-| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.2.0"`; `NEW_DOMAIN_DAYS = 90`; fills `attachment_sha256` |
+| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.3.0"`; `NEW_DOMAIN_DAYS = 90`; fills `attachment_sha256` |
+| `confusables` | `uts39_skeleton(text, *, map_ascii=True)` (UTS #39 s4); `prototype(char)`; `DEFAULT_IGNORABLE_RANGES`; `ASCII_SOURCES` |
+| `confusables_build` | build time only: `parse_confusables(bytes)`, `render_data_module(source)`, CLI `generate` / `check`; `confusables_data` is its generated output |
 | `dns` | `FixtureResolver(records, servfail)`, `.from_dict(doc)`, `.from_path(p)`; `LiveResolver(nameservers=None, timeout_s=2.0, retries=1, max_cname_chain=8)`; `CountingResolver(inner, max_queries=128, time_budget_s=10.0)` with `.stage(reserve=, max_queries=, time_budget_s=) -> StageResolver`; `resolver_from_settings(settings)` (uses `dns_nameservers`, `dns_timeout_s`); `stage_time_budget(settings, spf=False)` |
 | `registry` | `FixtureRegistry(domains)`, `.from_dict`, `.from_path`; `RdapRegistry(bootstrap=None, client=None, timeout_s=3.0, max_bytes=256 KiB)`; `NullRegistry()`; `registry_from_settings(settings)` (switches on `settings.effective_registry_mode`) |
 | `arc` | `verify_arc(raw, resolver, *, now) -> ArcVerdict(status, instances, sealer, sealed_at, aar, reason)` (RFC 8617 s5.2); `claimed_sealer(headers)` |
 | `trust` | `assess_boundary(raw, parsed, boundary, settings, resolver, *, now) -> BoundaryAssessment(trust, evidence, contradiction, reason)` |
 | `message` | `parse_message(raw, settings) -> ParsedMessage` (incl. `attachment_sha256`); `parse_address_list(value)`; `decode_rfc2047`; `find_embedded_addresses`; `decode_payload(data, cte)`; `is_attachment(...)`; `parameter(params, name)` (RFC 2231) |
-| `received` | `parse_received(field)`; `find_boundary(headers, boundary_hosts) -> Boundary` |
+| `received` | `parse_received(field)`; `find_boundary(headers, boundary_hosts, internal_hosts=()) -> Boundary` (`.anomaly`, `.skipped_internal`) |
 | `authres` | `evaluate_trust(headers, trusted_ids, trusted_index)`; `parse_authentication_results(field)` |
 | `spf` | `check_spf(ip, mail_from, helo, resolver, *, now, receiver) -> SpfEvaluation` (`.outcome() -> SpfOutcome`) |
 | `dkim` | `verify_dkim(raw, resolver, *, now, from_domain=None) -> tuple[DkimSignatureOutcome, ...]` |
 | `dmarc` | `evaluate_dmarc(from_domain, *, from_ambiguous, spf, dkim, resolver) -> DmarcEvaluation` (has `.outcome`, `.record_domain`, `.effective_policy`) |
-| `lookalike` | `find_lookalike(candidate, directory_domains) -> LookalikeMatch \| None`; `skeleton`; `osa_distance`; `HOLD_THRESHOLD = 0.75` |
+| `lookalike` | `find_lookalike(candidate, directory_domains) -> LookalikeMatch \| None`; `skeleton`; `DOMAIN_PROTOTYPES`; `osa_distance`; `HOLD_THRESHOLD = 0.75` |
 | `language` | `analyse_language(subject, body) -> LanguageFindings` |
 | `headers` | `analyse_headers(...) -> HeaderFindings`; `envelope_sender(...)`; `FREE_WEBMAIL_DOMAINS` |
 | `domains` | `normalise_domain`, `org_domain` (PSL), `split_domain`, `to_unicode`, `is_mixed_script` |
@@ -34,11 +103,13 @@ fires during the fuzz runs.
 
 ## 2. Trust model
 
-* **Boundary.** The trusted field is the topmost `Received` whose `by` host is in `settings.boundary_mta_hosts`.
-  Only the top 25 trace fields are searched, because our MTA always prepends. If that field shows an internal
-  client (loopback, RFC 1918, link-local or ULA, i.e. a content filter re-injecting the message), the search
-  follows contiguous boundary hops downwards, at most 5. "Internal" uses explicit network lists, **not**
-  `ipaddress.is_private`: that is `True` for the RFC 5737 ranges the corpus uses for *external* senders.
+* **Boundary.** `Received` fields are walked from the top; fields by `settings.internal_mta_hosts` are skipped and
+  the first other field must be by a host in `settings.boundary_mta_hosts`, else there is no boundary (anomaly,
+  SPF `none`; section 0, B4). Only the top 25 trace fields are searched, because our MTA always prepends. If the
+  boundary field shows an internal client (loopback, RFC 1918, link-local or ULA, i.e. a content filter
+  re-injecting the message), the search follows contiguous boundary hops downwards, at most 5. "Internal" uses
+  explicit network lists, **not** `ipaddress.is_private`: that is `True` for the RFC 5737 ranges the corpus uses
+  for *external* senders.
 * **Client IP and HELO.** Both are read from the MTA's own TCP-info comment and never from the HELO token. A
   HELO of `[192.0.2.10]` or `x(unknown[192.0.2.10])` therefore cannot inject an address. Supported formats:
   Postfix, Sendmail, Gmail, Exchange (on-premises and Online), Exim and qmail.
@@ -239,6 +310,9 @@ against unsealed mail in `uploaded-headers` mode.
 * DMARC_FAIL = fail or permerror.
 * DMARC_WEAK_POLICY = no record, or effective policy `none` (effective means `sp` for a subdomain covered by
   the organisation's record).
+* DMARC_TEMPERROR = temperror (the `_dmarc` lookup failed transiently; round 2). An ambiguous From is `permerror`
+  (DMARC_FAIL) even then.
+* HEADER_ANOMALY now also counts a trace whose topmost non-internal `Received` field is not by a boundary MTA.
 * SENDER_DOMAIN_UNKNOWN = no matched supplier.
 * LOOKALIKE_DOMAIN = score ≥ 0.75.
 * NEW_DOMAIN = age < 90 days.
@@ -256,7 +330,7 @@ supplier label.
 
 | Technique | B |
 |---|---|
-| homoglyph (UTS #39-style skeleton: diacritic folding, Cyrillic/Greek/Armenian map, `rn→m vv→w cl→d`, then `0→o 1/i→l 5→s`) | 0.95 (0.97 IDN; 0.72 ASCII-only with L ≤ 4) |
+| homoglyph (full UTS #39 skeleton for non-ASCII code points, 15 `DOMAIN_PROTOTYPES`, diacritic folding, `rn→m vv→w cl→d`, then `0→o 1/i→l 5→s`; section 0) | 0.95 (0.97 IDN; 0.72 ASCII-only with L ≤ 4) |
 | tld_swap | 0.90 (0.82 if L ≤ 4) |
 | hyphenation | 0.90 |
 | subdomain_embedding | 0.92 full domain / 0.86 label |
@@ -264,6 +338,7 @@ supplier label.
 | typo d=1, fat-finger (transposition, repetition, keyboard, bitsquat) | 0.90 / 0.86 / 0.62 for L ≥ 7 / 5–6 / ≤ 4 |
 | typo d=1, other edits | 0.88 / 0.84 / 0.70 / 0.45 for L ≥ 10 / 7–9 / 5–6 / ≤ 4 |
 | typo d=2 | 0.76 / 0.66 / 0.50 for L ≥ 14 / 10–13 / 7–9 |
+| typo between the skeletons of a non-ASCII candidate (tagged `homoglyph`, `typo`) | the typo rows above |
 
 A typo only counts if every hyphen token it changes keeps at least ⅔ of its characters, so
 `north-west` vs `north-east` is not a typo. Matches under 0.5 are not reported.
@@ -286,9 +361,10 @@ text.
 
 ## 5. Verification evidence
 
-* **Tests:** 748 in total. SPF 110, lookalike 81, analyse 75, DKIM 73, message 64, DNS 58, ARC 48,
-  attachments 43, domains 37, DMARC 37, received 31, registry 27, trust 26, language 23, fuzz 9 (2,700
-  hypothesis cases), corpus 4, performance 2.
+* **Tests:** 908 in total (round 2 added 160). Lookalike 179, SPF 110, analyse 77, DKIM 73, message 64, DNS 58,
+  ARC 48, attachments 43, confusables 39, DMARC 38, domains 37, received 31, registry 27, trust 26, language 23,
+  boundary walk 20, fuzz 9 (2,700 hypothesis cases), corpus 4, performance 2. With `tests/features` and
+  `tests/risk`: 1,256 pass, 1 environment-dependent skip, about 30 s.
 * **Attachment cross-check:** attachment digests are compared with the standard library's MIME parser on
   messages generated by `EmailMessage`. That covers base64, quoted-printable, 7bit and RFC 2231 names. The
   suite runs 200 cases; outside it, 12,000 seeded and 3,000 randomised cases found one discrepancy, now fixed:
@@ -342,8 +418,15 @@ text.
    the primary control.
 8. Display-name matching on generic supplier names can produce false positives. Names under 5 characters are
    ignored. Address matching is exact: a lookalike *local part* on webmail is not detected.
-9. A DMARC `temperror` maps to no reason code. The feature builder already treats its missing policy as
-   weakest (`dmarc_policy_strength = 0`). Consider mapping it to DMARC_WEAK_POLICY.
+9. ~~A DMARC `temperror` maps to no reason code.~~ Resolved in round 2: `DMARC_TEMPERROR`. It adds no hold floor
+   (section 7, request 3).
+10. Boundary configuration is exact-name only. Front-ends whose host names vary per message (cloud gateways) cannot be
+    listed one by one; until suffix patterns are supported (they would need the same care as B4), such mail gets SPF
+    `none` plus an anomaly and authenticates through DKIM, or `arc-required` with our own seal. A topmost `Received`
+    field without a `by` clause (some MDAs) is also treated as unrecognised.
+11. UTS #39 data is 13.0.0, verified equal to ICU 74.2's Unicode 15.1.0 data; four Latin/Greek/Armenian letters
+    revised in 16.0/17.0 are not yet folded (section 0). Cyrillic be (U+0431) no longer folds to `b` (UTS #39 says
+    `6`); a `б`-for-`b` substitution still holds as a one-edit typo in names of seven or more characters.
 
 ## 7. Requested contract changes
 
@@ -360,6 +443,15 @@ New requests:
 2. Decide, as a product decision, when production switches to `provenance_trust_mode="arc-required"`. It
    needs sealing deployed first (section 2). `validate_for_production` could refuse `arc-required` with an
    empty `arc_trusted_sealers`; today that combination simply means "never sealed".
+3. Round 2. **Console:** learn `DMARC_TEMPERROR` (after `DMARC_WEAK_POLICY` in `REASON_CODES` and `REASON_CATALOG`
+   of `frontend/src/api/contracts.ts`; the contracts drift test fails until then). **Deployment docs:** document
+   `PAYCHECK_INTERNAL_MTA_HOSTS` and that every MX/front-end belongs in `PAYCHECK_BOUNDARY_MTA_HOSTS`. **Hold floor
+   for DMARC_TEMPERROR:** not recommended as a hard hold - a payee change is already held by R1/P-1 and a first payment
+   by P-2, a temperror cannot make a spoof *pass*, and a resolver outage would hold every invoice. If wanted, it cannot
+   be a `HARD_RULES` entry (the feature vector cannot tell temperror from "no record") and must not add a feature: add
+   it as a policy floor beside P-1/P-2 in `paycheck/ingest/analysis.py`, keyed on
+   `ReasonCode.DMARC_TEMPERROR in report.reason_codes` and a matched supplier, ideally as "re-analyse before
+   approval" (the re-analysis path exists) rather than a call-back.
 
 ## 8. Extra dependencies
 
@@ -369,3 +461,6 @@ Apache-2.0, and by the dkimpy maintainer; the sdist was inspected before install
 * **Scope:** tests only. The runtime never imports it, because ARC signing is the MTA's job.
 * **Fixtures:** none were added under `data/fixtures/test_provenance`; keys, zones and seals are generated
   in-process.
+* **Round 2:** no dependency added. The Unicode data file is vendored test data
+  (`tests/provenance/data/confusables-13.0.0.txt.gz`, hash-pinned) and compiled into a generated module; the ICU used to
+  verify it is the operating system's `libicu74`, reached through `ctypes` in tests only (skipped without it).

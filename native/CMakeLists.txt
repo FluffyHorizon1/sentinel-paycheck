@@ -91,6 +91,16 @@ if(PAYCHECK_BUILD_TESTS)
   target_link_libraries(pctree_capi_tests PRIVATE paycheck_scorer paycheck_pctree paycheck_hardening)
   add_test(NAME pctree_capi COMMAND pctree_capi_tests ${PAYCHECK_CORPUS_DIR})
 
+  # The C ABI's score-time output checks are unreachable through the shipped library (the parser's output bound
+  # rejects every model that could reach them), so this executable compiles src/capi.cpp itself with the bound
+  # compiled out to exercise them. It is never installed; capi.cpp refuses the bypass macro unless the second,
+  # test-only definition is present too.
+  add_executable(pctree_capi_unbounded_tests tests/test_capi_unbounded.cpp src/capi.cpp)
+  target_compile_definitions(pctree_capi_unbounded_tests PRIVATE PAYCHECK_PCTREE_UNSAFE_NO_OUTPUT_BOUND_FOR_TESTING=1
+                             PAYCHECK_CAPI_UNBOUNDED_TEST_EXECUTABLE=1)
+  target_link_libraries(pctree_capi_unbounded_tests PRIVATE paycheck_pctree paycheck_hardening)
+  add_test(NAME pctree_capi_unbounded COMMAND pctree_capi_unbounded_tests)
+
   # The fuzz harness compiled with a replay/mutation driver: runs everywhere (GCC included), so the
   # corpus and thousands of deterministic mutations are exercised under ASan/UBSan on every build.
   add_executable(pctree_fuzz_replay fuzz/pctree_fuzz.cpp)

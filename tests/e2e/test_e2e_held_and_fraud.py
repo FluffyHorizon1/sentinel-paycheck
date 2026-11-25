@@ -42,25 +42,33 @@ def test_bank_change_held_callback_confirmed_dual_signed_and_mandate_activated(l
     verifier = login(clerk2)
     no_answer = verifier.post(f"/api/invoices/{held['id']}/callback", json={
         "contact_id": contact["id"], "outcome": "NO_ANSWER", "spoke_to": "Voicemail", "checklist": {**CHECKS,
-        "confirmed_sort_code": False}, "state_version": held["state_version"]}).json()
+        "confirmed_sort_code": False}, "state_version": held["state_version"], "password": clerk2.password,
+        "totp_code": clerk2.next_totp(clock)}).json()
     assert no_answer["state"] == "HELD" and no_answer["state_version"] == held["state_version"] + 1
+    unsigned = verifier.post(f"/api/invoices/{held['id']}/callback", json={  # step-up is mandatory (N1)
+        "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Jo Example", "checklist": CHECKS,
+        "state_version": no_answer["state_version"]})
+    assert unsigned.status_code == 422
     first = verifier.post(f"/api/invoices/{held['id']}/callback", json={
         "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Jo Example", "checklist": CHECKS,
-        "notes": "Confirmed the change of bank", "state_version": no_answer["state_version"]})
+        "notes": "Confirmed the change of bank", "state_version": no_answer["state_version"],
+        "password": clerk2.password, "totp_code": clerk2.next_totp(clock)})
     assert first.status_code == 200, first.text
     first = first.json()
     assert first["state"] == "HELD" and (first["callbacks_required"], first["callbacks_confirmed"]) == (2, 1)
     own = clerk_client.post(f"/api/invoices/{held['id']}/callback", json={  # the uploader cannot confirm
         "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Jo Example", "checklist": CHECKS,
-        "state_version": first["state_version"]})
+        "state_version": first["state_version"], "password": clerk.password, "totp_code": clerk.next_totp(clock)})
     assert own.status_code == 403 and own.json()["error"]["code"] == "SEPARATION_OF_DUTIES"
     verified = login(approver2).post(f"/api/invoices/{held['id']}/callback", json={
         "contact_id": contact["id"], "outcome": "CONFIRMED", "spoke_to": "Sam Example", "checklist": CHECKS,
-        "state_version": first["state_version"]})
+        "state_version": first["state_version"], "password": approver2.password,
+        "totp_code": approver2.next_totp(clock)})
     assert verified.status_code == 200, verified.text
     verified = verified.json()
     assert verified["state"] == "VERIFIED" and verified["callbacks_confirmed"] == 2
     assert [c["outcome"] for c in verified["callbacks"]] == ["NO_ANSWER", "CONFIRMED", "CONFIRMED"]
+    assert all(c["signature_valid"] and c["key_fingerprint"].count(":") == 3 for c in verified["callbacks"])
 
     stage1 = clerk_client.post(f"/api/invoices/{held['id']}/approvals", json={
         "stage": 1, "decision": "APPROVE", "password": clerk.password, "totp_code": clerk.next_totp(clock),
@@ -97,7 +105,7 @@ def test_fraudulent_change_denied_on_callback(login, clerk, approver, clock, led
     denied = clerk_client.post(f"/api/invoices/{held['id']}/callback", json={
         "contact_id": held["callback_contacts"][0]["id"], "outcome": "DENIED", "spoke_to": "Jo Example",
         "checklist": {**CHECKS, "confirmed_sort_code": False, "confirmed_account_number": False},
-        "state_version": held["state_version"]})
+        "state_version": held["state_version"], "password": clerk.password, "totp_code": clerk.next_totp(clock)})
     assert denied.status_code == 200, denied.text
     assert denied.json()["state"] == "REJECTED" and denied.json()["allowed_actions"] == ["reveal"]
     signed = login(approver).post(f"/api/invoices/{held['id']}/approvals", json={

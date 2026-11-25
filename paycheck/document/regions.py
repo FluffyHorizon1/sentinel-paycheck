@@ -23,6 +23,11 @@ an overlay invoice's other value readable - so the regions cover everything the 
    distinct bank fields (sort code, account number, IBAN, account name) within :data:`BLOCK_GAP` line heights of
    each other and horizontally within :data:`BLOCK_REACH`, together with their value cells. It also hides details
    the parsers could not read (an OCR misread next to a recognised label).
+5. **Content drawn without a text layer** - on text-layer pages, what images and annotation appearances add to the
+   rendering is found by diffing renders and OCR'd (:mod:`paycheck.document.unaccounted`). Its words join the page's
+   text-layer words in a *merged page* that rules 1, 2 and 4 are applied to, so bank details in a pasted image or an
+   annotation are regions like printed ones. A region that is not read within the bounds, or whose ink is text the
+   read cannot vouch for (turned, stylised), becomes one ``bank_block`` over the whole region.
 
 Frames: text-layer boxes are points relative to the visible page (CropBox), OCR boxes pixels of the deskewed
 bitmap; :func:`~paycheck.document.layout.normalised_bbox` maps both into the preview frame (0..1, top-left origin),
@@ -33,9 +38,11 @@ Bound: at most :data:`~paycheck.document.limits.MAX_SENSITIVE_REGIONS` (the cont
 *merged*, never dropped - into one box per page and kind, then one box per page - and a union box covers each of
 its members, so the bound can only cost over-redaction, never a visible detail (fail closed for confidentiality).
 
-Not covered (documented in ``docs/handoff/document.md``): details drawn as vector paths or images that OCR cannot
-read, an account name printed without any label, hidden text on ``/Rotate``'d pages or pages whose text-layer
-geometry disagrees with the rendering (their visible content is OCR'd and covered), and values an operator types.
+Not covered (documented in ``docs/handoff/document.md`` s11): details drawn as vector outlines; images inside
+patterns, Type 3 glyph procedures or soft masks (not page objects); drawn content that OCR can neither read nor
+recognise as text (isoluminant colours, handwriting, QR codes); turned text on pages OCR'd as a whole; an account name
+printed without any label; hidden text on ``/Rotate``'d pages or pages whose text-layer geometry disagrees with the
+rendering (their visible content is OCR'd and covered); and values an operator types.
 """
 
 from __future__ import annotations

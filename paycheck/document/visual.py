@@ -28,13 +28,19 @@ the corpus, e.g. "2,519.82" -> "2,919.82"). Outcomes per field:
 Each outcome is also reported structurally in ``ExtractedField.visual_check``. When tesseract is unavailable the
 check is skipped (``visual_check="skipped"``, warning ``visual-check-unavailable``) and confidences are reduced
 by 10 %.
+
+The crops above only look where the text layer put a value. What a page draws *elsewhere* without text - a pasted
+image, an annotation appearance - is read by :mod:`paycheck.document.unaccounted`; a value read there that
+contradicts the text layer's goes through :func:`corroborate`, the same two-of-three rule, and raises
+``text-layer-visual-mismatch`` when it holds.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 from paycheck.contracts import FieldName
 from paycheck.document import ocr
@@ -176,6 +182,35 @@ def _same(name: FieldName, cand: Candidate, text: str) -> bool:
         return _edit_distance_at_most_one(compact[: len(cand.value) + 1], cand.value)
     digits = re.sub(r"\D", "", vp.repair_digits(text.replace(" ", "")))
     return bool(digits) and digits == re.sub(r"\D", "", cand.value)
+
+
+Verdict = Literal["same", "different", "unconfirmed"]
+
+
+def corroborate(
+    doc: pdfium.PdfDocument, name: FieldName, reference: Candidate, cand: Candidate, *, deadline: float
+) -> tuple[Verdict, str | None]:
+    """Does the rendering at ``cand`` (a value read by region OCR) really show a value other than ``reference``'s?
+
+    The same rule as an override: the region read plus two confirmation reads of ``cand``'s crop
+    (:func:`_confirmation_reads`). ``"same"`` if any read shows the reference value (the region read was a misread),
+    ``("different", value)`` if at least two reads agree on one other valid value, else ``"unconfirmed"``. A
+    confirmation read that tesseract cannot fit into the deadline counts as no read.
+    """
+    reads = [(cand.raw, cand.word_confidence)]
+    with contextlib.suppress(ocr.OcrBudgetExceeded):
+        reads.extend(_confirmation_reads(doc, cand, deadline))
+    if any(_same(name, reference, read) for read, _ in reads):
+        return "same", None
+    votes: dict[str, int] = {}
+    for read, _ in reads:
+        seen = _visible_value(name, read)
+        if seen is not None and seen != reference.value:
+            votes[seen] = votes.get(seen, 0) + 1
+    winner = max(votes.items(), key=lambda kv: kv[1], default=None)
+    if winner is not None and winner[1] >= 2:
+        return "different", winner[0]
+    return "unconfirmed", None
 
 
 def verify(doc: pdfium.PdfDocument, selections: dict[FieldName, Selection], *, deadline: float) -> VisualOutcome:

@@ -8,11 +8,18 @@
    invoices that are not payable are an error, never silently dropped;
 3. **re-verification of every invoice** (:func:`paycheck.policy.verification.payment_problems`): both approval
    signatures (key owned by the approver and valid when signed - F2), the statements *rebuilt from current database
-   values* and byte-compared, dual control, acknowledgement coverage, the call-backs (two independent confirmers for
-   a payee-changing invoice, checker neither a confirmer nor a corrector - F4/F5) and the payee mandate's **signed
-   activation** (F1). Any problem refuses the whole batch: the transaction rolls back, ``security.signature_invalid``
-   is appended per affected invoice in a separate committed transaction, and the caller gets
-   ``500 INTEGRITY_FAILURE``;
+   values* and byte-compared, dual control, acknowledgement coverage, the call-backs the approvals committed to
+   (statement version 2: each exists, is live and is its performer's authentic signed attestation, and the committed
+   set alone has the two independent confirmers a payee-changing invoice needs; checker neither a confirmer nor a
+   corrector - F4/F5/N1) and the payee mandate's **signed activation** (F1). A call-back added, invalidated or altered
+   after sign-off changes the rebuilt statement. Since security review round 2 (C), an approval or committed
+   call-back whose signer's key has been revoked since no longer counts (``signature_key_revoked``,
+   ``callback_key_revoked``). Any problem refuses the whole batch: the transaction rolls back, a critical
+   ``security.signature_invalid`` (``stage: export``) is appended per affected invoice in a separate committed
+   transaction, and the caller gets ``500 INTEGRITY_FAILURE``. Not payable - and skipped, or ``409`` when selected
+   explicitly - is an invoice whose payee is no longer the supplier's ACTIVE mandate, a non-GBP or non-UK payee, and
+   (round 2, G) a never-paid mandate activated less than ``new_payee_cooling_off_hours`` ago (first-payment
+   cooling-off, default 24 h);
 4. payees decrypted in memory, the CSV rendered (:mod:`paycheck.export.csvfile`), **encrypted at rest** with
    AES-256-GCM (``FieldContext("payment_batch", "file", <batch public id>)``) and written ``0600`` under
    ``settings.exports_dir`` named by the ciphertext's SHA-256; the canonical manifest - whose ``file_sha256`` is the
@@ -131,6 +138,8 @@ def _payable(conn: psycopg.Connection[Any], context: WorkflowContext, invoice: I
     mandate = repo.get_mandate(conn, invoice.payee_mandate_id)
     if mandate is None or mandate.status != "ACTIVE" or mandate.supplier_id != invoice.supplier_id:
         return "mandate_not_active"
+    if _cooling_off(conn, context, invoice, mandate):
+        return "cooling_off"
     details = repo.decrypt_mandate(context.keyring, mandate)
     pair = details.domestic_pair()
     if pair is None:
@@ -143,6 +152,17 @@ def _payable(conn: psycopg.Connection[Any], context: WorkflowContext, invoice: I
                        sort_code=pair[0], account_number=pair[1], amount_pence=invoice.amount_pence,
                        reference=invoice.invoice_number or invoice.public_id[:8])
     return _Payable(invoice, mandate, line, digests)
+
+
+def _cooling_off(conn: psycopg.Connection[Any], context: WorkflowContext, invoice: InvoiceRow,
+                 mandate: repo.MandateRow) -> bool:
+    """First-payment cooling-off (workflow round 2, G): a never-paid mandate activated less than
+    ``new_payee_cooling_off_hours`` ago is not paid yet - time for the genuine supplier, or a colleague, to notice a
+    fraudulent change before the money moves (0 disables it)."""
+    hours = context.settings.new_payee_cooling_off_hours
+    if hours <= 0 or mandate.activated_at is None or context.clock.now() - mandate.activated_at >= timedelta(hours=hours):
+        return False
+    return not repo.mandate_paid_before(conn, context.keyring, mandate.mandate_id, excluding_invoice_id=invoice.invoice_id)
 
 
 def _today(context: WorkflowContext) -> date:
@@ -175,7 +195,7 @@ def create_batch(
                 codes: list[str | int | bool | None] = list(problems[:16])
                 context.audit.append(conn, action="security.signature_invalid", actor_user_id=principal.user_id,
                                      object_type="invoice", object_id=invoice_public_id,
-                                     details={"problems": codes, "stage": "export"})
+                                     details={"problems": codes, "stage": "export", "severity": "critical"})
         logger.error("payment batch refused: %d invoice(s) failed re-verification", len(refused.problems))
         raise IntegrityFailure("An approval could not be re-verified; the payment batch was not created.",
                                detail="export refused by re-verification") from None
@@ -190,14 +210,19 @@ def _create(context: WorkflowContext, principal: Principal, wanted: list[str], p
         skipped = 0
         problems: dict[str, list[str]] = {}
         for invoice in invoices:
-            # Integrity first: a tampered invoice is a security event, never merely "not payable".
+            # Integrity first: a tampered invoice is a security event, never merely "not payable". The call-backs are
+            # re-verified as they load (signature + rebuilt statement); only authentic ones can satisfy the checks.
             found = payment_problems(conn, context, invoice, approvals_for(conn, invoice.invoice_id),
-                                     callbacks_for(conn, invoice.invoice_id))
+                                     callbacks_for(conn, context, invoice.invoice_id))
             if found:
                 problems[invoice.public_id] = found
                 continue
             candidate = _payable(conn, context, invoice)
             if isinstance(candidate, str):
+                if wanted and candidate == "cooling_off":
+                    raise StateConflict(f"A selected invoice pays new bank details activated less than "
+                                        f"{context.settings.new_payee_cooling_off_hours} hours ago; it can be paid "
+                                        "after the cooling-off period.")
                 if wanted:
                     raise StateConflict("A selected invoice cannot be paid by bulk transfer (payee or currency).")
                 skipped += 1

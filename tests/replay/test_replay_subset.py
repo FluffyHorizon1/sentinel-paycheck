@@ -71,8 +71,8 @@ def test_seed_then_replay_forty_invoices(settings, db, owner_conn, tmp_path):
                                   "AND a.invalidated_at IS NULL WHERE i.state = 'BATCHED' "
                                   "AND r.reason_code IN ('BANK_DETAILS_CHANGED', 'UNPROVEN_MANDATE')")
         for row in changed:
-            confirmers = {c.performed_by for c in callbacks_for(conn, int(row["invoice_id"]))
-                          if c.live and c.outcome == "CONFIRMED"}
+            confirmers = {c.performed_by for c in callbacks_for(conn, workflow, int(row["invoice_id"]))
+                          if c.live and c.outcome == "CONFIRMED" and c.signature_valid}
             assert len(confirmers - {row["uploaded_by"]}) >= 2 and row["checker"] not in confirmers | {row["uploaded_by"]}
     decisions["payee_changes_paid"] = len(changed)
     print(json.dumps({k: v for k, v in decisions.items() if k != "decisions_at_analysis"}, indent=1))

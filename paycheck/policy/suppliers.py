@@ -3,14 +3,17 @@
 * ``create_supplier`` - legal identity, verified domains, the first callback number. Domains are normalised to
   A-labels; free-webmail domains are refused (a shared consumer domain can never identify one supplier), and so is
   a domain that closely imitates another supplier's verified domain (onboarding a lookalike "new supplier" is a
-  known fraud pattern - T02). VAT/company numbers must be unique on the ledger (unambiguous matching).
+  known fraud pattern - T02). VAT/company numbers must be unique on the ledger (unambiguous matching). The first
+  call-back number is created ``PENDING_VERIFICATION`` with the creator as its proposer and their stated source
+  (security review round 2, N3 - :mod:`paycheck.policy.contacts`): no call-back can use it until another user has
+  verified it independently, and the creator can never confirm a call-back for this supplier.
 * ``propose_mandate`` - a PROPOSED mandate (source ONBOARDING for the first, MANUAL afterwards) with the
   proposer's encrypted evidence of how the details were verified. Details already associated with another
   supplier (any status, including rejected fraud proposals) are refused: that is the mule-account signal (R7).
 * ``activate_mandate`` - step-up first, then a different FINANCE_APPROVER activates (DB-8: proposer != activator;
   checked here first with an audited ``403 SEPARATION_OF_DUTIES``). The supplier row is locked, the activator signs
-  the **activation statement** with their own key (evidence: the live CONFIRMED call-backs recorded against the
-  mandate, usually none; :mod:`paycheck.policy.activation`, finding F1), the ACTIVE mandate is superseded and the
+  the **activation statement** with their own key (evidence: the live, authentic CONFIRMED call-backs recorded
+  against the mandate, usually none; :mod:`paycheck.policy.activation`, findings F1/N1), the ACTIVE mandate is superseded and the
   proposal activated. Such a mandate is still *unproven*: its first payment is held for two independent call-backs
   (policy P-2, ``UNPROVEN_MANDATE``). Invoice-sourced proposals can only be activated by their invoice's stage-2
   approval, never here.
@@ -28,15 +31,16 @@ from paycheck.banking import (
     normalise_vat_number,
 )
 from paycheck.crypto.blind_index import bank_account_index
-from paycheck.db.repositories import fetch_all
 from paycheck.errors import NotFound, SeparationOfDutiesViolation, StateConflict, ValidationFailed
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.phone import normalise_phone
 from paycheck.policy.activation import sign_user_activation
 from paycheck.policy.audit_events import AuditEvents
+from paycheck.policy.contacts import first_contact
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import valid_public_id
+from paycheck.policy.records import callbacks_for_mandate
 from paycheck.provenance.domains import normalise_domain, org_domain
 from paycheck.provenance.headers import FREE_WEBMAIL_DOMAINS
 from paycheck.provenance.lookalike import HOLD_THRESHOLD, find_lookalike
@@ -67,8 +71,7 @@ def create_supplier(context: WorkflowContext, principal: Principal, body: Suppli
         vat = normalise_vat_number(body.vat_number)
         if vat is None or not gb_vat_checksum_valid(vat):
             raise ValidationFailed("The VAT registration number is not valid.")
-    phone = normalise_phone(body.callback_phone)
-    if phone is None:
+    if normalise_phone(body.callback_phone) is None:
         raise ValidationFailed("The callback number is not a valid phone number.")
     now = context.clock.now()
     with context.database.transaction() as conn:
@@ -82,11 +85,13 @@ def create_supplier(context: WorkflowContext, principal: Principal, body: Suppli
         for domain in domains:
             repo.add_domain(conn, supplier_id=supplier.supplier_id, domain=domain, verified_by=principal.user_id,
                             verified_at=now)
-        contact = repo.add_contact(conn, context.keyring, supplier_id=supplier.supplier_id, label=body.callback_label,
-                                   phone=phone, contact_name=None, verified_by=principal.user_id, verified_at=now)
+        contact = first_contact(conn, context, principal, supplier, label=body.callback_label,
+                                phone=body.callback_phone, source=body.callback_source,
+                                source_note=body.callback_source_note, at=now)
         events.add("supplier.created", actor_user_id=principal.user_id, object_type="supplier",
                    object_id=supplier.public_id,
-                   details={"domains": len(domains), "contact_id": contact.public_id, "vat_present": vat is not None,
+                   details={"domains": len(domains), "contact_id": contact.public_id, "contact_source": body.callback_source,
+                            "vat_present": vat is not None,
                             "company_number_present": body.companies_house_number is not None,
                             "sole_trader": body.is_sole_trader})
         events.flush(conn, context.audit)
@@ -179,11 +184,11 @@ def activate_mandate(context: WorkflowContext, principal: Principal, supplier_pu
         with conn.transaction():
             events = AuditEvents()
             supplier, mandate = check(conn, lock=True)
-            confirmed = fetch_all(conn, "SELECT public_id::text AS id FROM callback_verification WHERE mandate_id = %s "
-                                        "AND outcome = 'CONFIRMED' AND invalidated_at IS NULL ORDER BY public_id",
-                                  (mandate.mandate_id,))
+            # Evidence: only call-backs that are their performers' authentic attestations (round 2, N1).
+            confirmed = sorted(c.public_id for c in callbacks_for_mandate(conn, context, mandate.mandate_id)
+                               if c.live and c.outcome == "CONFIRMED" and c.signature_valid)
             activation_sha256 = sign_user_activation(conn, context, principal, password=password, mandate=mandate,
-                                                     evidence={"callbacks": [str(r["id"]) for r in confirmed]}, at=now)
+                                                     evidence={"callbacks": confirmed}, at=now)
             current = repo.active_mandate(conn, supplier.supplier_id)
             if current is not None:
                 repo.supersede_mandate(conn, current.mandate_id, at=now)

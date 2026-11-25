@@ -27,6 +27,9 @@ def run_replay(settings: Settings, database: Database, *, corpus_dir: Path, user
     if not rows:
         raise ValueError("the corpus manifest is empty")
     clock = ManualClock(rows[0].submitted_at - timedelta(hours=1))
+    # The simulated humans pay on Fridays: the production first-payment cooling-off (workflow round 2, G) would only
+    # shift simulated payments by a week, so the replay - like the test suite - runs without it.
+    settings = settings.model_copy(update={"new_payee_cooling_off_hours": 0})
     core = SecurityCore.build(settings, database, clock=clock)
     context = WorkflowContext.from_core(core, **workflow_overrides)
     users = load_users(context, users_file)

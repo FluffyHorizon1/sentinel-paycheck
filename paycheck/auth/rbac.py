@@ -6,9 +6,10 @@
   SECURITY_AUDITOR is read-only apart from signing audit checkpoints (separation of duties, contracts.Role).
 * :data:`ROUTE_PERMISSIONS` maps every authenticated route of the API contract (docs/specs/API.md) to the
   permission(s) that guard it. ``paycheck.api.deps.verify_route_guards`` checks at application start-up that
-  every ``/api`` route carries a guard dependency and that the guard of each route listed here matches this
-  table exactly - a router that forgets ``require_permission`` (or uses the wrong permission) makes the
-  application refuse to start (fail closed).
+  every ``/api`` route is listed in :data:`ROUTE_PERMISSIONS`, :data:`PUBLIC_ROUTES` or :data:`STAGE_ROUTES`
+  (round 2: an unlisted route is an error, whatever guard it carries), carries a guard dependency, and that the
+  guard of each route matches these tables exactly - a router that forgets ``require_permission`` (or uses the
+  wrong permission, or adds a route without a row here) makes the application refuse to start (fail closed).
 * Object-level checks ("may this user see *this* invoice?") and separation-of-duties rules ("the checker is not
   the maker") are enforced by the owning component and by database triggers; RBAC is the first gate only.
 """
@@ -38,6 +39,7 @@ class Permission(StrEnum):
     SUPPLIER_WRITE = "supplier.write"
     MANDATE_PROPOSE = "mandate.propose"
     MANDATE_ACTIVATE = "mandate.activate"
+    SUPPLIER_CONTACT_VERIFY = "supplier.contact.verify"  # sign a call-back number's independent verification (N3)
     EXPORT_CREATE = "export.create"
     EXPORT_READ = "export.read"
     EXPORT_DOWNLOAD = "export.download"
@@ -65,8 +67,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
         {
             P.INVOICE_READ, P.INVOICE_REVEAL, P.INVOICE_REJECT, P.INVOICE_AUDIT_READ, P.CALLBACK_RECORD,
             P.APPROVAL_STAGE1, P.APPROVAL_STAGE2, P.SUPPLIER_READ, P.SUPPLIER_WRITE, P.MANDATE_PROPOSE,
-            P.MANDATE_ACTIVATE, P.EXPORT_CREATE, P.EXPORT_READ, P.EXPORT_DOWNLOAD, P.ANALYTICS_READ,
-            P.ANALYTICS_CLUSTERS, P.MODEL_READ, P.ACCOUNT_SELF,
+            P.MANDATE_ACTIVATE, P.SUPPLIER_CONTACT_VERIFY, P.EXPORT_CREATE, P.EXPORT_READ, P.EXPORT_DOWNLOAD,
+            P.ANALYTICS_READ, P.ANALYTICS_CLUSTERS, P.MODEL_READ, P.ACCOUNT_SELF,
         }
     ),
     Role.SECURITY_AUDITOR: frozenset(
@@ -82,6 +84,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
 # as "{}" so that routers may name them freely ("{id}", "{invoice_id}").
 ROUTE_PERMISSIONS: dict[tuple[str, str], frozenset[Permission]] = {
     ("POST", "/api/auth/password"): frozenset({P.ACCOUNT_SELF}),
+    ("GET", "/api/auth/notices"): frozenset({P.ACCOUNT_SELF}),  # own-account security notices (auth round 2)
     ("GET", "/api/invoices"): frozenset({P.INVOICE_READ}),
     ("POST", "/api/invoices"): frozenset({P.INVOICE_UPLOAD}),
     ("GET", "/api/invoices/{}"): frozenset({P.INVOICE_READ}),
@@ -97,6 +100,9 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], frozenset[Permission]] = {
     ("GET", "/api/suppliers"): frozenset({P.SUPPLIER_READ}),
     ("GET", "/api/suppliers/{}"): frozenset({P.SUPPLIER_READ}),
     ("POST", "/api/suppliers"): frozenset({P.SUPPLIER_WRITE}),
+    ("POST", "/api/suppliers/{}/contacts"): frozenset({P.SUPPLIER_WRITE}),
+    ("POST", "/api/suppliers/{}/contacts/{}/verify"): frozenset({P.SUPPLIER_CONTACT_VERIFY}),
+    ("POST", "/api/suppliers/{}/contacts/{}/retire"): frozenset({P.SUPPLIER_WRITE}),
     ("POST", "/api/suppliers/{}/mandates"): frozenset({P.MANDATE_PROPOSE}),
     ("POST", "/api/suppliers/{}/mandates/{}/activate"): frozenset({P.MANDATE_ACTIVATE}),
     ("GET", "/api/exports"): frozenset({P.EXPORT_READ}),

@@ -38,6 +38,8 @@ PURPOSES = frozenset(
         "ledger-import-signing",  # owner-run historical import signs the mandates it activates
         "audit-event-mac",  # HMAC inside every audit payload: rows not written by the app fail verification
         "session-token-mac",  # session tokens stored as HMAC(k, token): a DB writer cannot mint sessions
+        "login-throttle",  # HMAC of submitted usernames keying the anonymous login throttle (auth round 2)
+        "device-cookie",  # MAC of device cookies ("this browser completed a sign-in of this account") (auth round 2)
     }
 )
 

@@ -2,8 +2,8 @@
 
 Owner scope: `paycheck/auth/**`, `paycheck/audit/**`, `paycheck/db/repositories/**`, `paycheck/api/{app,deps,errors,
 middleware,__init__}.py`, `paycheck/api/routes/{__init__,auth,admin,audit}.py`, `paycheck/cli.py`, `tests/api/conftest.py`,
-`tests/api/test_{auth,admin,audit}*.py`, `tests/security/**`, `tests/audit/**`, migration
-`db/migrations/0010_password_change_stage.sql`. Shared contracts are used unmodified; the lead applied my first
+`tests/api/test_{auth,admin,audit}*.py`, `tests/security/**`, `tests/audit/**`, migrations
+`db/migrations/0010_password_change_stage.sql` and `0015_audit_checkpoint_anomalies.sql`. Shared contracts are used unmodified; the lead applied my first
 round of requested changes (migration `0002_hardening.sql`, `Settings.trusted_proxies` /
 `session_pre_mfa_minutes`, package data, the `password_change_required` stage in `schemas.py`) and they are
 implemented here (section 9); round 3 (forced change after MFA for enrolled accounts) is section 10; round 4 (the
@@ -135,9 +135,17 @@ with core.database.transaction() as conn:        # READ COMMITTED (the default)
   with a correct seq, link and hash, which the trigger accepts - is reported by `verify_chain` as `mac_invalid`.
 * **Checkpoints** (`create_checkpoint`, auto-checkpoints) only trust `audit_checkpoint` rows whose signature verifies
   under the key ring; other rows are ignored and logged at ERROR (`audit checkpoint row N at seq S is not authentic`
-  - wire this into alerting). Before signing a head, the segment since the newest authentic checkpoint is
-  re-verified (links, hashes, structure, columns, MACs): explicit checkpoints raise `IntegrityFailure` if it does not
-  verify, auto-checkpoints log `audit auto-checkpoint skipped` and leave the business transaction alone.
+  - wire this into alerting). The anchor (newest authentic checkpoint) is seeded from the witness file, so forged rows
+  cannot push it back. Before signing a head, the segment since the anchor is re-verified - outside the chain lock,
+  then extended under it by the events committed meanwhile. **Chain-structural** damage (gap, broken link, stored
+  hash, rewritten or truncated certified prefix, a head the chain does not reach) refuses signing: explicit
+  checkpoints raise `IntegrityFailure`, auto-checkpoints log `audit auto-checkpoint skipped` and back off for
+  `audit_checkpoint_every` events, leaving the business transaction alone. **Event-authenticity** anomalies (MAC,
+  payload structure, indexed columns - the app role alone can produce them) never refuse it: the v2 checkpoint
+  records them (signed `since` + anomaly runs) and the same transaction appends `security.audit_event_forged`
+  (`object_type="audit_checkpoint"`, details `seq`, `last_seq`, `problem`, `checkpoint_seq`, `since_seq`) - wire this
+  into alerting too. Auto-checkpoints may therefore append that alert *before* your own first event; `append` returns
+  your event's record as always.
 * **PII guard** - `ValueError` (a programming error -> 500) unless `details` is identifiers only:
   keys `^[a-z0-9_]{1,40}$` and not deny-listed (fragments `password secret token totp csrf cookie iban sort_code
   account_number account_name phone mobile email address postcode birth username display_name ...` and words
@@ -225,7 +233,8 @@ captured `paycheck.api` log. Creating a fully authenticated session directly (to
 
 `paycheck db bootstrap-roles | db migrate | db set-role-password --role ...` (admin DSN from `PAYCHECK_ADMIN_DSN` /
 `PAYCHECK_ADMIN_DSN_FILE`), `paycheck user create --username --display-name --role R [--role R] [--password-file F]`
-(getpass otherwise), `paycheck audit verify` (exit 3 on any problem), `paycheck audit checkpoint`,
+(getpass otherwise), `paycheck audit verify` (exit 0 intact, 4 known anomalies only, 3 any structural or unrecorded
+problem), `paycheck audit checkpoint`, `paycheck audit witness-rotate` (section 2.10),
 `paycheck keys generate-root [--key-id] [--out]`, `paycheck keys generate-model-signing --out PATH` (PKCS#8 PEM,
 mode 0600, `O_EXCL`; prints base64 raw public key for `PAYCHECK_MODEL_PUBLIC_KEY`).
 **Adding `seed`, `replay`, `retention run`:** add the module to `paycheck.cli.EXTENSION_MODULES` (one line) and give
@@ -249,6 +258,30 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
 * Render `qr_svg` as an image (`<img src={"data:image/svg+xml;base64," + btoa(qr_svg)}>`; CSP allows `data:`
   images) - not via `dangerouslySetInnerHTML` (blocked by the project's Semgrep rules).
 * `423 ACCOUNT_LOCKED` is returned for unknown usernames too (uniformity); show a neutral message.
+
+### 2.10 Development and test: a reset database needs a rotated witness
+
+Since round 2 the checkpoint anchor is seeded from the witness file (`<data_dir>/checkpoints/witness.jsonl`), so the
+witness now influences *signing*, not only verification. A database that is dropped and recreated, restored from an
+older dump or re-seeded while its data directory keeps the old witness makes every checkpoint refuse - correctly: the
+witness proves that checkpointed events vanished (`an authentic checkpoint at seq N lies beyond the committed head`,
+or `event N no longer matches its authentic checkpoint`), and `verify` reports `truncated` / `checkpoint_mismatch`.
+Business transactions continue; only signing stops. Tests are unaffected (each test's `settings` has its own
+`tmp_path`); seed scripts and local stacks are not.
+
+Rotate with `paycheck audit witness-rotate` (same environment as the API), then restart every API process (each
+caches the newest checkpoint it has seen) and run `paycheck audit checkpoint`. Why a command rather than `mv`: it
+refuses unless the newest authentic witness line contradicts the database (beyond the head, or another hash at its
+seq), so it cannot discard the evidence of a healthy chain; it archives the file next to itself as
+`witness-<UTC time>-<sha256 prefix>.jsonl` through a hard link (an existing archive is never overwritten; rename
+fallback after an existence check), fsyncs the directory and deletes nothing; and it records the archive's SHA-256
+and its last line's SHA-256 on stdout and in `audit.witness.rotated` (`archive_sha256`, `last_line_sha256`, `lines`,
+`witnessed_seq`, `head_seq`, `via`), so the rotation is itself evidence and the archive can be matched with off-host
+copies - exactly what a hurried `mv` or `rm` gets wrong. Production uses the same step only inside a recorded restore
+(OPERATIONS 6.3 B6; an unplanned `audit.witness.rotated` is alerted on, section 9 there). Without the CLI (a throwaway
+development volume) the manual equivalent is: stop the API, `mv witness.jsonl witness-$(date -u +%Y%m%dT%H%M%SZ).jsonl`
+(never `rm`), keep its `sha256sum`, start the API - or delete the development data directory together with the
+database. Tests: `tests/audit/test_audit_cli.py`.
 
 ## 3. Design decisions
 
@@ -324,14 +357,21 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
     anyone without the key ring is visible immediately (`mac_invalid`) instead of only at the next checkpoint. It
     lives *inside* the hashed payload, so the trigger contract, the hash chain and the checkpoints are unchanged;
     MACs are verified under every key id in the ring (rotation-safe).
-19. **Only authentic checkpoints count, and none certifies a tail that does not verify** (review F6). Rows whose
-    signature fails are ignored for "already checkpointed" and for the auto-checkpoint interval, logged at ERROR
-    once per row, and reported by the verifier; migration 0012 drops `UNIQUE (seq)` so a forged row cannot occupy
-    the authentic checkpoint's slot. Lookups examine at most 64 rows (a per-process floor remembers the newest
-    authentic checkpoint) so a flood of forged rows costs bounded work. Before signing, the segment since the
-    newest authentic checkpoint is re-verified, and an authentic checkpoint beyond the head (events removed) also
-    blocks signing; explicit checkpoints fail closed, automatic ones skip and alert (decision 8's trade-off:
-    auditing must not become a lever to stop the business).
+19. **Only authentic checkpoints count; none certifies structural damage; forged events are recorded, not a veto**
+    (review F6, round 2 N2/N6). Rows whose signature fails are ignored for "already checkpointed", for the
+    auto-checkpoint interval and as anchors, logged at ERROR once per row (and not re-verified while remembered), and
+    reported by the verifier; migration 0012 drops `UNIQUE (seq)` so a forged row cannot occupy the authentic
+    checkpoint's slot. The anchor is the highest of the per-process floor, the last authentic witness line and the
+    first authentic row among the 64 rows *above* that floor, so no number of forged rows pushes it below the
+    witnessed checkpoint. Problems are classified (`paycheck/audit/chain.py`, "Problem classes"): only
+    *chain-structural* ones - which `audit_append_guard` makes impossible without disabling triggers - block signing
+    (explicit checkpoints fail closed, automatic ones skip, alert and back off: decision 8's trade-off). A checkpoint
+    certifies the hash chain, not that each event is genuine, so *event-authenticity* anomalies - producible with the
+    app role's credentials alone, and indistinguishable from a superuser's rewrite of an uncheckpointed event with
+    recomputed hashes - are signed into the v2 checkpoint (migration 0015) and alerted on once per run; refusing on
+    them let one forged row stop checkpointing for good (N2). The v2 message keeps the registered checkpoint domain
+    and carries `"v": 2`: canonical JSON is injective and the verifier rebuilds the claimed version's message, so
+    neither format verifies as the other (no anomaly-stripping downgrade).
 20. **Session tokens stored as keyed MACs** (review, informational). `HMAC(k, token)` / `HMAC(k, "csrf|" + csrf)` with
     `k = keyring.subkey("session-token-mac")`: with a bare SHA-256 a database writer could insert a session row for a
     token of their choosing. Rotating the active root key ends all sessions (users sign in again).
@@ -352,14 +392,24 @@ password); demo/seed users that must be usable immediately pass `must_change_pas
 | truncate below a checkpoint, deleting checkpoint rows too | `truncated` (witness) | `test_e_truncation_below_a_checkpoint_is_detected_even_without_checkpoint_rows` |
 | truncate without rewinding the head / rewind the head only | `truncated` / `link_broken` | `test_e_truncated_tail_without_rewinding_the_head_is_detected`, `test_head_rewound_but_events_kept_is_detected` |
 | tamper with the witness file | `checkpoint_invalid` | `test_tampered_or_malformed_witness_lines_are_reported` |
-| *app-role credentials only:* append a forged event through the trigger (correct seq, link, hash) | `mac_invalid`; no checkpoint certifies it | `test_forged_approval_audit_event_is_reported`, `test_no_checkpoint_certifies_an_event_forged_through_the_trigger` |
-| rewrite an event *after* the newest checkpoint, recomputing hash and head | `mac_invalid`; checkpoints refuse the tail | `test_no_checkpoint_certifies_a_tampered_tail` |
-| *app-role credentials only:* insert unsigned checkpoint rows to suppress real ones | ignored + ERROR log; `checkpoint_invalid` | `test_bogus_checkpoint_no_longer_suppresses_the_real_one`, `test_forged_rows_do_not_count_for_auto_checkpoints`, `test_a_flood_of_forged_rows_cannot_hide_the_last_authentic_checkpoint` |
+| *app-role credentials only:* append a forged event through the trigger (correct seq, link, hash; bad MAC, non-canonical payload, or a timestamp only PostgreSQL parses) | `mac_invalid` / `hash_mismatch` (authenticity), recorded by the next checkpoint, one `security.audit_event_forged`; checkpointing continues | `test_forged_approval_audit_event_is_reported`, `test_an_event_forged_through_the_trigger_is_recorded_and_alerted`, `test_one_forged_event_no_longer_stops_checkpointing`, `test_event_authenticity_anomalies_are_recorded_and_never_block[*]` |
+| rewrite an event *after* the newest checkpoint, recomputing hash, later links and head (or edit an indexed column) | `mac_invalid` (`hash_mismatch`), recorded - indistinguishable from a forged append | `test_a_rewritten_uncheckpointed_event_is_recorded_not_certified`, same parametrised test |
+| edit a payload without re-hashing, break a link, delete an event, rewrite the certified prefix, truncate below a checkpoint, rewind the head hash | structural kinds; signing refused (explicit and automatic, any process) | `test_chain_structural_damage_still_blocks_signing[*]` |
+| delete the genuine events after a forged one (the N2 follow-up) | `truncated` (checkpoints resumed past the forged event) | `test_one_forged_event_no_longer_stops_checkpointing` |
+| terminate the recording transaction, plant a forged "already alerted" event | alert re-raised from the surviving witness line; the marker is itself recorded | `test_the_alert_cannot_be_suppressed_by_a_rollback_or_a_forged_marker` |
+| *app-role credentials only:* insert unsigned checkpoint rows to suppress real ones or push the anchor back | ignored + ERROR log; `checkpoint_invalid`; a fresh process anchors at the witnessed checkpoint, bounded work | `test_bogus_checkpoint_no_longer_suppresses_the_real_one`, `test_forged_rows_do_not_count_for_auto_checkpoints`, `test_a_flood_of_forged_rows_cannot_hide_the_last_authentic_checkpoint`, `test_a_fresh_process_anchors_at_the_witnessed_checkpoint_behind_a_flood` |
 | delete events covered by a checkpoint (FKs off) and rewind the head | `truncated`; no new checkpoint is signed | `test_no_checkpoint_is_signed_over_a_truncated_chain` |
+| delete the checkpoint row of the newest witness line | anchor stays at the witnessed checkpoint (ERROR log), never genesis | `test_a_witnessed_checkpoint_whose_row_was_deleted_still_anchors` |
 
 **Window of vulnerability.** Events after the newest checkpoint - at most `audit_checkpoint_every` committed events
-plus those of transactions in flight, or everything since the last explicit checkpoint in quiet periods - are
-protected by privileges, triggers and their MACs: editing or forging them is detected (`mac_invalid`) unless the
+plus those of the transactions in flight (and whatever an attacker inserts between two business transactions), or
+everything since the last explicit checkpoint in quiet periods - are protected by privileges, triggers and their MACs.
+The bound holds because forged or altered events no longer stop checkpointing (round 2, N2: before, one forged row made
+the window unbounded), under these assumptions: business transactions keep auditing or `paycheck audit checkpoint` runs
+on its timer *without* being gated on `verify` (OPERATIONS 5.2); the chain is not structurally damaged (then signing
+stops by design - a superuser has already rewritten history, OPERATIONS 6.3 B). A missing or unreadable witness does
+not widen the window - an anchor pushed back by forged rows only makes a checkpoint due sooner - it only costs
+verification work (residual 17). Within the window, editing or forging them is detected (`mac_invalid`) unless the
 attacker also holds the key ring, but a database superuser can still *delete* that tail and rewind
 `audit_chain_head` without detection (characterised, deliberately, by
 `test_window_of_vulnerability_tail_after_last_checkpoint_is_not_detectable`). Everything at or before a checkpoint is
@@ -483,11 +533,25 @@ semgrep scan --config .semgrep/paycheck.yml <security-core paths>
     credentials one can revoke a key with a backdated time - invalidating that user's signatures made after it (a
     denial of service that the export's re-verification turns into refusals), never validating one. Revocation is
     final, and audited (`auth.signing_key.revoked`) when the application does it.
-17. **Forged checkpoint rows remain in the table** (append-only): they are ignored, logged and reported, and a flood of
-    them costs each lookup at most 64 signature checks - monitoring should alert on the ERROR log line.
+17. **Forged checkpoint rows remain in the table** (append-only): they are ignored, logged once and reported. Round 2
+    (N6) showed the old claim - "a flood costs each lookup at most 64 signature checks" - was true but beside the
+    point: a fresh process behind >= 64 forged rows found no authentic one and anchored at *genesis*, re-verifying the
+    whole chain inside the global lock. Now the anchor is seeded from the last authentic witness line (outside the
+    database), only rows above it are scanned (one indexed query, <= 64 rows), rows already found forged are not
+    re-verified, and the segment is verified before the lock is taken - so a lookup costs <= 64 signature checks
+    once per new forged row, and the re-verified segment is bounded by the checkpoint interval regardless of the flood
+    (`test_a_fresh_process_anchors_at_the_witnessed_checkpoint_behind_a_flood`: anchor 30 behind 100 rows, 1 event
+    verified, none under the lock). Remaining: with *no* readable witness (fresh installation, broken volume) the
+    anchor falls back to database rows and a flood can still push a fresh process back to an older floor or genesis
+    (bounded scan, ERROR logged) - keep the witness on a healthy volume and alert on witness read/write failures.
 18. **Approvals signed with keys created before migration 0011** no longer verify (no certificate). There are no
     deployed databases yet; a deployment with history would need an owner-run re-certification against an
     independently verified key list.
+19. **Forged events remain in the chain** (append-only evidence): checkpointing past them records them and never
+    launders them, and `paycheck audit verify` reports them for ever - with exit status 4 (`status: known_anomalies`)
+    once signed checkpoints record all of them, so monitoring alerts on exit 3 (new or structural problems) only.
+    Forged checkpoint *rows* (`checkpoint_invalid`) are not recorded by checkpoints, so one keeps exit 3; after
+    handling it, alert on increases of `unrecorded_total` (a future v2 extension could record forged row ids too).
 
 ## 8. Requested contract changes and integration notes
 
@@ -544,3 +608,26 @@ line is written, the forged row is logged and reported as `checkpoint_invalid`).
 stops at the workflow's own new call-back separation-of-duties check before it reaches the security core; its
 database forgery steps are ported above and each fails. The workflow's `policy/signatures.py` already calls
 `sign_statement` / `verify_user_signature`. Every new SQL function sets `search_path = paycheck, pg_temp` (F7).
+
+## 12. Change log - fifth round (independent review, round 2: N2, N6)
+
+| Finding | Fix | Regression tests (`tests/audit/test_audit_review_round2.py` unless noted) |
+|---|---|---|
+| **N2 (medium) one forged event stops checkpointing for good** | `chain.py`: explicit problem classes - *chain-structural* (seq, link, stored hash, anchor event, anchor beyond head, head hash) stop the walk and refuse signing; *event-authenticity* (MAC, payload structure, indexed columns) are collected as runs and never block. `verify_segment` returns a `SegmentResult` (resumable prefix: a refused segment is re-checked from where it broke). Checkpoint format v2 (`checkpoints.py`, migration `0015_audit_checkpoint_anomalies.sql`: `format_version`, `since_seq`, `anomalies` jsonb): the signed message and the witness line carry `since` and the anomaly runs; v1 rows/lines still verify. One `security.audit_event_forged` per recorded run in the signing transaction (ERROR log too); re-raised from a surviving witness line if that transaction was rolled back; MAC-verified dedup. Structural refusals of auto-checkpoints back off for `audit_checkpoint_every` events. `verify.py`: `Problem.category`, `Problem.recorded_by`, `ChainReport.structural_total` / `authenticity_total` / `unrecorded_total` / `structural_ok`; output capped *per category*, structural first. | `test_one_forged_event_no_longer_stops_checkpointing` (the PoC: checkpoints 15..160 instead of [5, 10], 0 skips, one alert, 0 events verified under the lock, the later deletion of 150 genuine events detected as `truncated`), `test_event_authenticity_anomalies_are_recorded_and_never_block[5 cases x explicit/automatic]`, `test_chain_structural_damage_still_blocks_signing[6 cases]`, `test_the_alert_cannot_be_suppressed_by_a_rollback_or_a_forged_marker`, `test_a_run_of_forged_events_is_recorded_as_one_run_with_one_alert`, `test_the_anomaly_list_is_bounded`, `test_a_flood_of_forged_events_cannot_push_structural_damage_out_of_the_report`; updated: `test_audit_authenticity.py` (two tests now assert recording instead of refusal), `test_audit_chain.py` (v2 message, no downgrade, `test_v1_checkpoints_remain_verifiable`) |
+| **N6 (low) fresh process anchors at genesis behind >= 64 forged rows** | anchor = max(per-process floor, last authentic witness line - read backwards, cached on `(dev, inode, size, mtime)` -, first authentic row among 64 rows *above* it); witness line without an authentic row: anchored anyway, ERROR logged; missing witness: database rows; unreadable witness: explicit checkpoints raise `ConfigurationError`, automatic ones log. Forged row ids are remembered and skipped. Segment verification runs before the chain lock; under the lock only the events committed meanwhile. `ChainedAuditLog.stats` (`AuditWorkStats`) exposes the work done. | `test_a_fresh_process_anchors_at_the_witnessed_checkpoint_behind_a_flood` (100 forged rows: anchor 30, <= 65 rows examined, 1 event verified, repeated flood after the next checkpoint: anchor 31), `test_a_witnessed_checkpoint_whose_row_was_deleted_still_anchors`, `test_a_missing_witness_means_database_rows_and_an_unreadable_one_fails_explicit_checkpoints` |
+
+PoCs from `/tmp/review` rerun: `test_r2_audit_availability.py` now fails to exploit both ways (checkpoints continue past
+the forged seq 13 with 0 skipped auto-checkpoints; a fresh process anchors at 30, not 0). Operations: `OPERATIONS.md`
+5.1-5.3 and 6.3 rewritten (schedule `checkpoint` without `verify &&`; classify, then keep checkpointing and rotate the
+app password for event-authenticity anomalies, restore only for chain-structural damage).
+
+Follow-up (lead's requests after round 2): `paycheck audit verify` exits **4** when the only problems are event
+anomalies recorded by authentic checkpoints (`ChainReport.status`: `intact` / `known_anomalies` /
+`integrity_problem` -> 0 / 4 / 3; `EXIT_KNOWN_ANOMALIES`); `audit.verified` gains `structural` and `unrecorded`.
+Wire fields: `ChainProblem.category`, `ChainProblem.recorded_by`; `ChainVerificationView.status`, `problems_total`,
+`structural_total`, `unrecorded_total`; `CheckpointView.version`, `since`, `anomalies` (`CheckpointAnomaly`:
+`first_seq`, `last_seq`, `kind`) - shown only for rows whose signature verifies, so a forged row can neither inject
+claims nor break the listing. `paycheck audit witness-rotate` (section 2.10). OPERATIONS 5.2/5.3/6.3/9 updated
+(exit 4; monitoring rows for `security.audit_event_forged`, refused checkpoints, forged rows, witness failures and
+rotations). Tests: `tests/audit/test_audit_cli.py`,
+`tests/api/test_audit_api.py::test_a_recorded_forged_event_and_a_malicious_checkpoint_row_on_the_wire`.

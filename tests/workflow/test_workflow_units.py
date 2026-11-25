@@ -18,8 +18,15 @@ from paycheck.errors import IntegrityFailure, ValidationFailed
 from paycheck.export.csvfile import PaymentLine, neutralise, render_csv, safe_reference
 from paycheck.ingest.fields import normalise_correction
 from paycheck.ingest.storage import ContentStore, PageStore, sha256_hex
+from paycheck.policy.callback_statement import (
+    CHECK_CODES,
+    CallbackTerms,
+    build_callback_statement,
+    ciphertext_digest,
+    parse_callback_statement,
+)
 from paycheck.policy.masking import display_field, mandate_diff
-from paycheck.policy.statement import StatementTerms, build_statement, new_nonce, stored_nonce
+from paycheck.policy.statement import StatementTerms, build_statement, committed_callbacks, new_nonce, stored_nonce
 from paycheck.policy.views import like_pattern
 
 
@@ -52,7 +59,7 @@ def _terms(**overrides):
                 supplier_public_id="22222222-2222-4222-8222-222222222222", amount_pence=131_250, currency="GBP",
                 payee_mandate_public_id="33333333-3333-4333-8333-333333333333", payee_account_mac="ab" * 32,
                 assessment_id=7, risk_score=60, acknowledged=("BANK_DETAILS_CHANGED", "AMOUNT_ANOMALY"),
-                approver_public_id="44444444-4444-4444-8444-444444444444",
+                callbacks=("bb" * 32, "aa" * 32), approver_public_id="44444444-4444-4444-8444-444444444444",
                 signed_at=datetime(2026, 11, 3, 10, 0, 0, 123456, tzinfo=UTC), nonce="0f" * 16)
     base.update(overrides)
     return StatementTerms(**base)
@@ -62,13 +69,58 @@ def test_statement_is_canonical_binds_every_term_and_keeps_its_nonce():
     statement = build_statement(_terms())
     body = json.loads(statement)
     assert body["acknowledged"] == ["AMOUNT_ANOMALY", "BANK_DETAILS_CHANGED"]  # sorted
-    assert body["signed_at"] == "2026-11-03T10:00:00.123456+00:00" and body["v"] == 1
-    assert stored_nonce(statement) == "0f" * 16
+    assert body["signed_at"] == "2026-11-03T10:00:00.123456+00:00" and body["v"] == 2
+    assert body["callbacks"] == ["aa" * 32, "bb" * 32]  # version 2: the call-backs relied on, sorted
+    assert stored_nonce(statement) == "0f" * 16 and committed_callbacks(statement) == ("aa" * 32, "bb" * 32)
     for change in ({"amount_pence": 131_251}, {"payee_account_mac": "cd" * 32}, {"supplier_public_id": None},
-                   {"acknowledged": ()}, {"risk_score": 61}, {"stage": 1}, {"assessment_id": 8}):
+                   {"acknowledged": ()}, {"risk_score": 61}, {"stage": 1}, {"assessment_id": 8},
+                   {"callbacks": ("aa" * 32,)}, {"callbacks": ("aa" * 32, "bb" * 32, "cc" * 32)}):
         assert build_statement(_terms(**change)) != statement
     assert build_statement(_terms(nonce=new_nonce())) != statement
-    assert stored_nonce(b'{"v":1,"type":"other","nonce":"' + b"0" * 32 + b'"}') is None
+    assert stored_nonce(b'{"v":2,"type":"other","nonce":"' + b"0" * 32 + b'"}') is None
+    version1 = statement.replace(b'"v":2', b'"v":1')  # version 1 (no call-back commitment) is not accepted
+    assert stored_nonce(version1) is None and committed_callbacks(version1) is None
+    with pytest.raises(ValueError):
+        build_statement(_terms(callbacks=("not-a-digest",)))
+    unsorted = statement.replace(b'"aa' + b"a" * 62 + b'","bb', b'"bb' + b"b" * 62 + b'","aa')
+    assert committed_callbacks(unsorted) is None
+
+
+def _callback_terms(**overrides):
+    base = dict(callback_public_id="55555555-5555-4555-8555-555555555555",
+                invoice_public_id="11111111-1111-4111-8111-111111111111", outcome="CONFIRMED",
+                supplier_public_id="22222222-2222-4222-8222-222222222222",
+                payee_mandate_public_id="33333333-3333-4333-8333-333333333333", payee_account_mac="ab" * 32,
+                amount_pence=131_250, currency="GBP", contact_public_id="66666666-6666-4666-8666-666666666666",
+                contact_phone_mac="cd" * 32, checks=dict.fromkeys(CHECK_CODES, True),
+                spoke_to_sha256=ciphertext_digest(b"spoke-to ciphertext"), notes_sha256=None,
+                performer_public_id="44444444-4444-4444-8444-444444444444",
+                performed_at=datetime(2026, 11, 3, 10, 5, 0, 654321, tzinfo=UTC), nonce="1e" * 16)
+    base.update(overrides)
+    return CallbackTerms(**base)
+
+
+@pytest.mark.security
+def test_callback_statement_is_canonical_and_binds_every_attested_fact():
+    statement = build_callback_statement(_callback_terms())
+    body = json.loads(statement)
+    assert body["v"] == 1 and body["type"] == "paycheck.callback" and body["notes_sha256"] is None
+    assert list(body["checks"]) == sorted(CHECK_CODES) and body["performed_at"] == "2026-11-03T10:05:00.654321+00:00"
+    assert parse_callback_statement(statement)["nonce"] == "1e" * 16
+    changes = ({"outcome": "DENIED"}, {"amount_pence": 131_251}, {"currency": "EUR"}, {"payee_account_mac": "ef" * 32},
+               {"payee_mandate_public_id": "77777777-7777-4777-8777-777777777777"}, {"contact_phone_mac": "01" * 32},
+               {"checks": {**dict.fromkeys(CHECK_CODES, True), "CONFIRMED_AMOUNT": False}},
+               {"notes_sha256": ciphertext_digest(b"notes")}, {"spoke_to_sha256": ciphertext_digest(b"other")},
+               {"performer_public_id": "88888888-8888-4888-8888-888888888888"}, {"nonce": new_nonce()},
+               {"performed_at": datetime(2026, 11, 3, 10, 5, 0, 654322, tzinfo=UTC)})
+    for change in changes:
+        assert build_callback_statement(_callback_terms(**change)) != statement
+    for bad in ({"checks": dict.fromkeys(CHECK_CODES[:5], True)}, {"outcome": "MAYBE"}, {"nonce": "0"},
+                {"spoke_to_sha256": None}, {"payee_account_mac": "AB" * 32}):
+        with pytest.raises(ValueError):
+            build_callback_statement(_callback_terms(**bad))
+    assert parse_callback_statement(statement.replace(b'"v":1', b'"v":2')) is None
+    assert parse_callback_statement(b"not json") is None and parse_callback_statement(None) is None
 
 
 @pytest.mark.security

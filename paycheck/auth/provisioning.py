@@ -17,21 +17,37 @@ Controls
   ``password_change_required`` - *after* the second factor when the account keeps a confirmed authenticator
   (password reset), before enrolment when it has none (new account, MFA reset). Only the test fixtures and
   seeding tools create users without it, explicitly.
+* **Resets invalidate the password** (review round 2, B2): an MFA reset (and :meth:`reset_password_with_code`)
+  replaces the password hash with the hash of a fresh single-use **recovery code** (:mod:`paycheck.auth.recovery`)
+  that is returned once - to be shown to the administrator for out-of-band delivery - and never stored, logged or
+  audited in clear. Every administrator-issued credential (recovery codes, administrator-set passwords) expires
+  ``Settings.temporary_credential_ttl_hours`` after it was issued. A reset also clears the account's failure
+  budgets (in-session and anonymous), so its holder can sign in at once, and the change of
+  ``password_changed_at`` invalidates every device cookie of the account. The account holder is told: the audit
+  event appears under ``GET /api/auth/notices`` at their next sign-in, and the route hands an
+  :class:`~paycheck.auth.notifications.OutOfBandNotice` to the e-mail hook after commit.
+* Every signing-key revocation goes through ``ApprovalSigningService.revoke`` with its reason, so the listeners of
+  :mod:`paycheck.auth.hooks` run inside the same transaction.
 * Every change - and every refused attempt (``admin.sod.denied``) - is audited in the same transaction.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
 from psycopg import errors as pg_errors
 
 from paycheck.api.schemas import AdminUserView
+from paycheck.audit.checkpoints import isoformat_utc
 from paycheck.auth.clock import Clock
+from paycheck.auth.lockout import LoginThrottle
+from paycheck.auth.notifications import OutOfBandNotice
 from paycheck.auth.passwords import PasswordService
+from paycheck.auth.recovery import credential_expires_at, new_code
 from paycheck.auth.sessions import SessionManager
 from paycheck.auth.signing import ApprovalSigningService
 from paycheck.auth.totp import TotpService
@@ -64,7 +80,11 @@ def check_role_set(roles: Iterable[Role]) -> frozenset[Role]:
     return chosen
 
 
-def admin_view(user: UserRecord, *, now: datetime) -> AdminUserView:
+def admin_view(user: UserRecord, *, now: datetime, login_blocked_until: datetime | None = None) -> AdminUserView:
+    """``locked_until`` is the later of the in-session block (database) and any anonymous sign-in block of the
+    account in this process (``login_blocked_until``, from :meth:`UserAdministration.login_blocked_until`)."""
+    blocks = [moment for moment in (user.locked_until if user.is_locked(now) else None, login_blocked_until)
+              if moment is not None and moment > now]
     return AdminUserView(
         id=user.public_id,
         username=user.username,
@@ -72,9 +92,27 @@ def admin_view(user: UserRecord, *, now: datetime) -> AdminUserView:
         roles=sorted(user.roles, key=lambda r: r.value),
         is_active=user.is_active,
         mfa_enrolled=user.mfa_enrolled,
-        locked_until=user.locked_until if user.is_locked(now) else None,
+        locked_until=max(blocks) if blocks else None,
         created_at=user.created_at,
     )
+
+
+@dataclass(frozen=True)
+class PreparedCredential:
+    """A recovery code and its Argon2id hash, computed outside any transaction (:meth:`prepare_recovery_code`)."""
+
+    code: str = field(repr=False)
+    password_hash: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RecoveryIssued:
+    """Result of a reset that issued a recovery code. ``code`` is shown once and then forgotten."""
+
+    user: UserRecord
+    code: str = field(repr=False)
+    expires_at: datetime
+    notice: OutOfBandNotice
 
 
 class UserAdministration:
@@ -87,6 +125,8 @@ class UserAdministration:
         totp: TotpService,
         audit: AuditLog,
         clock: Clock,
+        throttle: LoginThrottle | None = None,
+        credential_ttl: timedelta = timedelta(hours=24),
     ) -> None:
         self._passwords = passwords
         self._sessions = sessions
@@ -94,6 +134,20 @@ class UserAdministration:
         self._totp = totp
         self._audit = audit
         self._clock = clock
+        self._throttle = throttle
+        self._credential_ttl = credential_ttl
+
+    # ------------------------------------------------------------------------------ credentials
+    def prepare_recovery_code(self) -> PreparedCredential:
+        """A fresh recovery code and its hash (Argon2id, through the memory gate) - call before the transaction."""
+        code = new_code()
+        return PreparedCredential(code=code, password_hash=self._passwords.hash(code))
+
+    def login_blocked_until(self, user: UserRecord, *, now: datetime) -> datetime | None:
+        """The latest anonymous sign-in block of the account in this process (administrator view)."""
+        if self._throttle is None:
+            return None
+        return self._throttle.blocked_until(self._throttle.account_key(user.username), now)
 
     # ------------------------------------------------------------------------------ queries
     @staticmethod
@@ -185,7 +239,7 @@ class UserAdministration:
         if target.is_active:
             users_repo.set_active(conn, target.user_id, False)
         revoked = self._sessions.revoke_all(conn, target.user_id, reason="deactivated", now=now)
-        key_id = self._signing.revoke(conn, target.user_id, now=now)
+        key_id = self._signing.revoke(conn, target.user_id, now=now, reason="deactivated")
         self._audit.append(conn, action="admin.user.deactivated", actor_user_id=actor_user_id, object_type="user",
                            object_id=target.public_id,
                            details={"sessions_revoked": revoked, "was_active": target.is_active})
@@ -195,23 +249,74 @@ class UserAdministration:
                                details={"signing_key_id": key_id, "reason": "deactivated"})
         return self._reload(conn, target)
 
-    def reset_mfa(self, conn: psycopg.Connection[Any], *, actor_user_id: int, target: UserRecord) -> UserRecord:
+    def reset_mfa(
+        self, conn: psycopg.Connection[Any], *, actor_user_id: int, target: UserRecord,
+        prepared: PreparedCredential | None = None,
+    ) -> RecoveryIssued:
+        """Re-provision the account: authenticator deleted, **password replaced by a single-use recovery code**
+        (returned once, for out-of-band delivery), forced change, failure budgets cleared, sessions and signing key
+        revoked. The old password no longer opens anything (review round 2, B2)."""
         if target.user_id == actor_user_id:
             raise SelfAdministrationDenied(detail="administrator attempted to reset own MFA")
+        credential = prepared or self.prepare_recovery_code()
         now = self._clock.now()
         had_authenticator = self._totp.reset(conn, target.user_id)
-        users_repo.set_must_change_password(conn, target.user_id, True)  # re-provisioning: new password, then new TOTP
-        revoked = self._sessions.revoke_all(conn, target.user_id, reason="mfa_reset", now=now)
-        key_id = self._signing.revoke(conn, target.user_id, now=now)
+        user, revoked, key_id = self._install_credential(conn, target, credential, now, reason="mfa_reset")
+        expires_at = credential_expires_at(user, self._credential_ttl)
         self._audit.append(conn, action="admin.mfa.reset", actor_user_id=actor_user_id, object_type="user",
                            object_id=target.public_id,
                            details={"had_authenticator": had_authenticator, "sessions_revoked": revoked,
-                                    "forced_change": True})
+                                    "forced_change": True, "method": "recovery_code",
+                                    "expires_at": isoformat_utc(expires_at)})
+        self._key_revoked_event(conn, actor_user_id, target, key_id, "mfa_reset")
+        notice = OutOfBandNotice(kind="mfa_reset", user_public_id=target.public_id, occurred_at=now,
+                                 details={"expires_at": isoformat_utc(expires_at)})
+        return RecoveryIssued(user=user, code=credential.code, expires_at=expires_at, notice=notice)
+
+    def reset_password_with_code(
+        self, conn: psycopg.Connection[Any], *, actor_user_id: int | None, target: UserRecord, via: str = "api",
+        prepared: PreparedCredential | None = None,
+    ) -> RecoveryIssued:
+        """Break-glass password reset that issues a recovery code instead of an administrator-chosen password; the
+        authenticator is kept, so its holder must pass TOTP before the forced change."""
+        if actor_user_id is not None and target.user_id == actor_user_id:
+            raise SelfAdministrationDenied(detail="administrator attempted to reset own password")
+        credential = prepared or self.prepare_recovery_code()
+        now = self._clock.now()
+        user, revoked, key_id = self._install_credential(conn, target, credential, now, reason="password_reset")
+        expires_at = credential_expires_at(user, self._credential_ttl)
+        self._audit.append(conn, action="admin.password.reset", actor_user_id=actor_user_id, object_type="user",
+                           object_id=target.public_id,
+                           details={"sessions_revoked": revoked, "forced_change": True, "via": via,
+                                    "method": "recovery_code", "expires_at": isoformat_utc(expires_at)})
+        self._key_revoked_event(conn, actor_user_id, target, key_id, "password_reset")
+        notice = OutOfBandNotice(kind="password_reset", user_public_id=target.public_id, occurred_at=now,
+                                 details={"expires_at": isoformat_utc(expires_at)})
+        return RecoveryIssued(user=user, code=credential.code, expires_at=expires_at, notice=notice)
+
+    def _install_credential(
+        self, conn: psycopg.Connection[Any], target: UserRecord, credential: PreparedCredential, now: datetime, *,
+        reason: str,
+    ) -> tuple[UserRecord, int, int | None]:
+        users_repo.set_password_hash(conn, target.user_id, credential.password_hash, changed_at=now)
+        users_repo.set_must_change_password(conn, target.user_id, True)
+        users_repo.reset_failures(conn, target.user_id)
+        self._forget_login_failures(target)
+        revoked = self._sessions.revoke_all(conn, target.user_id, reason=reason, now=now)
+        key_id = self._signing.revoke(conn, target.user_id, now=now, reason=reason)
+        return self._reload(conn, target), revoked, key_id
+
+    def _key_revoked_event(self, conn: psycopg.Connection[Any], actor_user_id: int | None, target: UserRecord,
+                           key_id: int | None, reason: str) -> None:
         if key_id is not None:
             self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=actor_user_id,
                                object_type="user", object_id=target.public_id,
-                               details={"signing_key_id": key_id, "reason": "mfa_reset"})
-        return self._reload(conn, target)
+                               details={"signing_key_id": key_id, "reason": reason})
+
+    def _forget_login_failures(self, target: UserRecord) -> int:
+        if self._throttle is None:
+            return 0
+        return self._throttle.forget(self._throttle.account_key(target.username))
 
     def reset_password(
         self, conn: psycopg.Connection[Any], *, actor_user_id: int | None, target: UserRecord, password: str,
@@ -231,24 +336,26 @@ class UserAdministration:
         users_repo.set_password_hash(conn, target.user_id, password_hash, changed_at=now)
         users_repo.set_must_change_password(conn, target.user_id, True)
         users_repo.reset_failures(conn, target.user_id)
+        self._forget_login_failures(target)
         revoked = self._sessions.revoke_all(conn, target.user_id, reason="password_reset", now=now)
-        key_id = self._signing.revoke(conn, target.user_id, now=now)
+        key_id = self._signing.revoke(conn, target.user_id, now=now, reason="password_reset")
         self._audit.append(conn, action="admin.password.reset", actor_user_id=actor_user_id, object_type="user",
                            object_id=target.public_id,
-                           details={"sessions_revoked": revoked, "forced_change": True, "via": via})
-        if key_id is not None:
-            self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=actor_user_id,
-                               object_type="user", object_id=target.public_id,
-                               details={"signing_key_id": key_id, "reason": "password_reset"})
+                           details={"sessions_revoked": revoked, "forced_change": True, "via": via,
+                                    "method": "issued_password",
+                                    "expires_at": isoformat_utc(now + self._credential_ttl)})
+        self._key_revoked_event(conn, actor_user_id, target, key_id, "password_reset")
         return self._reload(conn, target)
 
     def unlock(self, conn: psycopg.Connection[Any], *, actor_user_id: int, target: UserRecord) -> UserRecord:
         if target.user_id == actor_user_id:
             raise SelfAdministrationDenied(detail="administrator attempted to unlock own account")
         users_repo.reset_failures(conn, target.user_id)
+        login_counters = self._forget_login_failures(target)  # anonymous sign-in blocks of this account (this process)
         self._audit.append(conn, action="admin.user.unlocked", actor_user_id=actor_user_id, object_type="user",
                            object_id=target.public_id,
-                           details={"failures_cleared": target.failed_login_count})
+                           details={"failures_cleared": target.failed_login_count,
+                                    "login_counters_cleared": login_counters})
         return self._reload(conn, target)
 
     def record_denial(self, conn: psycopg.Connection[Any], *, actor_user_id: int, target_public_id: str | None,

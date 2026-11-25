@@ -6,15 +6,19 @@ Rules applied to every view (docs/specs/API.md, schemas.py):
 * bank details, phone numbers and e-mail addresses are masked (T21/C32) unless built by :func:`reveal_view`
   for the audited reveal endpoint;
 * approval signatures are re-verified on every read (``ApprovalView.signature_valid``: the Ed25519 signature *and*,
-  for live approvals, the rebuilt statement - :mod:`paycheck.policy.verification`);
-* the call-back panel lists only numbers **on file** for the supplier; numbers printed on the invoice or in the
-  e-mail are never offered for a call-back (T07/C13).
+  for live approvals, the rebuilt statement - :mod:`paycheck.policy.verification`), and so are call-backs
+  (``CallbackView.signature_valid`` / ``key_fingerprint``: the performer's signature and the rebuilt call-back
+  statement, :func:`paycheck.policy.records.callbacks_for`); ``callbacks_confirmed`` counts authentic ones only;
+* the call-back panel lists only numbers **on file** for the supplier - each with its status and whether its
+  verification attestation re-verifies (``CallbackContactView.signature_valid``, security review round 2, N3); only
+  VERIFIED ones whose attestation verifies may be dialled, and only those are revealed for purpose ``callback``.
+  Numbers printed on the invoice or in the e-mail are never offered for a call-back (T07/C13).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -44,6 +48,7 @@ from paycheck.banking import BankDetails
 from paycheck.contracts import REASON_CATALOG, FieldName, ProvenanceReport, ReasonCode
 from paycheck.crypto.keys import Keyring
 from paycheck.db.repositories import fetch_all, fetch_one
+from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.ingest.analysis import dmarc_policy_of
 from paycheck.ingest.fields import StoredField, load_fields
 from paycheck.interfaces import Principal
@@ -52,6 +57,7 @@ from paycheck.phone import mask_phone
 from paycheck.policy.actions import allowed_actions
 from paycheck.policy.activation import activation_verified
 from paycheck.policy.assessment import required_acknowledgements
+from paycheck.policy.contact_statement import contact_attested, contact_dialable
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import InvoiceRow
 from paycheck.policy.masking import bank_view, display_field, mandate_diff
@@ -62,6 +68,7 @@ from paycheck.policy.records import (
     approvals_for,
     callbacks_for,
     callbacks_required,
+    confirmer_exclusions,
     confirming_users,
     term_correctors,
     user_refs,
@@ -255,14 +262,46 @@ def risk_view(conn: psycopg.Connection[Any], assessment_id: int | None) -> RiskV
     )
 
 
-def contact_view(keyring: Keyring, contact: repo.ContactRow) -> CallbackContactView:
-    return CallbackContactView(id=contact.public_id, label=contact.label,
-                               phone_masked=mask_phone(repo.decrypt_phone(keyring, contact)),
-                               verified_at=contact.verified_at)
+def contact_view(conn: psycopg.Connection[Any], context: WorkflowContext, contact: repo.ContactRow,
+                 users: dict[int, UserRef] | None = None) -> CallbackContactView:
+    """A number on file with its status and re-verified attestation (N3). ``users`` may carry the proposer and
+    verifier already loaded."""
+    refs = dict(users or {})
+    missing = [u for u in (contact.proposed_by, contact.verified_by) if u is not None and u not in refs]
+    if missing:
+        refs.update(user_refs(conn, missing))
+    status = contact.status
+    try:
+        masked = mask_phone(repo.decrypt_phone(context.keyring, contact))
+    except (IntegrityFailure, ConfigurationError):  # a row planted without the key ring: shown, never dialable
+        masked = "unreadable"
+    return CallbackContactView(
+        id=contact.public_id,
+        label=contact.label,
+        phone_masked=masked,
+        status=status,  # type: ignore[arg-type]
+        source=contact.source,  # type: ignore[arg-type]
+        proposed_by=refs.get(contact.proposed_by) if contact.proposed_by is not None else None,
+        proposed_at=contact.proposed_at or contact.verified_at or datetime.min.replace(tzinfo=UTC),
+        verified_by=refs.get(contact.verified_by) if contact.verified_by is not None else None,
+        verified_at=contact.verified_at,
+        signature_valid=contact.verified_at is not None and contact_attested(conn, context, contact),
+    )
 
 
-def callback_views(conn: psycopg.Connection[Any], keyring: Keyring, callbacks: list[CallbackRow],
+def contact_views(conn: psycopg.Connection[Any], context: WorkflowContext, supplier_id: int | None) -> list[CallbackContactView]:
+    """Every call-back number of the supplier, whatever its status, oldest first."""
+    if supplier_id is None:
+        return []
+    contacts = repo.all_contacts(conn, supplier_id)
+    users = user_refs(conn, [u for c in contacts for u in (c.proposed_by, c.verified_by)])
+    return [contact_view(conn, context, c, users) for c in contacts]
+
+
+def callback_views(conn: psycopg.Connection[Any], context: WorkflowContext, callbacks: list[CallbackRow],
                    users: dict[int, UserRef]) -> list[CallbackView]:
+    """Every call-back, forged ones included - marked ``signature_valid: false`` (re-verified on every read by
+    :func:`paycheck.policy.records.callbacks_for`) and never counted in ``callbacks_confirmed``."""
     views: list[CallbackView] = []
     contacts: dict[int, CallbackContactView] = {}
     for callback in callbacks:
@@ -270,10 +309,11 @@ def callback_views(conn: psycopg.Connection[Any], keyring: Keyring, callbacks: l
             contact = repo.contact_by_id(conn, callback.contact_id)
             if contact is None:
                 continue
-            contacts[callback.contact_id] = contact_view(keyring, contact)
+            contacts[callback.contact_id] = contact_view(conn, context, contact)
         performer = users.get(callback.performed_by)
         if performer is None:
             continue
+        public_key = context.signing.public_key(conn, callback.signing_key_id) if callback.signing_key_id else None
         views.append(CallbackView(
             id=callback.public_id,
             outcome=callback.outcome,  # type: ignore[arg-type]
@@ -282,12 +322,16 @@ def callback_views(conn: psycopg.Connection[Any], keyring: Keyring, callbacks: l
             contact=contacts[callback.contact_id],
             checks={CHECKLIST_KEYS[code]: passed for code, passed in sorted(callback.checks.items()) if code in CHECKLIST_KEYS},
             invalidated=not callback.live,
+            signature_valid=callback.trusted,  # authentic, and its signer's key not revoked since (unless paid)
+            key_fingerprint=(context.signing.fingerprint(public_key) if public_key is not None
+                             else "uncertified" if callback.signing_key_id else "unsigned"),
         ))
     return views
 
 
 def approval_views(conn: psycopg.Connection[Any], context: WorkflowContext, invoice: InvoiceRow,
-                   approvals: list[ApprovalRow], users: dict[int, UserRef]) -> list[ApprovalView]:
+                   approvals: list[ApprovalRow], callbacks: list[CallbackRow],
+                   users: dict[int, UserRef]) -> list[ApprovalView]:
     signing = context.signing
     views: list[ApprovalView] = []
     for approval in approvals:
@@ -302,7 +346,7 @@ def approval_views(conn: psycopg.Connection[Any], context: WorkflowContext, invo
             decision=approval.decision,  # type: ignore[arg-type]
             approver=approver,
             signed_at=approval.signed_at,
-            signature_valid=approval_valid(conn, context, invoice, approval),
+            signature_valid=approval_valid(conn, context, invoice, approval, callbacks),
             key_fingerprint=signing.fingerprint(public_key) if public_key is not None else "uncertified",
             acknowledged=[_REASONS[c] for c in approval.acknowledged if c in _REASONS],
             invalidated=not approval.live,
@@ -327,18 +371,16 @@ def invoice_detail(conn: psycopg.Connection[Any], context: WorkflowContext, prin
                    invoice: InvoiceRow) -> InvoiceDetail:
     keyring = context.keyring
     approvals = approvals_for(conn, invoice.invoice_id)
-    callbacks = callbacks_for(conn, invoice.invoice_id)
+    callbacks = callbacks_for(conn, context, invoice.invoice_id)  # each re-verified (signature + rebuilt statement)
     users = user_refs(conn, [invoice.uploaded_by, *(a.approver_id for a in approvals), *(c.performed_by for c in callbacks)])
     supplier = supplier_refs(conn, [invoice.supplier_id]).get(invoice.supplier_id) if invoice.supplier_id else None
     stored = load_fields(conn, keyring, invoice_id=invoice.invoice_id, invoice_public_id=invoice.public_id)
     ledger, since = _ledger_mandate(conn, context, invoice.supplier_id)
     incoming = incoming_details(stored)
-    required = callbacks_required(conn, invoice_id=invoice.invoice_id, mandate_id=invoice.payee_mandate_id,
+    required = callbacks_required(conn, keyring, invoice_id=invoice.invoice_id, mandate_id=invoice.payee_mandate_id,
                                   assessment_id=invoice.current_assessment_id, hold_required=invoice.hold_required)
-    confirmed = confirming_users(callbacks, mandate_id=invoice.payee_mandate_id, amount_pence=invoice.amount_pence,
-                                 uploader=invoice.uploaded_by)
-    contacts = ([contact_view(keyring, c) for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)]
-                if invoice.supplier_id else [])
+    confirmed = confirming_users(callbacks, invoice)  # authentic ones only (round 2, N1)
+    contacts = contact_views(conn, context, invoice.supplier_id)
     reasons = top_reasons(conn, [invoice.current_assessment_id]).get(invoice.current_assessment_id or -1, [])
     summary = summary_view(invoice, supplier=supplier, uploader=users.get(invoice.uploaded_by or -1), reasons=reasons)
     return InvoiceDetail(
@@ -350,10 +392,12 @@ def invoice_detail(conn: psycopg.Connection[Any], context: WorkflowContext, prin
         mandate_diff=mandate_diff(ledger, incoming if not incoming.is_empty() or incoming.account_name else None,
                                   revealed=False, ledger_since=since),
         callback_contacts=contacts,
-        callbacks=callback_views(conn, keyring, callbacks, users),
-        approvals=approval_views(conn, context, invoice, approvals, users),
+        callbacks=callback_views(conn, context, callbacks, users),
+        approvals=approval_views(conn, context, invoice, approvals, callbacks, users),
         allowed_actions=allowed_actions(principal, invoice, approvals, callbacks,
-                                        term_correctors(conn, invoice.invoice_id)),
+                                        term_correctors(conn, invoice.invoice_id),
+                                        confirmer_exclusions(conn, invoice_id=invoice.invoice_id,
+                                                             uploaded_by=invoice.uploaded_by)),
         callbacks_required=required,
         callbacks_confirmed=len(confirmed),
         required_acknowledgements=required_acknowledgements(conn, invoice.current_assessment_id),
@@ -373,8 +417,10 @@ def reveal_view(conn: psycopg.Connection[Any], context: WorkflowContext, invoice
     incoming = incoming_details(stored)
     contacts: list[RevealedContactView] = []
     if purpose == "callback" and invoice.supplier_id is not None:
+        # Verified numbers only: VERIFIED, not retired, and the verification attestation re-verifies (N3).
         contacts = [RevealedContactView(id=c.public_id, label=c.label, phone=repo.decrypt_phone(keyring, c))
-                    for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)]
+                    for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)
+                    if contact_dialable(conn, context, c, invoice.supplier_id)]
     incoming_shown = incoming if not incoming.is_empty() or incoming.account_name else None
     response = RevealResponse(
         incoming=bank_view(incoming_shown, revealed=True),
@@ -469,7 +515,8 @@ def supplier_summary(conn: psycopg.Connection[Any], keyring: Keyring, supplier: 
     )
 
 
-def supplier_detail(conn: psycopg.Connection[Any], keyring: Keyring, supplier: repo.SupplierRow) -> SupplierDetail:
+def supplier_detail(conn: psycopg.Connection[Any], context: WorkflowContext, supplier: repo.SupplierRow) -> SupplierDetail:
+    keyring = context.keyring
     summary = supplier_summary(conn, keyring, supplier)
     mandates = repo.mandates_for(conn, supplier.supplier_id)
     users = user_refs(conn, [u for m in mandates for u in (m.proposed_by, m.activated_by)])
@@ -489,8 +536,8 @@ def supplier_detail(conn: psycopg.Connection[Any], keyring: Keyring, supplier: r
             "activated_by": activator.display_name if activator else None,
             "superseded_at": _iso(mandate.superseded_at),
         })
-    contacts = [contact_view(keyring, c) for c in repo.contacts_for(conn, supplier.supplier_id, callback_only=True)]
-    return SupplierDetail(**summary.model_dump(), contacts=contacts, mandate_history=history)
+    return SupplierDetail(**summary.model_dump(), contacts=contact_views(conn, context, supplier.supplier_id),
+                          mandate_history=history)
 
 
 def list_suppliers(conn: psycopg.Connection[Any], keyring: Keyring, *, q: str | None, page: int,

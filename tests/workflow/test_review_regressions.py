@@ -77,10 +77,11 @@ def _actions(workflow, action):
                                                 "FROM audit_event WHERE action = %s ORDER BY seq", (action,))]
 
 
-def _call_back(workflow, user, invoice_id, contact_id):
+def _call_back(workflow, user, invoice_id, contact_id, clock):
     callbacks.record_callback(workflow, user.principal(), invoice_id, contact_public_id=contact_id,
                               outcome=CallbackOutcome.CONFIRMED, spoke_to="Jo Example", checklist=ALL, notes=None,
-                              state_version=_inv(workflow, invoice_id).state_version)
+                              state_version=_inv(workflow, invoice_id).state_version, password=user.password,
+                              totp_code=user.next_totp(clock))
 
 
 def _sign(workflow, user, invoice_id, clock, stage):
@@ -223,7 +224,7 @@ def test_f2_an_approval_signed_with_a_planted_key_does_not_verify(workflow, db, 
         ).fetchone()["signing_key_id"]
         statement = build_statement(statement_terms(app, invoice, stage=2, decision="APPROVE",
                                                     assessment_id=invoice.current_assessment_id, acknowledged=required,
-                                                    approver_id=approver.user_id, signed_at=signed_at,
+                                                    callbacks=(), approver_id=approver.user_id, signed_at=signed_at,
                                                     nonce=new_nonce()))
         approval_id = app.execute(
             "INSERT INTO approval (invoice_id, stage, decision, approver_id, signing_key_id, assessment_id, statement, "
@@ -241,9 +242,10 @@ def test_f2_an_approval_signed_with_a_planted_key_does_not_verify(workflow, db, 
     assert invoice.state is InvoiceState.AUTHORISED
     with db.connection() as conn:
         stage2 = live_approval(approvals_for(conn, invoice.invoice_id), 2)
-        assert stage2 is not None and not approval_valid(conn, workflow, invoice, stage2)
+        loaded = callbacks_for(conn, workflow, invoice.invoice_id)
+        assert stage2 is not None and not approval_valid(conn, workflow, invoice, stage2, loaded)
         assert "signature_invalid" in payment_problems(conn, workflow, invoice, approvals_for(conn, invoice.invoice_id),
-                                                       callbacks_for(conn, invoice.invoice_id))
+                                                       loaded)
         shown = invoice_detail(conn, workflow, approver2.principal(), invoice).approvals
     assert [(a.stage, a.signature_valid, a.key_fingerprint) for a in shown if a.stage == 2] == [(2, False, "uncertified")]
     with pytest.raises(IntegrityFailure):  # the honest approver's routine "pay everything authorised" run
@@ -276,7 +278,7 @@ def test_f4_one_clerk_cannot_attest_their_own_payment_to_new_details(workflow, d
         account_name=FRAUD_BANK["account_name"], invoice_number="ASH-7777"))
     assert up.state is InvoiceState.HELD
     with pytest.raises(SeparationOfDutiesViolation, match="uploaded"):
-        _call_back(workflow, clerk, up.invoice_public_id, ledger.contact_public_id)
+        _call_back(workflow, clerk, up.invoice_public_id, ledger.contact_public_id, clock)
     assert _actions(workflow, "callback.denied") == [{"reason": "uploader"}]
     invoice = _inv(workflow, up.invoice_public_id)
     with _app(database) as app, pytest.raises(psycopg.errors.CheckViolation, match="uploader"), app.transaction():
@@ -285,7 +287,7 @@ def test_f4_one_clerk_cannot_attest_their_own_payment_to_new_details(workflow, d
                     "FROM supplier_contact WHERE supplier_id = %s LIMIT 1",
                     (invoice.invoice_id, invoice.payee_mandate_id, invoice.amount_pence, clerk.user_id,
                      invoice.supplier_id))
-    _call_back(workflow, clerk2, up.invoice_public_id, ledger.contact_public_id)  # one honest confirmation
+    _call_back(workflow, clerk2, up.invoice_public_id, ledger.contact_public_id, clock)  # one honest confirmation
     once = _inv(workflow, up.invoice_public_id)
     assert once.state is InvoiceState.HELD  # a payee change needs a second, independent confirmation
     with workflow.database.connection() as conn:
@@ -319,7 +321,7 @@ def test_f5_the_corrector_of_the_bank_details_cannot_be_the_checker(workflow, co
                                                               "WHERE action = 'mandate.proposed'")}
     assert proposed["proposed_by"] == mixed.user_id and actors == {mixed.user_id}
     for caller in (clerk2, approver):
-        _call_back(workflow, caller, up.invoice_public_id, ledger.contact_public_id)
+        _call_back(workflow, caller, up.invoice_public_id, ledger.contact_public_id, clock)
     _sign(workflow, clerk, up.invoice_public_id, clock, 1)
     with pytest.raises(SeparationOfDutiesViolation, match="corrected"):
         _sign(workflow, mixed, up.invoice_public_id, clock, 2)

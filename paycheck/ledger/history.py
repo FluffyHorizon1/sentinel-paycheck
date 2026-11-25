@@ -118,11 +118,15 @@ def history_for(
     incoming_payee: BankDetails | None,
     exclude_invoice_id: int | None = None,
     mandate_verified: Callable[[repo.MandateRow], bool] | None = None,
+    contact_verified: Callable[[repo.ContactRow], bool] | None = None,
 ) -> SupplierHistory:
     """Everything the feature builder may know about ``supplier_id`` at ``as_of`` (see the module docstring).
 
     * prior invoices: the last :data:`MAX_PRIORS` non-rejected invoices with an amount, most recent first, each
       with the blind index of its payee account (never plaintext);
+    * the ledger's phone numbers: call-back numbers *verified* before ``as_of`` and not retired then - and, when
+      ``contact_verified`` is given, only those whose verification attestation verifies (security review round 2, N3:
+      a pending or planted number must not make the invoice's phone look "known");
     * active mandate *as of* ``as_of`` (activated before it, not yet superseded), decrypted in memory - unless
       ``mandate_verified`` rejects it (its signed activation does not verify, finding F1): then the supplier is
       treated as having **no** verified mandate (feature ``no_active_mandate``, rule R2 holds);
@@ -141,6 +145,8 @@ def history_for(
     priors, producers = _prior_invoices(conn, supplier_id, as_of, exclude_invoice_id)
     phones: list[str] = []
     for contact in repo.contacts_for(conn, supplier_id, as_of=as_of):
+        if contact_verified is not None and not contact_verified(contact):
+            continue
         e164 = normalise_phone(repo.decrypt_phone(keyring, contact))
         if e164 is not None and e164 not in phones:
             phones.append(e164)

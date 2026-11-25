@@ -152,6 +152,8 @@ services:
       PAYCHECK_ALLOWED_ORIGINS: ${PAYCHECK_PUBLIC_ORIGIN:-https://localhost:8443}
       # Trust X-Forwarded-For/-Proto from the proxy's fixed address only (uvicorn --proxy-headers).
       FORWARDED_ALLOW_IPS: ${PAYCHECK_PROXY_IP:-172.30.80.10}
+      # Bounds glibc's per-thread malloc arenas so freed Argon2 blocks cannot pile up per worker thread beyond the gate.
+      MALLOC_ARENA_MAX: "2"
     secrets:
       - db_app_url
       - db_tls_cert
@@ -178,7 +180,11 @@ services:
         read_only: true
         bind: {create_host_path: true}
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+      # Upload spool (auth round 2, B6): the edge streams uploads, and Starlette spools each multipart body beyond
+      # 1 MiB here; the middleware admits PAYCHECK_UPLOAD_MAX_CONCURRENT (4) at once x 13 MiB = 52 MiB, plus slack.
+      # tmpfs pages count against mem_limit, as does the Argon2 budget (4 x 64 MiB); the API refuses to start in
+      # production when the two exceed half of mem_limit (paycheck.auth.argon2gate.memory_budget_problems).
+      - /tmp:rw,noexec,nosuid,nodev,size=96m,mode=1777
     networks:
       proxy_net: {}
       backend: {}
@@ -187,6 +193,8 @@ services:
       migrate: {condition: service_completed_successfully}
       parser: {condition: service_healthy}
     pids_limit: 256
+    # 1 GiB = baseline (~150 MiB) + Argon2 budget (256 MiB, argon2_memory_budget_mib) + upload spool (<= 96 MiB tmpfs)
+    # + headroom: concurrent logins can no longer OOM-kill the API (round 1: 12 logins -> +705 MiB).
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 1.0
@@ -251,7 +259,9 @@ services:
       - proxy_tls_cert
       - proxy_tls_key
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+      # pid file only (auth round 2, B6): request bodies stay in memory (JSON <= client_body_buffer_size) or are
+      # streamed (uploads), and responses never spill (proxy_max_temp_file_size 0), so no client can fill it.
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
     networks:
       edge: {}
       proxy_net:

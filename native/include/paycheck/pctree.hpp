@@ -11,6 +11,10 @@
 //   * Total: every input is either rejected with a ParseError or yields a Model whose evaluation
 //     terminates (child ids strictly increase along every path) and never reads out of bounds
 //     (every index is range-checked at parse time; evaluation then needs no checks).
+//   * Finite: a model is accepted only if its static worst-case output bound (output_bound(), identical to
+//     paycheck.ml.model_format.output_bound) is <= kMaxOutputBound, so for every finite input the raw output,
+//     the final output, the bias and every contribution are finite. valid_prediction() and the bool result of
+//     predict_batch() re-check this at score time (defence in depth; the C ABI fails closed on a violation).
 //   * No echo: ParseError::message is a static string; input bytes never appear in diagnostics.
 //   * Locale-independent number parsing (std::from_chars); the strtod fallback can only reject, never
 //     misread, under a foreign LC_NUMERIC.
@@ -58,7 +62,10 @@ inline constexpr std::size_t kMaxTokens = 8;
 inline constexpr std::size_t kMinNodeRecordBytes = 20;  // "node 0 -1 0 -1 -1 0\n"
 inline constexpr std::size_t kMinCalRecordBytes = 8;    // "cal 0 0\n"
 inline constexpr double kEulerGamma = 0.5772156649015329;  // == numpy.euler_gamma
-inline constexpr const char* kVersion = "pctree/1 libpaycheck_scorer/1.0.0";
+// Upper limit for output_bound(): below FLT_MAX (3.4e38) and 278 decimal orders below DBL_MAX, at least 17 orders
+// above any model the PayCheck exporter produces (docs/specs/MODEL_FORMAT.md, "Output bound").
+inline constexpr double kMaxOutputBound = 1e30;
+inline constexpr const char* kVersion = "pctree/1 libpaycheck_scorer/1.1.0";
 
 enum class Kind : std::uint8_t { kRandomForest = 0, kGradientBoosting = 1, kIsolationForest = 2 };
 
@@ -132,6 +139,13 @@ inline bool inputs_finite(const double* x, std::size_t n) noexcept {
   return true;
 }
 
+// A usable prediction: finite raw output and a final output in [0, 1] (NaN fails both tests). Always true for a
+// model accepted by the parser (output bound); checked again at score time so that a violated invariant can
+// never surface as a silently saturated 0 or 1.
+[[nodiscard]] inline bool valid_prediction(const Prediction& p) noexcept {
+  return std::isfinite(p.raw) && p.value >= 0.0 && p.value <= 1.0;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Model
 // ------------------------------------------------------------------------------------------------
@@ -176,15 +190,17 @@ class Model {
     return contributions_impl<RoundOnTheFly>(x, contrib);
   }
 
-  // X is row-major (rows x n_features()), all finite; writes rows final values.
+  // X is row-major (rows x n_features()), all finite; writes rows final values. Returns whether every row gave a
+  // valid_prediction() (always true for a parsed model; the C ABI fails closed otherwise).
   //
   // Tree-major over blocks of kBatchBlock rows: one tree's nodes stay cache-resident while the block's rows
   // traverse it (large forests do not fit in L2, so row-major traversal is memory-bound). Each row still
   // accumulates init + v_0 + v_1 + ... in tree order, in out[r] itself (no allocation), so every value is
   // bit-identical to predict(row).value.
-  void predict_batch(const double* x, std::size_t rows, double* out) const noexcept {
+  [[nodiscard]] bool predict_batch(const double* x, std::size_t rows, double* out) const noexcept {
     const std::size_t n = names_.size();
     const double init = (kind_ == Kind::kGradientBoosting) ? base_score_ : 0.0;
+    bool valid = true;
     for (std::size_t start = 0; start < rows; start += kBatchBlock) {
       const std::size_t end = std::min(rows, start + kBatchBlock);
       for (std::size_t r = start; r < end; ++r) out[r] = init;
@@ -192,8 +208,13 @@ class Model {
         const double* values = tree.values.data();
         for (std::size_t r = start; r < end; ++r) out[r] += values[leaf_index<RoundOnTheFly>(tree, x + r * n)];
       }
-      for (std::size_t r = start; r < end; ++r) out[r] = finish(out[r]).value;
+      for (std::size_t r = start; r < end; ++r) {
+        const Prediction p = finish(out[r]);
+        valid = valid && valid_prediction(p);
+        out[r] = p.value;
+      }
     }
+    return valid;
   }
 
  private:
@@ -288,6 +309,32 @@ class Model {
   std::vector<double> cal_y_;
   std::vector<Tree> trees_;
 };
+
+// Static worst-case output bound W (docs/specs/MODEL_FORMAT.md, "Output bound"): with I_t the number of internal
+// nodes of tree t and M_t the largest |value| over all of its nodes (internal nodes included),
+//
+//     W = |base_score|;  for t = 0 .. T-1:  W = W + (2 * I_t + 1) * M_t      (binary64, in tree order)
+//
+// For every input, |raw accumulator| <= |base| + sum M_t, |bias| <= |base| + sum M_t and, because a root-to-leaf
+// path has at most I_t edges each contributing |v_child - v_node| <= 2 M_t, sum_f |contrib_f| <= sum 2 I_t M_t;
+// all three are <= W, and so is every partial sum. The float32-rounded inputs only select branches and never
+// enter the arithmetic, so the bound holds for every input. Each step is one rounded multiply and one rounded
+// add (FMA contraction is forbidden, -ffp-contract=off): paycheck.ml.model_format.output_bound performs exactly
+// these operations, so both parsers reach the same verdict bit for bit. max() of absolute values is exact.
+[[nodiscard]] inline double output_bound(const Model& model) noexcept {
+  double bound = std::fabs(model.base_score());
+  for (const Tree& tree : model.trees()) {
+    std::size_t internal = 0;
+    double largest = 0.0;
+    for (std::size_t i = 0; i < tree.nodes.size(); ++i) {
+      if (tree.nodes[i].feature >= 0) ++internal;
+      largest = std::max(largest, std::fabs(tree.values[i]));
+    }
+    const double scale = static_cast<double>(2U * internal + 1U);  // <= 65,535: exact
+    bound = bound + scale * largest;
+  }
+  return bound;
+}
 
 // ------------------------------------------------------------------------------------------------
 // Parser
@@ -686,6 +733,10 @@ inline bool parse_impl(std::string_view text, std::size_t expected_features,
   for (std::size_t t = 0; t < n_tr; ++t) {
     if (!validate_tree(m.trees_[t], m.kind_, n_feat, tree_lines[t], err)) return false;
   }
+#if !defined(PAYCHECK_PCTREE_UNSAFE_NO_OUTPUT_BOUND_FOR_TESTING)
+  // NaN-safe form: a NaN bound (impossible, every value is finite here) would be rejected as well.
+  if (!(output_bound(m) <= kMaxOutputBound)) return fail(err, 0, "worst-case model output exceeds the output bound");
+#endif
   if (expected_names != nullptr) {
     if (expected_names->size() != n_feat) return fail(err, 0, "feature count does not match the expected schema");
     for (std::size_t i = 0; i < n_feat; ++i) {

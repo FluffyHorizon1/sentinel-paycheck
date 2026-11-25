@@ -58,11 +58,12 @@ class SupplierRow:
     is_sole_trader: bool
     status: str
     created_at: datetime
+    created_by: int | None = None  # never a call-back confirmer for this supplier (round 2, N3)
 
 
 _SUPPLIER_COLUMNS = sql.SQL(
     "s.supplier_id, s.public_id::text AS public_id, s.legal_name, s.trading_name, s.companies_house_number, "
-    "s.vat_number, s.is_sole_trader, s.status, s.created_at"
+    "s.vat_number, s.is_sole_trader, s.status, s.created_at, s.created_by"
 )
 _SUPPLIER_BY_ID = sql.SQL("SELECT {c} FROM supplier s WHERE s.supplier_id = %s").format(c=_SUPPLIER_COLUMNS)
 _SUPPLIER_BY_ID_LOCK = sql.SQL("SELECT {c} FROM supplier s WHERE s.supplier_id = %s FOR UPDATE").format(c=_SUPPLIER_COLUMNS)
@@ -90,6 +91,7 @@ def _supplier(row: dict[str, Any] | None) -> SupplierRow | None:
         is_sole_trader=bool(row["is_sole_trader"]),
         status=row["status"],
         created_at=row["created_at"],
+        created_by=row.get("created_by"),
     )
 
 
@@ -109,7 +111,7 @@ def insert_supplier(
         "INSERT INTO supplier (public_id, legal_name, trading_name, companies_house_number, vat_number, is_sole_trader, "
         "created_at, created_by) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s) "
         "RETURNING supplier_id, public_id::text AS public_id, legal_name, trading_name, companies_house_number, "
-        "vat_number, is_sole_trader, status, created_at",
+        "vat_number, is_sole_trader, status, created_at, created_by",
         (new_public_id(), legal_name, trading_name, companies_house_number, vat_number, is_sole_trader, created_at,
          created_by),
     )
@@ -192,6 +194,16 @@ def all_sender_addresses(conn: psycopg.Connection[Any], *, as_of: datetime | Non
 
 
 # =============================================================================================== contacts
+# Call-back number life cycle (security review round 2, N3; migration 0014): proposed PENDING_VERIFICATION (its
+# proposer, time, stated source and encrypted note), VERIFIED once its signed verification record exists
+# (paycheck.policy.contact_statement - another user, or the owner-run ledger import), RETIRED once retired (final).
+# Only a VERIFIED number whose attestation verifies may be dialled; ``supplier_contact_guard`` keeps the rest
+# immutable.
+CONTACT_SOURCES = frozenset({"SIGNED_CONTRACT", "OFFICIAL_WEBSITE", "PUBLIC_DIRECTORY", "PRIOR_VERIFIED_CORRESPONDENCE",
+                             "OTHER"})
+IMPORT_SOURCE = "HISTORICAL_IMPORT"
+
+
 @dataclass(frozen=True)
 class ContactRow:
     contact_id: int
@@ -201,21 +213,46 @@ class ContactRow:
     phone_ct: bytes
     phone_bidx: bytes
     is_callback_number: bool
-    verified_at: datetime
+    verified_at: datetime | None
     retired_at: datetime | None
+    source: str = "OTHER"
+    source_note_ct: bytes | None = None
+    proposed_by: int | None = None
+    proposed_at: datetime | None = None
+    verified_by: int | None = None
+    retired_by: int | None = None
+
+    @property
+    def status(self) -> str:
+        """``RETIRED``, ``VERIFIED`` or ``PENDING_VERIFICATION`` (whether the attestation *verifies* is a separate,
+        cryptographic question: :func:`paycheck.policy.contact_statement.contact_problems`)."""
+        if self.retired_at is not None:
+            return "RETIRED"
+        return "VERIFIED" if self.verified_at is not None else "PENDING_VERIFICATION"
 
 
 _CONTACT_COLUMNS = sql.SQL(
     "c.contact_id, c.public_id::text AS public_id, c.supplier_id, c.label, c.phone_ct, c.phone_bidx, "
-    "c.is_callback_number, c.verified_at, c.retired_at"
+    "c.is_callback_number, c.verified_at, c.retired_at, c.source, c.source_note_ct, c.proposed_by, c.proposed_at, "
+    "c.verified_by, c.retired_by"
 )
 _CONTACTS_FOR = sql.SQL(
     "SELECT {c} FROM supplier_contact c WHERE c.supplier_id = %(s)s AND (NOT %(cb)s OR c.is_callback_number) "
+    "AND c.verified_at IS NOT NULL "
     "AND (CASE WHEN %(as_of)s::timestamptz IS NULL THEN c.retired_at IS NULL "
     "          ELSE c.verified_at < %(as_of)s AND (c.retired_at IS NULL OR c.retired_at >= %(as_of)s) END) "
     "ORDER BY c.contact_id"
 ).format(c=_CONTACT_COLUMNS)
+_ALL_CONTACTS = sql.SQL(
+    "SELECT {c} FROM supplier_contact c WHERE c.supplier_id = %(s)s AND (NOT %(cb)s OR c.is_callback_number) "
+    "ORDER BY c.contact_id"
+).format(c=_CONTACT_COLUMNS)
+_CONTACTS_WITH_PHONE = sql.SQL(
+    "SELECT {c} FROM supplier_contact c WHERE c.phone_bidx = %s AND c.retired_at IS NULL ORDER BY c.contact_id"
+).format(c=_CONTACT_COLUMNS)
 _CONTACT_BY_PUBLIC_ID = sql.SQL("SELECT {c} FROM supplier_contact c WHERE c.public_id = %s::uuid").format(c=_CONTACT_COLUMNS)
+_CONTACT_BY_PUBLIC_ID_LOCK = sql.SQL(
+    "SELECT {c} FROM supplier_contact c WHERE c.public_id = %s::uuid FOR UPDATE").format(c=_CONTACT_COLUMNS)
 _CONTACT_BY_ID = sql.SQL("SELECT {c} FROM supplier_contact c WHERE c.contact_id = %s").format(c=_CONTACT_COLUMNS)
 
 
@@ -232,10 +269,16 @@ def _contact(row: dict[str, Any] | None) -> ContactRow | None:
         is_callback_number=bool(row["is_callback_number"]),
         verified_at=row["verified_at"],
         retired_at=row["retired_at"],
+        source=str(row["source"]),
+        source_note_ct=bytes(row["source_note_ct"]) if row["source_note_ct"] is not None else None,
+        proposed_by=row["proposed_by"],
+        proposed_at=row["proposed_at"],
+        verified_by=row["verified_by"],
+        retired_by=row["retired_by"],
     )
 
 
-def add_contact(
+def insert_contact(
     conn: psycopg.Connection[Any],
     keyring: Keyring,
     *,
@@ -243,26 +286,36 @@ def add_contact(
     label: str,
     phone: str,
     contact_name: str | None,
-    verified_by: int | None,
-    verified_at: datetime,
+    source: str,
+    source_note: str | None,
+    proposed_by: int | None,
+    proposed_at: datetime,
     is_callback_number: bool = True,
 ) -> ContactRow:
-    """Add a verified contact. The number is stored only as ciphertext + blind index (never plaintext)."""
+    """Insert a call-back number PENDING_VERIFICATION. The number is stored only as ciphertext + blind index (never
+    plaintext); the proposer's note of where it was found is encrypted too (AAD bound to the row). Source
+    ``HISTORICAL_IMPORT`` (no proposer, no note) is accepted from the owner role only (migration 0014)."""
     e164 = normalise_phone(phone)
     bidx = phone_index(keyring, phone)
     if e164 is None or bidx is None:
         raise ValidationFailed("The phone number is not a valid UK or international number.")
+    if source not in CONTACT_SOURCES and source != IMPORT_SOURCE:
+        raise ValidationFailed("Unknown source for a call-back number.")
     public_id = new_public_id()
     phone_ct = encrypt_field(keyring, e164, FieldContext("supplier_contact", "phone_ct", public_id))
     name_ct = (encrypt_field(keyring, contact_name, FieldContext("supplier_contact", "contact_name_ct", public_id))
                if contact_name else None)
+    note_ct = (encrypt_field(keyring, source_note, FieldContext("supplier_contact", "source_note_ct", public_id))
+               if source_note else None)
     row = fetch_one(
         conn,
-        "INSERT INTO supplier_contact (public_id, supplier_id, label, contact_name_ct, phone_ct, phone_bidx, "
-        "is_callback_number, verified_at, verified_by) VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s) "
-        "RETURNING contact_id, public_id::text AS public_id, supplier_id, label, phone_ct, phone_bidx, "
-        "is_callback_number, verified_at, retired_at",
-        (public_id, supplier_id, label, name_ct, phone_ct, bidx, is_callback_number, verified_at, verified_by),
+        sql.SQL(
+            "INSERT INTO supplier_contact AS c (public_id, supplier_id, label, contact_name_ct, phone_ct, phone_bidx, "
+            "is_callback_number, source, source_note_ct, proposed_by, proposed_at) "
+            "VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {c}"
+        ).format(c=_CONTACT_COLUMNS),
+        (public_id, supplier_id, label, name_ct, phone_ct, bidx, is_callback_number, source, note_ct, proposed_by,
+         proposed_at),
     )
     contact = _contact(row)
     if contact is None:  # pragma: no cover
@@ -270,15 +323,46 @@ def add_contact(
     return contact
 
 
+def mark_contact_verified(conn: psycopg.Connection[Any], contact_id: int, *, verified_by: int | None,
+                          verified_at: datetime) -> bool:
+    """PENDING_VERIFICATION -> VERIFIED, after its verification record was inserted (``supplier_contact_guard``
+    accepts the change only with a matching record)."""
+    return execute(conn, "UPDATE supplier_contact SET verified_at = %s, verified_by = %s "
+                         "WHERE contact_id = %s AND verified_at IS NULL AND retired_at IS NULL",
+                   (verified_at, verified_by, contact_id)) == 1
+
+
+def retire_contact(conn: psycopg.Connection[Any], keyring: Keyring, contact: ContactRow, *, retired_by: int,
+                   at: datetime, reason: str) -> bool:
+    """-> RETIRED (final). The reason is encrypted (AAD bound to the row) and never audited."""
+    reason_ct = encrypt_field(keyring, reason, FieldContext("supplier_contact", "retire_reason_ct", contact.public_id))
+    return execute(conn, "UPDATE supplier_contact SET retired_at = %s, retired_by = %s, retire_reason_ct = %s "
+                         "WHERE contact_id = %s AND retired_at IS NULL",
+                   (at, retired_by, reason_ct, contact.contact_id)) == 1
+
+
 def contacts_for(conn: psycopg.Connection[Any], supplier_id: int, *, callback_only: bool = False,
                  as_of: datetime | None = None) -> list[ContactRow]:
-    """Live contacts (not retired; with ``as_of``: verified before it and not retired before it)."""
+    """VERIFIED numbers not retired (with ``as_of``: verified strictly before it and not retired before it). Whether
+    each one's attestation verifies is the caller's check (:mod:`paycheck.policy.contact_statement`)."""
     rows = fetch_all(conn, _CONTACTS_FOR, {"s": supplier_id, "cb": callback_only, "as_of": as_of})
     return [c for c in (_contact(r) for r in rows) if c is not None]
 
 
-def contact_by_public_id(conn: psycopg.Connection[Any], public_id: str) -> ContactRow | None:
-    return _contact(fetch_one(conn, _CONTACT_BY_PUBLIC_ID, (public_id,)))
+def all_contacts(conn: psycopg.Connection[Any], supplier_id: int, *, callback_only: bool = True) -> list[ContactRow]:
+    """Every number of the supplier, whatever its status, oldest first (the views show each with its status)."""
+    rows = fetch_all(conn, _ALL_CONTACTS, {"s": supplier_id, "cb": callback_only})
+    return [c for c in (_contact(r) for r in rows) if c is not None]
+
+
+def contacts_with_phone(conn: psycopg.Connection[Any], phone_bidx: bytes) -> list[ContactRow]:
+    """Unretired numbers of any supplier with this blind index (duplicate and cross-supplier checks)."""
+    rows = fetch_all(conn, _CONTACTS_WITH_PHONE, (phone_bidx,))
+    return [c for c in (_contact(r) for r in rows) if c is not None]
+
+
+def contact_by_public_id(conn: psycopg.Connection[Any], public_id: str, *, for_update: bool = False) -> ContactRow | None:
+    return _contact(fetch_one(conn, _CONTACT_BY_PUBLIC_ID_LOCK if for_update else _CONTACT_BY_PUBLIC_ID, (public_id,)))
 
 
 def contact_by_id(conn: psycopg.Connection[Any], contact_id: int) -> ContactRow | None:
@@ -474,18 +558,57 @@ def account_used_by_other_supplier(conn: psycopg.Connection[Any], account_bidx: 
     return bool(row and row["used"])
 
 
-def mandate_paid_before(conn: psycopg.Connection[Any], mandate_id: int, *, excluding_invoice_id: int | None) -> bool:
-    """Has money ever been paid to this mandate - another BATCHED invoice (historical imports included) or batch item
-    for it? ``False`` makes an ACTIVE payee *unproven* (policy P-2, ``UNPROVEN_MANDATE``)."""
-    row = fetch_one(
+PAID_PROOF_CANDIDATES = 100  # batch items examined per mandate; beyond that the mandate is treated as unproven
+
+
+def mandate_paid_before(conn: psycopg.Connection[Any], keyring: Keyring, mandate_id: int, *,
+                        excluding_invoice_id: int | None) -> bool:
+    """Has money provably been paid to this mandate? ``False`` makes an ACTIVE payee *unproven* (policy P-2,
+    ``UNPROVEN_MANDATE``: the payment is held for two independent call-backs).
+
+    Only evidence the application's database role cannot fabricate counts (security review round 2, variant A):
+
+    * a BATCHED **historical import** paying the mandate - such invoices are written only by the owner role
+      (``historical_import_guard``, DB-9: ``paycheck_app`` can neither insert one nor change an invoice's ``source``);
+    * an item of a **payment batch whose manifest signature verifies** under the export key of the key ring
+      (:func:`paycheck.export.manifest.verify_manifest`) and whose canonical manifest is that batch's and lists this
+      item - its invoice, this mandate's public id, its ``payee_mac`` and amount.
+
+    An uploaded invoice in state BATCHED, or a ``payment_batch_item`` / ``payment_batch`` row as such, proves nothing:
+    the application role can write a batch with a garbage signature. ``excluding_invoice_id`` (the invoice being
+    assessed) never proves its own mandate. At most :data:`PAID_PROOF_CANDIDATES` items are examined (in batch order);
+    a mandate whose proof lies beyond them is treated as unproven - the fail-safe direction (more call-backs, never
+    fewer). The SQL ``payee_changing`` (migration 0013) mirrors only what SQL can check."""
+    from paycheck.export.manifest import MANIFEST_TYPE, MANIFEST_VERSION, parse_manifest, verify_manifest  # cycle
+
+    row = fetch_one(conn, "SELECT EXISTS (SELECT 1 FROM invoice i WHERE i.payee_mandate_id = %s "
+                          "AND i.source = 'HISTORICAL_IMPORT' AND i.state = 'BATCHED') AS paid", (mandate_id,))
+    if row and row["paid"]:
+        return True
+    candidates = fetch_all(
         conn,
-        "SELECT EXISTS (SELECT 1 FROM invoice i WHERE i.payee_mandate_id = %(m)s AND i.state = 'BATCHED' "
-        "AND (%(i)s::bigint IS NULL OR i.invoice_id <> %(i)s)) "
-        "OR EXISTS (SELECT 1 FROM payment_batch_item b WHERE b.mandate_id = %(m)s "
-        "AND (%(i)s::bigint IS NULL OR b.invoice_id <> %(i)s)) AS paid",
-        {"m": mandate_id, "i": excluding_invoice_id},
+        "SELECT b.public_id::text AS batch, b.manifest, b.signature, b.signing_key_id, i.public_id::text AS invoice, "
+        "m.public_id::text AS mandate, encode(m.account_bidx, 'hex') AS payee_mac, item.amount_pence "
+        "FROM payment_batch_item item JOIN payment_batch b ON b.batch_id = item.batch_id "
+        "JOIN invoice i ON i.invoice_id = item.invoice_id JOIN bank_mandate m ON m.mandate_id = item.mandate_id "
+        "WHERE item.mandate_id = %(m)s AND (%(x)s::bigint IS NULL OR item.invoice_id <> %(x)s) "
+        "ORDER BY b.batch_id, item.invoice_id LIMIT %(n)s",
+        {"m": mandate_id, "x": excluding_invoice_id, "n": PAID_PROOF_CANDIDATES},
     )
-    return bool(row and row["paid"])
+    for candidate in candidates:
+        manifest = bytes(candidate["manifest"])
+        if not verify_manifest(keyring, str(candidate["signing_key_id"]), manifest, bytes(candidate["signature"])):
+            continue
+        body = parse_manifest(manifest)
+        if (body is None or body.get("v") != MANIFEST_VERSION or body.get("type") != MANIFEST_TYPE
+                or body.get("batch_id") != candidate["batch"] or not isinstance(body.get("items"), list)):
+            continue
+        listed = {"invoice": candidate["invoice"], "mandate": candidate["mandate"],
+                  "payee_mac": candidate["payee_mac"], "amount_pence": int(candidate["amount_pence"])}
+        if any(isinstance(item, dict) and all(item.get(key) == value for key, value in listed.items())
+               for item in body["items"]):
+            return True
+    return False
 
 
 def decrypt_mandate(keyring: Keyring, mandate: MandateRow) -> BankDetails:
@@ -524,6 +647,14 @@ def activate_mandate(conn: psycopg.Connection[Any], mandate_id: int, *, activate
 def reject_mandate(conn: psycopg.Connection[Any], mandate_id: int) -> bool:
     return execute(conn, "UPDATE bank_mandate SET status = 'REJECTED' WHERE mandate_id = %s AND status = 'PROPOSED'",
                    (mandate_id,)) == 1
+
+
+def reject_never_paid_mandate(conn: psycopg.Connection[Any], mandate_id: int) -> bool:
+    """PROPOSED or ACTIVE -> REJECTED after a DENIED call-back (round 2, N5). The caller has established that an
+    ACTIVE mandate was never paid; ``mandate_rejection_guard`` (0014) refuses it for one with any payment and without
+    a signed DENIED call-back. Nothing is re-activated in its place."""
+    return execute(conn, "UPDATE bank_mandate SET status = 'REJECTED' WHERE mandate_id = %s "
+                         "AND status IN ('PROPOSED', 'ACTIVE')", (mandate_id,)) == 1
 
 
 def mandates_by_ids(conn: psycopg.Connection[Any], mandate_ids: Iterable[int]) -> dict[int, MandateRow]:

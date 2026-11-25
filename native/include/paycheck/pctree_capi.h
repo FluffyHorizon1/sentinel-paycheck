@@ -5,8 +5,12 @@
  *   - Inputs are validated before use: NULL pointers, a stale/foreign handle, a feature count that differs
  *     from the model's, size overflow in rows * n, and NaN/infinite feature values are reported as
  *     negative status codes; nothing is computed in that case.
- *   - Output buffers are written only on PC_OK and are sized by the caller from the *model*
- *     (pc_model_num_features), never from untrusted data.
+ *   - Outputs are validated before they are returned: a non-finite raw output, bias or contribution, or a
+ *     final output outside [0, 1], is PC_ERR_NON_FINITE_OUTPUT. The parser's output bound makes this
+ *     impossible for any model it accepts; the check is defence in depth, so a violated invariant fails
+ *     closed instead of surfacing as a saturated probability of 0 or 1.
+ *   - Output buffers are written only on PC_OK (results are computed into private scratch memory first) and
+ *     are sized by the caller from the *model* (pc_model_num_features), never from untrusted data.
  *   - A loaded model is immutable: concurrent calls on the same handle are safe; pc_model_free must not
  *     race with other calls on that handle.
  *   - Error text written to `err` is a fixed description plus a record number; it never echoes model bytes.
@@ -34,7 +38,8 @@ extern "C" {
 #define PC_ERR_BAD_HANDLE (-2)    /* the handle is not a live model handle */
 #define PC_ERR_DIMENSION (-3)     /* n differs from the model's feature count, or rows * n overflows */
 #define PC_ERR_NON_FINITE (-4)    /* a feature value is NaN or infinite */
-#define PC_ERR_INTERNAL (-5)      /* unexpected internal failure */
+#define PC_ERR_INTERNAL (-5)      /* unexpected internal failure (including out of memory for scratch space) */
+#define PC_ERR_NON_FINITE_OUTPUT (-6) /* the model produced a non-finite or out-of-range output (never written) */
 
 #define PC_KIND_RF 0
 #define PC_KIND_GB 1
@@ -69,7 +74,7 @@ PC_API size_t pc_model_num_features(void* model) PC_NOEXCEPT;
 /* PC_KIND_* of a live handle, or PC_ERR_BAD_HANDLE. */
 PC_API int pc_model_kind(void* model) PC_NOEXCEPT;
 
-/* Static version string, e.g. "pctree/1 libpaycheck_scorer/1.0.0". */
+/* Static version string, e.g. "pctree/1 libpaycheck_scorer/1.1.0" (1.1.0: output bound, PC_ERR_NON_FINITE_OUTPUT). */
 PC_API const char* pc_version(void) PC_NOEXCEPT;
 
 #ifdef __cplusplus

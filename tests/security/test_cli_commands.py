@@ -93,15 +93,19 @@ def test_user_create_and_audit_commands(database, settings, tmp_path, capsys):
 
 
 @pytest.mark.db
-def test_user_reset_password_forces_a_change_and_revokes_sessions_and_key(database, settings, tmp_path, capsys):
+def test_user_reset_password_issues_a_one_time_code_and_revokes_sessions_and_key(database, settings, capsys, caplog):
+    import logging
     from datetime import UTC, datetime
 
     from paycheck.auth.core import SecurityCore
+    from paycheck.auth.recovery import canonical_code
     from paycheck.auth.sessions import client_fingerprint
     from paycheck.contracts import Role
     from paycheck.db import Database
     from paycheck.db.repositories import users as users_repo
+    from paycheck.errors import InvalidCredentials
 
+    caplog.set_level(logging.DEBUG)
     db = Database(database.app_dsn, min_size=1, max_size=2)
     try:
         core = SecurityCore.build(settings, db)
@@ -115,23 +119,37 @@ def test_user_reset_password_forces_a_change_and_revokes_sessions_and_key(databa
             now = datetime.now(UTC)
             issued = core.sessions.issue(conn, user_id=user.user_id, stage="mfa_verified",
                                          client_hash=client_fingerprint("ua"), now=now, mfa_verified_at=now)
-        temporary_password = "Quartz-Lantern-Meadow-77"  # gitleaks:allow - fictional test password
-        temporary = tmp_path / "temporary-password"
-        temporary.write_text(temporary_password + "\n")
-        temporary.chmod(0o600)
-        args = ["user", "reset-password", "--username", "forgetful.user", "--password-file", str(temporary)]
+        args = ["user", "reset-password", "--username", "forgetful.user"]
         assert main(args, context=CliContext(settings_factory=lambda: settings)) == EXIT_OK
-        assert _json_out(capsys)["forced_change"] is True
+        captured = capsys.readouterr()
+        printed = json.loads(captured.out.strip().splitlines()[-1])
+        code = printed["recovery_code"]
+        assert printed["forced_change"] is True and canonical_code(code) == code and printed["recovery_code_expires_at"]
+        assert code not in captured.err and code not in caplog.text  # stdout, once - nowhere else
         with db.transaction() as conn:
             fresh = users_repo.get_by_id(conn, user.user_id)
-            assert fresh.must_change_password and core.passwords.verify(fresh.password_hash, temporary_password)
+            assert fresh.must_change_password and core.passwords.verify(fresh.password_hash, code)
+            assert not core.passwords.verify(fresh.password_hash, own)  # the old password is gone
             assert core.signing.active_key(conn, user.user_id) is None
             assert core.sessions.authenticate(conn, issued.token, client_hash=client_fingerprint("ua"),
                                               now=datetime.now(UTC)) is None
-            actions = [r["action"] for r in conn.execute("SELECT action FROM audit_event ORDER BY seq")]
+            rows = conn.execute("SELECT action, convert_from(payload, 'UTF8') AS p FROM audit_event ORDER BY seq").fetchall()
+        actions = [r["action"] for r in rows]
         assert "admin.password.reset" in actions and "auth.signing_key.revoked" in actions
-        missing = ["user", "reset-password", "--username", "nobody.here", "--password-file", str(temporary)]
+        assert all(code not in r["p"] for r in rows)  # never audited in clear
+        assert '"method":"recovery_code"' in next(r["p"] for r in rows if r["action"] == "admin.password.reset")
+        # The code opens one sign-in; the old password none.
+        signed_in = core.authenticator.login(username="forgetful.user", password=code.lower(), user_agent="ua",
+                                             presented_token=None)
+        assert signed_in.issued.stage == "password_change_required"
+        with pytest.raises(InvalidCredentials):
+            core.authenticator.login(username="forgetful.user", password=code, user_agent="ua", presented_token=None)
+        with pytest.raises(InvalidCredentials):
+            core.authenticator.login(username="forgetful.user", password=own, user_agent="ua", presented_token=None)
+        missing = ["user", "reset-password", "--username", "nobody.here"]
         assert main(missing, context=CliContext(settings_factory=lambda: settings)) == EXIT_ERROR
+        with pytest.raises(SystemExit):  # an administrator-chosen temporary password is no longer accepted
+            main([*args, "--password-file", "/dev/null"], context=CliContext(settings_factory=lambda: settings))
     finally:
         db.close()
 

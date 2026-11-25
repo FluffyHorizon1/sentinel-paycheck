@@ -32,8 +32,8 @@ from collections.abc import Sequence
 from functools import cache
 from typing import TYPE_CHECKING, Any, Final
 
-from paycheck.document.layout import PageText, Word, normalise_word
-from paycheck.document.limits import MAX_WORDS_PER_PAGE, SANDBOX_PATH
+from paycheck.document.layout import PageText, Word, normalise_word, unskew_box
+from paycheck.document.limits import MAX_WORDS_PER_PAGE, OCR_MAX_RENDER_PIXELS, SANDBOX_PATH
 
 if TYPE_CHECKING:  # pragma: no cover
     from PIL import Image
@@ -56,6 +56,10 @@ class OcrFailed(Exception):
 
 class OcrBudgetExceeded(Exception):
     """Not enough of the worker's time budget remains to OCR."""
+
+
+class OcrTooManyWords(Exception):
+    """A region sheet reached the word bound: some of its words may not have been read."""
 
 
 @cache
@@ -93,6 +97,51 @@ def estimate_skew(gray: Image.Image, *, max_angle: float = 5.0) -> float:
     best = max((float(a) for a in range(-int(max_angle), int(max_angle) + 1)), key=score)
     fine = [best + step / 5 for step in range(-5, 6)]
     return max(fine, key=score)
+
+
+BACKGROUND_REDUCE: Final = 4  # background estimated on a 4x reduced image ...
+BACKGROUND_WINDOW: Final = 9  # ... as the local maximum over 9 x 9 reduced pixels (~36 px: wider than any stroke)
+
+
+def flatten_background(gray: Image.Image) -> Image.Image:
+    """Lift a tinted background to white: every pixel moves up by ``255 - local background``.
+
+    Tesseract binarises with one global (Otsu) threshold. A region cropped from a page - white margin, grey or coloured
+    panel, dark text - has three levels, and the threshold can fall between paper and panel, turning the panel into a
+    solid block: measured, no word read on black text over a 170-grey panel, which a person reads easily. The local
+    background is the local maximum (text strokes are thinner than the window), so a panel becomes white, text keeps
+    its contrast against it, and white paper is unchanged.
+    """
+    from PIL import Image as PILImage
+    from PIL import ImageChops, ImageFilter
+
+    if min(gray.size) < 2 * BACKGROUND_REDUCE:
+        return gray
+    background = gray.reduce(BACKGROUND_REDUCE).filter(ImageFilter.MaxFilter(BACKGROUND_WINDOW))
+    background = background.resize(gray.size, PILImage.Resampling.BILINEAR)
+    return ImageChops.add(gray, ImageChops.invert(background))
+
+
+def estimate_orientation(gray: Image.Image) -> float:
+    """The rotation (degrees, 0 <= a < 180, PIL convention, canvas expanded) that makes text lines horizontal.
+
+    The deskew criterion (variance of the horizontal projection profile) over the half circle - 3 degree steps, then
+    1 degree around the best - for content turned beyond :func:`deskew`'s +/-5 degrees: a pasted image drawn at an
+    angle. Lines read the same way up at ``a`` and ``a + 180``, so callers try both.
+    """
+    from PIL import Image as PILImage
+
+    small = gray.copy()
+    small.thumbnail((400, 400))
+    ink = small.point(lambda v: 255 if v < 160 else 0)
+
+    def score(angle: float) -> float:
+        rotated = ink.rotate(angle, resample=PILImage.Resampling.NEAREST, expand=True, fillcolor=0)
+        profile = list(rotated.resize((1, rotated.height), PILImage.Resampling.BOX).tobytes())
+        return statistics.pvariance(profile) if len(profile) > 1 else 0.0
+
+    best = max((float(a) for a in range(0, 180, 3)), key=score)
+    return max((best + step for step in (-2.0, -1.0, 0.0, 1.0, 2.0)), key=score) % 180.0
 
 
 def deskew(gray: Image.Image) -> tuple[Image.Image, float]:
@@ -227,3 +276,66 @@ def ocr_crops(crops: Sequence[Image.Image], *, deadline: float) -> list[tuple[st
         conf = math.exp(sum(math.log(max(w.conf, 1e-4)) for w in words) / len(words)) if words else 0.0
         results.append((" ".join(w.text for w in words), conf))
     return results
+
+
+SHEET_PAD: Final = 24  # white margin around a stacked region sheet, px
+SHEET_GAP: Final = 48  # white gap between stacked regions, px (words are assigned to a region by their centre)
+
+
+def ocr_regions(crops: Sequence[Image.Image], *, deadline: float) -> list[list[Word]]:
+    """OCR rendered page regions exactly like OCR'd pages; the words of each crop in that crop's own pixel frame.
+
+    Each crop has its background lifted to white (:func:`flatten_background`: a pasted panel is often tinted) and is
+    deskewed and noise-gated on its own (:func:`deskew`, :func:`denoise` - a pasted scan can be skewed although the
+    page is not); then the crops are stacked into sheets of at most ``OCR_MAX_RENDER_PIXELS`` and read
+    with the page configuration (``--psm 3``): one tesseract start per sheet, where a page-sized canvas per region
+    costs about twice as much (measured: 0.34 s vs 0.17 s for one bank-details image). A word belongs to the crop its
+    centre lies in (crops are separated by :data:`SHEET_GAP`); boxes are rotated back out of the deskewed frame
+    (:func:`~paycheck.document.layout.unskew_box`: the box always contains the rotated original) and clamped to it.
+    """
+    from PIL import Image as PILImage
+
+    prepared: list[tuple[Image.Image, float]] = []
+    for crop in crops:
+        gray, angle = deskew(flatten_background(crop.convert("L")))
+        prepared.append((denoise(gray), angle))
+    def size(members: Sequence[int]) -> tuple[int, int]:
+        return (max(prepared[k][0].width for k in members) + 2 * SHEET_PAD,
+                sum(prepared[k][0].height for k in members) + SHEET_GAP * (len(members) - 1) + 2 * SHEET_PAD)
+
+    sheets: list[list[int]] = []
+    current: list[int] = []
+    for k in range(len(prepared)):
+        width, height = size([*current, k])
+        if current and width * height > OCR_MAX_RENDER_PIXELS:
+            sheets.append(current)
+            current = [k]
+        else:
+            current.append(k)
+    if current:
+        sheets.append(current)
+    found: list[list[Word]] = [[] for _ in crops]
+    for members in sheets:
+        sheet = PILImage.new("L", size(members), 255)
+        tops: list[int] = []
+        y = SHEET_PAD
+        for k in members:
+            sheet.paste(prepared[k][0], (SHEET_PAD, y))
+            tops.append(y)
+            y += prepared[k][0].height + SHEET_GAP
+        read = _words(_run(sheet, PAGE_CONFIG, deadline))
+        if len(read) >= MAX_WORDS_PER_PAGE:
+            raise OcrTooManyWords("region sheet reached the word bound")
+        for word, _, _ in read:
+            for k, top in zip(members, tops, strict=True):
+                gray, angle = prepared[k]
+                if not top - SHEET_GAP / 2 <= word.cy < top + gray.height + SHEET_GAP / 2:
+                    continue
+                box = unskew_box((word.x0 - SHEET_PAD, word.top - top, word.x1 - SHEET_PAD, word.bottom - top),
+                                 gray.width, gray.height, angle)
+                x0, y0 = max(0.0, min(gray.width, box[0])), max(0.0, min(gray.height, box[1]))
+                x1, y1 = max(0.0, min(gray.width, box[2])), max(0.0, min(gray.height, box[3]))
+                if x1 > x0 and y1 > y0:
+                    found[k].append(Word(word.text, x0, y0, x1, y1, word.conf))
+                break
+    return found

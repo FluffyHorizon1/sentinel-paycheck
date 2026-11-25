@@ -28,11 +28,12 @@ transaction, with the invoice row locked):
    incoming details become a new proposal, the behavioural history sees no mandate (R2) - and
    ``security.signature_invalid`` is appended.
 
-   Policy floor P-2 (finding F3): an invoice whose payee is an ACTIVE mandate that has **never been paid** (no
-   other BATCHED invoice or batch item for it; historical imports count) is held too, with reason
-   ``UNPROVEN_MANDATE`` that the checker must acknowledge. That catches supplier-page (manual/onboarding)
-   activations and ghost suppliers at their first payment. P-1 and P-2 holds need two independent call-backs
-   (finding F4, :mod:`paycheck.policy.records`).
+   Policy floor P-2 (finding F3): an invoice whose payee is an ACTIVE mandate that has **never been paid** is held
+   too, with reason ``UNPROVEN_MANDATE`` that the checker must acknowledge. "Paid" means a BATCHED historical import
+   or an item of a payment batch whose manifest signature verifies (round 2, variant A:
+   :func:`paycheck.ledger.repository.mandate_paid_before`) - never an invoice state or batch row the application
+   role could write. That catches supplier-page (manual/onboarding) activations and ghost suppliers at their first
+   payment. P-1 and P-2 holds need two independent, signed call-backs (findings F4/N1, :mod:`paycheck.policy.records`).
 
    Mandates proposed while an operator corrects fields are attributed to that operator (``proposer_id``, F5).
 4. An e-mail vouches only for its own attachments (finding F9): when the provenance report lists attachment
@@ -81,6 +82,7 @@ from paycheck.ledger.matching import MatchMethod, match_supplier
 from paycheck.policy.activation import activation_problems, activation_verified
 from paycheck.policy.assessment import persist_assessment, supersede_assessment
 from paycheck.policy.audit_events import AuditEvents
+from paycheck.policy.contact_statement import contact_attested
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import InvoiceRow, check_transition
 from paycheck.risk import assess
@@ -245,7 +247,9 @@ def resolve_payee(
             active = None
 
     def verified_active(mandate: repo.MandateRow) -> PayeeResolution:
-        unproven = not repo.mandate_paid_before(conn, mandate.mandate_id, excluding_invoice_id=invoice.invoice_id)
+        # P-2: "paid" only by a historical import or a batch whose manifest signature verifies (round 2, variant A).
+        unproven = not repo.mandate_paid_before(conn, context.keyring, mandate.mandate_id,
+                                                excluding_invoice_id=invoice.invoice_id)
         return PayeeResolution(mandate.mandate_id, "active", False, unproven=unproven)
 
     if incoming.is_empty():
@@ -323,7 +327,8 @@ def assess_invoice(
                           proposer_id=proposer_id)
     history = history_for(conn, context.keyring, supplier_id, as_of=invoice.submitted_at,
                           incoming_payee=None if incoming.is_empty() else incoming, exclude_invoice_id=invoice.invoice_id,
-                          mandate_verified=lambda mandate: activation_verified(conn, context, mandate))
+                          mandate_verified=lambda mandate: activation_verified(conn, context, mandate),
+                          contact_verified=lambda contact: contact_attested(conn, context, contact))
     invoice_context = InvoiceContext(submitted_at=invoice.submitted_at, local_timezone=context.settings.timezone,
                                      high_value_threshold_pence=context.settings.high_value_threshold_pence)
     features = build_features(provenance=provenance, extraction=extraction, history=history, context=invoice_context)

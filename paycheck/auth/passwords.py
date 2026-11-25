@@ -10,6 +10,15 @@ Hashing
   current parameters, so an unknown username costs the same Argon2 work as a wrong password and response
   timing does not reveal whether an account exists (OWASP Authentication Cheat Sheet, "account enumeration").
 * Comparison of the derived tag is performed inside libargon2 in constant time.
+* **Bounded memory** (review round 2, B3): every computation - hash, verification, dummy verification - runs
+  inside the process-wide :class:`paycheck.auth.argon2gate.Argon2Gate`, which reserves its memory cost first
+  (``503 SERVICE_BUSY`` + ``Retry-After`` when the budget stays exhausted). Parameters read from a *stored* hash
+  are checked against :func:`paycheck.auth.argon2gate.within_ceiling` before anything is computed: a hash planted
+  with ``m=4 GiB`` (database writer) is treated as invalid and costs exactly one dummy verification.
+
+Parameters (``Settings.password_hash``): Argon2id ``m=64 MiB, t=3, p=4`` - RFC 9106's second recommended option,
+above OWASP's minimum equivalence classes (``m=19 MiB, t=2`` / ``m=46 MiB, t=1``). The gate, not weaker
+parameters, is the answer to memory exhaustion; see docs/handoff/auth-round2.md for the throughput arithmetic.
 
 Policy (NIST SP 800-63B rev. 4)
 -------------------------------
@@ -32,6 +41,7 @@ bugs in downstream systems; this is an input-validity rule, not a composition ru
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import unicodedata
@@ -39,11 +49,14 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from argon2 import PasswordHasher, Type
+from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
+from paycheck.auth.argon2gate import Argon2Gate, process_gate, within_ceiling
 from paycheck.config import Argon2Params
 from paycheck.errors import ConfigurationError, ValidationFailed
+
+logger = logging.getLogger("paycheck.auth")
 
 PASSWORD_MAX_LENGTH = 1024
 BLOCKLIST_PATH = Path(__file__).resolve().parent / "data" / "common_passwords.txt"
@@ -169,9 +182,10 @@ class PasswordPolicy:
 
 
 class PasswordService:
-    """Argon2id hashing + policy, configured from ``Settings``."""
+    """Argon2id hashing + policy, configured from ``Settings``; all Argon2 work passes the memory gate."""
 
-    def __init__(self, params: Argon2Params, *, min_length: int, blocklist: frozenset[str] | None = None) -> None:
+    def __init__(self, params: Argon2Params, *, min_length: int, blocklist: frozenset[str] | None = None,
+                 gate: Argon2Gate | None = None) -> None:
         self._hasher = PasswordHasher(
             time_cost=params.time_cost,
             memory_cost=params.memory_cost_kib,
@@ -180,25 +194,57 @@ class PasswordService:
             salt_len=16,
             type=Type.ID,
         )
+        self.gate = gate if gate is not None else process_gate()
+        self.cost_kib = params.memory_cost_kib  # memory of one computation with the configured parameters
         self.policy = PasswordPolicy(min_length=min_length, blocklist=blocklist)
         # Dummy hash with the *current* parameters: verifying against it costs exactly what a real
         # verification costs, which equalises timing for unknown / locked / inactive accounts.
-        self._dummy_hash = self._hasher.hash(secrets.token_urlsafe(32))
+        with self.gate.admit(self.cost_kib):
+            self._dummy_hash = self._hasher.hash(secrets.token_urlsafe(32))
 
     def hash(self, password: str) -> str:
-        return self._hasher.hash(normalise_password(password))
+        with self.gate.admit(self.cost_kib):
+            return self._hasher.hash(normalise_password(password))
+
+    def verification_cost_kib(self, stored_hash: str | None) -> int:
+        """Memory a :meth:`verify` against ``stored_hash`` will reserve (the configured cost for anything that
+        will be replaced by the dummy verification) - for callers that admit a whole flow up front."""
+        params = self._stored_params(stored_hash)
+        return params[0] if params is not None else self.cost_kib
 
     def verify(self, stored_hash: str | None, password: str) -> bool:
-        """Constant-work verification. ``stored_hash=None`` runs the dummy verification and returns ``False``."""
+        """Constant-work verification. ``stored_hash=None`` - or a stored hash that is malformed or whose
+        parameters exceed the ceiling - runs the dummy verification and returns ``False``."""
         candidate = normalise_password(password)
-        if stored_hash is None:
-            self._verify(self._dummy_hash, candidate)
+        params = self._stored_params(stored_hash)
+        if stored_hash is None or params is None:
+            with self.gate.admit(self.cost_kib):
+                self._verify(self._dummy_hash, candidate)
             return False
-        return self._verify(stored_hash, candidate)
+        with self.gate.admit(params[0]):
+            return self._verify(stored_hash, candidate)
 
     def burn(self, password: str) -> None:
         """Spend one dummy verification (for code paths that must not consult the real hash)."""
-        self._verify(self._dummy_hash, normalise_password(password))
+        with self.gate.admit(self.cost_kib):
+            self._verify(self._dummy_hash, normalise_password(password))
+
+    def _stored_params(self, stored_hash: str | None) -> tuple[int, int, int] | None:
+        """``(memory_kib, time_cost, parallelism)`` of a stored hash that may be computed, else ``None``."""
+        if stored_hash is None:
+            return None
+        try:
+            params = extract_parameters(stored_hash)
+        except (InvalidHashError, ValueError):
+            logger.error("stored password hash is malformed; treated as invalid")
+            return None
+        if params.type is not Type.ID or not within_ceiling(self.gate, memory_kib=params.memory_cost,
+                                                            time_cost=params.time_cost,
+                                                            parallelism=params.parallelism):
+            logger.error("stored password hash parameters are outside the permitted ceiling; treated as invalid "
+                         "(m=%d t=%d p=%d)", params.memory_cost, params.time_cost, params.parallelism)
+            return None
+        return params.memory_cost, params.time_cost, params.parallelism
 
     def _verify(self, stored_hash: str, candidate: str) -> bool:
         try:

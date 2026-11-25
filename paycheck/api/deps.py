@@ -29,8 +29,12 @@ Guarantees
   ``403 PASSWORD_CHANGE_REQUIRED``; only session, logout and :func:`require_account_holder` (password change)
   are reachable.
 * Guards are marked (``__paycheck_guard__``) so :func:`verify_route_guards` can refuse to start an application
-  in which an ``/api`` route lacks a guard or deviates from ``paycheck.auth.rbac.ROUTE_PERMISSIONS`` /
-  ``STAGE_ROUTES``.
+  in which an ``/api`` route lacks a guard, deviates from ``paycheck.auth.rbac.ROUTE_PERMISSIONS`` /
+  ``STAGE_ROUTES``, or - round 2 - is listed in none of ``ROUTE_PERMISSIONS``, ``STAGE_ROUTES`` and
+  ``PUBLIC_ROUTES`` (fail closed: a new route needs its RBAC row before the application starts).
+* For unsafe requests the session has already been resolved, and its CSRF header checked against the stored MAC,
+  by :class:`paycheck.api.middleware.SecurityMiddleware` *before the body was read*; :func:`optional_session`
+  reuses that result (one lookup per request).
 * :func:`client_address` is the client resolved by the middleware behind ``Settings.trusted_proxies``
   (rightmost untrusted ``X-Forwarded-For`` hop); rate limits key on it, audit events record its network only.
 """
@@ -44,12 +48,13 @@ from fastapi import FastAPI, Request, Response
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
-from paycheck.api.middleware import CSRF_EXEMPT, CSRF_HEADER, SAFE_METHODS
+from paycheck.api.middleware import CSRF_EXEMPT, CSRF_HEADER, SAFE_METHODS, SESSION_STATE_KEY
 from paycheck.api.schemas import SessionInfo, UserInfo
 from paycheck.audit.chain import ChainedAuditLog
 from paycheck.audit.pii import check_string
 from paycheck.auth.clock import Clock
 from paycheck.auth.core import SecurityCore
+from paycheck.auth.devices import DeviceCookie
 from paycheck.auth.network import network_label, rate_limit_key
 from paycheck.auth.rbac import PUBLIC_ROUTES, ROUTE_PERMISSIONS, STAGE_ROUTES, Permission, has_permission, normalise_route
 from paycheck.auth.sessions import (
@@ -72,7 +77,7 @@ from paycheck.interfaces import AuditValue, Principal
 GUARD_ATTRIBUTE = "__paycheck_guard__"
 FORCED_CHANGE_STAGE = "password_change_required"
 Guard = tuple[str, frozenset[str]]
-_SESSION_STATE = "paycheck_session"
+_SESSION_STATE = SESSION_STATE_KEY  # set by the middleware for unsafe requests, by optional_session otherwise
 
 
 # ----------------------------------------------------------------------------------------- services
@@ -124,6 +129,11 @@ def user_agent(request: Request) -> str | None:
 
 def session_token(request: Request) -> str | None:
     return request.cookies.get(get_settings(request).cookie_name)
+
+
+def device_cookie(request: Request) -> str | None:
+    """The browser's device cookie (``Settings.device_cookie_name``), if any (see paycheck.auth.devices)."""
+    return request.cookies.get(get_settings(request).device_cookie_name)
 
 
 # ----------------------------------------------------------------------------------------- sessions
@@ -295,6 +305,13 @@ def clear_session_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(settings.cookie_name, path="/", secure=True, httponly=True, samesite="strict")
 
 
+def set_device_cookie(response: Response, settings: Settings, cookie: DeviceCookie | None) -> None:
+    """``__Host-`` device cookie: Secure, HttpOnly, SameSite=Strict, Path=/, no Domain, ``Max-Age`` = validity."""
+    if cookie is not None:
+        response.set_cookie(settings.device_cookie_name, cookie.value, max_age=cookie.max_age_seconds, secure=True,
+                            httponly=True, samesite="strict", path="/")
+
+
 def user_info(user: UserRecord) -> UserInfo:
     return UserInfo(id=user.public_id, username=user.username, display_name=user.display_name,
                     roles=sorted(user.roles, key=lambda r: r.value))
@@ -372,6 +389,12 @@ def verify_route_guards(app: FastAPI, *, expected_routes: frozenset[tuple[str, s
             key = (method, normalise_route(path))
             seen.add(key)
             if key in PUBLIC_ROUTES:
+                continue
+            if key not in ROUTE_PERMISSIONS and key not in STAGE_ROUTES:
+                # Fail closed (round 2): an unlisted route would pass with *any* guard - even a pre-MFA stage guard
+                # on a money route. Every /api route needs its row in paycheck.auth.rbac first.
+                problems.append(f"{method} {path} is not listed in paycheck.auth.rbac "
+                                "(ROUTE_PERMISSIONS, STAGE_ROUTES or PUBLIC_ROUTES)")
                 continue
             if not guards:
                 problems.append(f"{method} {path} has no access guard (use require_permission)")

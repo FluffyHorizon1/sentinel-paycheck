@@ -14,8 +14,9 @@ ledger import, the key ring - that activated it. The statement is canonical JSON
 ``proposer``      proposer public id (``null`` for an import)
 ``activator``     activator public id, or ``"ledger-import"``
 ``evidence``      stage 2 of an invoice: ``{"invoice", "stage2_statement_sha256"}``; the supplier page:
-                  ``{"callbacks": [...]}`` (the live CONFIRMED call-backs recorded against the mandate - usually none,
-                  which is why policy P-2 holds its first payment for two call-backs); an import: ``{"import": ...}``
+                  ``{"callbacks": [...]}`` (the live, authentic CONFIRMED call-backs recorded against the mandate -
+                  usually none, which is why policy P-2 holds its first payment for two call-backs); an import:
+                  ``{"import": ...}``
 ``activated_at``  ISO-8601 UTC with microseconds (identical to ``bank_mandate.activated_at``)
 ``nonce``         128 random bits
 ================  ==============================================================================================
@@ -24,10 +25,11 @@ ledger import, the key ring - that activated it. The statement is canonical JSON
 signature (users through :func:`paycheck.policy.signatures.user_signature_valid` - key ownership, validity window,
 certificate; imports against the key ring), the statement **rebuilt from the current mandate, supplier and users**
 and byte-compared (only nonce and evidence are taken from the stored bytes, and the evidence is then checked
-against the database: the invoice, its live stage-2 signature by the activator and its independent call-backs, or
-the listed call-backs). Export refuses a batch whose payee mandate fails; ingestion treats such a mandate as no
-verified mandate. A single UPDATE with the application's database credentials therefore no longer yields a payable
-mandate: it cannot produce the signature.
+against the database: the invoice, its live stage-2 signature by the activator and the call-backs that stage-2
+statement commits to - two independent, authentic confirmations - or the listed call-backs, each authentic).
+Export refuses a batch whose payee mandate fails; ingestion treats such a mandate as no verified mandate. A single
+UPDATE with the application's database credentials therefore no longer yields a payable mandate: it cannot produce
+the signature - neither the activator's nor, since security review round 2 (N1), the call-back performers'.
 """
 
 from __future__ import annotations
@@ -45,14 +47,21 @@ from paycheck.auth.signing import MANDATE_ACTIVATION_DOMAIN
 from paycheck.canonical import canonical_json
 from paycheck.crypto import signing as crypto_signing
 from paycheck.crypto.keys import Keyring
-from paycheck.db.repositories import execute, fetch_all, fetch_one
+from paycheck.db.repositories import execute, fetch_one
 from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.policy.context import WorkflowContext
-from paycheck.policy.records import approvals_for, callbacks_for, confirming_users, live_approval
+from paycheck.policy.invoice_state import get_invoice_by_id
+from paycheck.policy.records import (
+    approvals_for,
+    callbacks_for,
+    callbacks_for_mandate,
+    counts_towards,
+    live_approval,
+)
 from paycheck.policy.signatures import sign_as_user, user_signature_valid
-from paycheck.policy.statement import NONCE_RE, format_timestamp, new_nonce
+from paycheck.policy.statement import NONCE_RE, committed_callbacks, format_timestamp, new_nonce
 
 ACTIVATION_DOMAIN: Final = MANDATE_ACTIVATION_DOMAIN  # b"PAYCHECK-MANDATE-ACTIVATION-V1" (security core)
 ACTIVATION_TYPE: Final = "paycheck.mandate-activation"
@@ -178,38 +187,47 @@ def _import_signature_valid(keyring: Keyring, key_id: str, statement: bytes, sig
     return crypto_signing.verify(public_key, ACTIVATION_DOMAIN, statement, signature)
 
 
-def _invoice_evidence_problems(conn: psycopg.Connection[Any], mandate: repo.MandateRow, activator_id: int,
-                               evidence: dict[str, Any]) -> list[str]:
+def _invoice_evidence_problems(conn: psycopg.Connection[Any], context: WorkflowContext, mandate: repo.MandateRow,
+                               activator_id: int, evidence: dict[str, Any]) -> list[str]:
     """Stage-2 evidence: the invoice pays this mandate, its live stage-2 signature is the activator's and is the one
-    named, the activator was not a confirmer and two independent users (not the uploader) confirmed by call-back."""
+    named, and the call-backs that stage-2 statement commits to (version 2: the activator's signature over its digest
+    fixes them) are two authentic confirmations of this mandate and amount by two independent users - neither the
+    uploader nor the activator (security review round 2, N1: a forged call-back row counts for nothing)."""
     if set(evidence) != {"invoice", "stage2_statement_sha256"}:
         return ["activation_evidence"]
-    row = fetch_one(conn, "SELECT invoice_id, payee_mandate_id, amount_pence, uploaded_by FROM invoice "
-                          "WHERE public_id::text = %s AND source = 'UPLOAD'", (str(evidence["invoice"]),))
+    row = fetch_one(conn, "SELECT invoice_id, payee_mandate_id FROM invoice WHERE public_id::text = %s "
+                          "AND source = 'UPLOAD'", (str(evidence["invoice"]),))
     if row is None or row["payee_mandate_id"] != mandate.mandate_id:
         return ["activation_evidence"]
-    stage2 = live_approval(approvals_for(conn, int(row["invoice_id"])), 2)
+    invoice = get_invoice_by_id(conn, int(row["invoice_id"]))
+    stage2 = live_approval(approvals_for(conn, invoice.invoice_id), 2)
     if (stage2 is None or stage2.approver_id != activator_id
             or not hmac.compare_digest(stage2.statement_sha256.hex(), str(evidence["stage2_statement_sha256"]))):
         return ["activation_evidence"]
-    # The call-backs as they were when the invoice was authorised (a number retired since does not undo them).
-    confirmers = confirming_users(callbacks_for(conn, int(row["invoice_id"])), mandate_id=mandate.mandate_id,
-                                  amount_pence=row["amount_pence"], uploader=row["uploaded_by"], as_made=True)
+    committed = set(committed_callbacks(stage2.statement) or ())
+    # Numbers on file as of the sign-off (a number retired since does not undo a confirmation relied on). Liveness is
+    # not required here: after AUTHORISED nothing legitimate invalidates a call-back, and a mandate's activation must
+    # not become revocable by whoever can set invalidated_at (the invoice's own export still requires live ones).
+    relied = [c for c in callbacks_for(conn, context, invoice.invoice_id)
+              if c.statement_digest in committed
+              and counts_towards(c, invoice, valid_at=stage2.signed_at, require_live=False)]
+    confirmers = {c.performed_by for c in relied}
     if len(confirmers) < 2 or activator_id in confirmers:
         return ["activation_callbacks"]
     return []
 
 
-def _callback_evidence_problems(conn: psycopg.Connection[Any], mandate: repo.MandateRow,
+def _callback_evidence_problems(conn: psycopg.Connection[Any], context: WorkflowContext, mandate: repo.MandateRow,
                                 evidence: dict[str, Any]) -> list[str]:
+    """Supplier-page evidence: every listed call-back is an authentic CONFIRMED call-back of this mandate."""
     listed = evidence.get("callbacks")
     if set(evidence) != {"callbacks"} or not isinstance(listed, list) or not all(isinstance(c, str) for c in listed):
         return ["activation_evidence"]
     if not listed:
         return []
-    rows = fetch_all(conn, "SELECT public_id::text AS id FROM callback_verification WHERE mandate_id = %s "
-                           "AND outcome = 'CONFIRMED' AND public_id::text = ANY(%s)", (mandate.mandate_id, listed))
-    return [] if len(rows) == len(set(listed)) else ["activation_evidence"]
+    authentic = {c.public_id for c in callbacks_for_mandate(conn, context, mandate.mandate_id)
+                 if c.signature_valid and c.outcome == "CONFIRMED"}
+    return [] if set(listed) <= authentic else ["activation_evidence"]
 
 
 def activation_problems(conn: psycopg.Connection[Any], context: WorkflowContext, mandate: repo.MandateRow) -> list[str]:
@@ -259,9 +277,9 @@ def activation_problems(conn: psycopg.Connection[Any], context: WorkflowContext,
         if set(evidence) != {"import"}:
             problems.append("activation_evidence")
     elif "invoice" in evidence and activation.activator_id is not None:
-        problems += _invoice_evidence_problems(conn, mandate, activation.activator_id, evidence)
+        problems += _invoice_evidence_problems(conn, context, mandate, activation.activator_id, evidence)
     else:
-        problems += _callback_evidence_problems(conn, mandate, evidence)
+        problems += _callback_evidence_problems(conn, context, mandate, evidence)
     return sorted(set(problems))
 
 

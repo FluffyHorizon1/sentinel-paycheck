@@ -55,6 +55,14 @@ def _approve(workflow, user, invoice_id, clock, *, stage, decision=ApprovalDecis
     return _invoice(workflow, invoice_id)
 
 
+def _callback(workflow, user, invoice_id, clock, *, contact, state_version, outcome=CallbackOutcome.CONFIRMED,
+              checklist=ALL_CHECKS, spoke_to="Jo Example", notes=None):
+    """A call-back with step-up: every outcome is the performer's signed attestation (security review round 2, N1)."""
+    callbacks.record_callback(workflow, user.principal(), invoice_id, contact_public_id=contact, outcome=outcome,
+                              spoke_to=spoke_to, checklist=checklist, notes=notes, state_version=state_version,
+                              password=user.password, totp_code=user.next_totp(clock))
+
+
 def _required(workflow, invoice_id):
     from paycheck.policy.assessment import required_acknowledgements
 
@@ -114,27 +122,20 @@ def test_bank_change_is_held_verified_by_callback_and_activates_the_new_mandate(
     with pytest.raises(StateConflict):  # a held invoice cannot be signed off before the call-back
         _approve(workflow, clerk, result.invoice_public_id, clock, stage=1)
     with pytest.raises(ValidationFailed):  # CONFIRMED needs every checklist item
-        callbacks.record_callback(workflow, clerk2.principal(), result.invoice_public_id,
-                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                                  spoke_to="Jo Example", checklist=ALL_CHECKS.model_copy(update={"confirmed_amount": False}),
-                                  notes=None, state_version=invoice.state_version)
-    callbacks.record_callback(workflow, clerk2.principal(), result.invoice_public_id,
-                              contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                              spoke_to="Jo Example", checklist=ALL_CHECKS, notes="Confirmed new account by phone",
-                              state_version=invoice.state_version)
+        _callback(workflow, clerk2, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+                  checklist=ALL_CHECKS.model_copy(update={"confirmed_amount": False}), state_version=invoice.state_version)
+    _callback(workflow, clerk2, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+              notes="Confirmed new account by phone", state_version=invoice.state_version)
     once = _invoice(workflow, result.invoice_public_id)
     assert once.state is InvoiceState.HELD  # new payee: a second, independent confirmation is required (F4)
     with pytest.raises(SeparationOfDutiesViolation):  # the same person cannot confirm twice ...
-        callbacks.record_callback(workflow, clerk2.principal(), result.invoice_public_id,
-                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
+        _callback(workflow, clerk2, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+                  state_version=once.state_version)
     with pytest.raises(SeparationOfDutiesViolation):  # ... and the uploader cannot confirm at all
-        callbacks.record_callback(workflow, clerk.principal(), result.invoice_public_id,
-                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
-    callbacks.record_callback(workflow, approver2.principal(), result.invoice_public_id,
-                              contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                              spoke_to="Sam Example", checklist=ALL_CHECKS, notes=None, state_version=once.state_version)
+        _callback(workflow, clerk, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+                  state_version=once.state_version)
+    _callback(workflow, approver2, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+              spoke_to="Sam Example", state_version=once.state_version)
     assert _invoice(workflow, result.invoice_public_id).state is InvoiceState.VERIFIED
 
     _approve(workflow, clerk, result.invoice_public_id, clock, stage=1)
@@ -178,10 +179,9 @@ def test_fraudulent_bank_change_denied_on_callback_rejects_invoice_and_mandate(w
         account_name=FRAUD_BANK["account_name"], invoice_number="ASH-1050"))
     assert result.state is InvoiceState.HELD
     invoice = _invoice(workflow, result.invoice_public_id)
-    callbacks.record_callback(workflow, clerk.principal(), result.invoice_public_id,
-                              contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.DENIED,
-                              spoke_to="Jo Example", checklist=ALL_CHECKS.model_copy(update={"confirmed_sort_code": False}),
-                              notes=None, state_version=invoice.state_version)
+    _callback(workflow, clerk, result.invoice_public_id, clock, contact=ledger.contact_public_id,
+              outcome=CallbackOutcome.DENIED, checklist=ALL_CHECKS.model_copy(update={"confirmed_sort_code": False}),
+              state_version=invoice.state_version)
     rejected = _invoice(workflow, result.invoice_public_id)
     assert rejected.state is InvoiceState.REJECTED
     with workflow.database.connection() as conn:
@@ -201,9 +201,8 @@ def test_callback_must_use_a_number_on_file(workflow, ledger, db, owner_conn, ke
         sort_code=FRAUD_BANK["sort_code"], account_number=FRAUD_BANK["account_number"], invoice_number="ASH-1051"))
     invoice = _invoice(workflow, result.invoice_public_id)
     with pytest.raises(ValidationFailed):  # another supplier's verified number is not "on file" for this one
-        callbacks.record_callback(workflow, clerk.principal(), result.invoice_public_id,
-                                  contact_public_id=other.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                                  spoke_to="Someone", checklist=ALL_CHECKS, notes=None, state_version=invoice.state_version)
+        _callback(workflow, clerk, result.invoice_public_id, clock, contact=other.contact_public_id,
+                  spoke_to="Someone", state_version=invoice.state_version)
 
 
 @pytest.mark.security
@@ -230,9 +229,8 @@ def test_separation_of_duties_is_enforced_with_precise_errors(workflow, core, le
         total_pence=120_300))
     for caller in (approver2, clerk2):
         held = _invoice(workflow, third.invoice_public_id)
-        callbacks.record_callback(workflow, caller.principal(), third.invoice_public_id,
-                                  contact_public_id=ledger.contact_public_id, outcome=CallbackOutcome.CONFIRMED,
-                                  spoke_to="Jo Example", checklist=ALL_CHECKS, notes=None, state_version=held.state_version)
+        _callback(workflow, caller, third.invoice_public_id, clock, contact=ledger.contact_public_id,
+                  state_version=held.state_version)
     _approve(workflow, clerk, third.invoice_public_id, clock, stage=1)
     with pytest.raises(SeparationOfDutiesViolation, match="call-back"):
         _approve(workflow, approver2, third.invoice_public_id, clock, stage=2,

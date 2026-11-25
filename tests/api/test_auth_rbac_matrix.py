@@ -104,7 +104,9 @@ def test_startup_audit_rejects_the_wrong_permission():
     assert "export.download" in (info.value.detail or "")
 
 
-def test_startup_audit_accepts_correct_and_new_guarded_routes():
+def test_startup_audit_accepts_correctly_guarded_listed_routes():
+    """Listed routes with their exact guard pass. (An *unlisted* route no longer passes with any guard - round 2,
+    tests/api/test_auth_round2_guards.py.)"""
     router = APIRouter()
 
     @router.get("/api/exports/{export_id}/file", dependencies=[Depends(require_permission(Permission.EXPORT_DOWNLOAD))])
@@ -116,10 +118,6 @@ def test_startup_audit_accepts_correct_and_new_guarded_routes():
     @router.post("/api/invoices/{invoice_id}/approvals", dependencies=[approver_guard])
     def approve() -> None:
         return None
-
-    @router.get("/api/brand-new-feature", dependencies=[Depends(require_permission(Permission.INVOICE_READ))])
-    def new_feature() -> dict[str, str]:
-        return {}
 
     verify_route_guards(_app_with(router))
 

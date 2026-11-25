@@ -12,7 +12,8 @@ pytestmark = pytest.mark.db
 NEW_SUPPLIER = {
     "legal_name": "Kittiwake Catering Ltd", "trading_name": "Kittiwake", "companies_house_number": "12345678",
     "vat_number": "GB 123 4567 82", "domains": ["Kittiwake-Catering.co.uk"],
-    "callback_label": "Accounts", "callback_phone": "0113 496 0123",
+    "callback_label": "Accounts", "callback_phone": "0113 496 0123", "callback_source": "SIGNED_CONTRACT",
+    "callback_source_note": "Signed supply contract, page 4",
 }
 
 
@@ -89,3 +90,81 @@ def test_bank_details_of_another_supplier_are_refused(login, clerk, db, owner_co
         "sort_code": "20-98-76", "account_number": "55667788", "iban": "GB29NWBK60161331926819",
         "account_name": "KITTIWAKE", "evidence": "IBAN printed on letterhead"})
     assert inconsistent.status_code == 400
+
+
+# ------------------------------------------------------------------------------------- call-back numbers (round 2, N3)
+CONTACT_KEYS = {"id", "label", "phone_masked", "status", "source", "proposed_by", "proposed_at", "verified_by",
+                "verified_at", "signature_valid"}
+
+
+def _audit(db, action):
+    with db.connection() as conn:
+        return [row["d"] for row in conn.execute(
+            "SELECT convert_from(payload, 'UTF8')::jsonb -> 'details' AS d FROM audit_event WHERE action = %s "
+            "ORDER BY seq", (action,))]
+
+
+@pytest.mark.security
+def test_call_back_numbers_are_proposed_pending_and_verified_independently(login, clerk, approver, approver2, clock, db):
+    clerk_client, approver_client = login(clerk), login(approver)
+    supplier = clerk_client.post("/api/suppliers", json=NEW_SUPPLIER).json()
+    first = supplier["contacts"][0]
+    assert set(first) == CONTACT_KEYS
+    assert first["status"] == "PENDING_VERIFICATION" and first["source"] == "SIGNED_CONTRACT"
+    assert first["proposed_by"]["id"] == clerk.public_id and first["verified_by"] is None
+    assert first["verified_at"] is None and first["signature_valid"] is False
+    base = f"/api/suppliers/{supplier['id']}/contacts"
+    verify = {"source": "OFFICIAL_WEBSITE", "source_note": "Contact page of kittiwake-catering.co.uk"}
+
+    # A clerk cannot verify at all; the proposer cannot verify their own number (403, audited, TOTP not consumed).
+    assert clerk_client.post(f"{base}/{first['id']}/verify", json={
+        **verify, "password": clerk.password, "totp_code": clerk.next_totp(clock)}).status_code == 403
+    proposed = approver_client.post(base, json={"label": "Finance director", "phone": "0113 496 0124",
+                                                "source": "PUBLIC_DIRECTORY", "source_note": "Business directory"})
+    assert proposed.status_code == 200, proposed.text
+    mine = next(c for c in proposed.json()["contacts"] if c["label"] == "Finance director")
+    assert mine["status"] == "PENDING_VERIFICATION" and mine["proposed_by"]["id"] == approver.public_id
+    code = approver.next_totp(clock)
+    own = approver_client.post(f"{base}/{mine['id']}/verify", json={**verify, "password": approver.password,
+                                                                    "totp_code": code})
+    assert own.status_code == 403 and own.json()["error"]["code"] == "SEPARATION_OF_DUTIES"
+    assert _audit(db, "supplier.contact.verification_denied") == [{"contact_id": mine["id"], "reason": "proposer"}]
+
+    # The approver verifies the clerk's number with step-up (the refused attempt did not burn the code).
+    done = approver_client.post(f"{base}/{first['id']}/verify", json={**verify, "password": approver.password,
+                                                                      "totp_code": code})
+    assert done.status_code == 200, done.text
+    view = next(c for c in done.json()["contacts"] if c["id"] == first["id"])
+    assert view["status"] == "VERIFIED" and view["signature_valid"] is True
+    assert view["verified_by"]["id"] == approver.public_id and view["verified_at"] is not None
+    assert approver_client.post(f"{base}/{first['id']}/verify", json={
+        **verify, "password": approver.password, "totp_code": approver.next_totp(clock)}).status_code == 409
+    event = _audit(db, "supplier.contact.verified")[-1]
+    assert event["contact_id"] == first["id"] and event["source"] == "OFFICIAL_WEBSITE"
+    assert len(event["statement_sha256"]) == 64
+
+    # Duplicates and numbers of another supplier are refused; HISTORICAL_IMPORT is never accepted in a request.
+    assert approver_client.post(base, json={"label": "Again", "phone": "+44 113 496 0123", "source": "OTHER",
+                                            "source_note": "x"}).status_code == 409
+    assert approver_client.post(base, json={"label": "Import", "phone": "0113 496 0199",
+                                            "source": "HISTORICAL_IMPORT", "source_note": "x"}).status_code == 422
+    other = clerk_client.post("/api/suppliers", json={**NEW_SUPPLIER, "legal_name": "Puffin Cafes Ltd",
+                                                     "companies_house_number": "87654321", "vat_number": None,
+                                                     "domains": ["puffin-cafes.co.uk"], "callback_phone": "0113 496 0125"})
+    assert other.status_code == 201, other.text
+    shared = approver_client.post(base, json={"label": "Shared", "phone": "0113 496 0125", "source": "OTHER",
+                                              "source_note": "Printed on a flyer"})
+    assert shared.status_code == 400 and "another supplier" in shared.json()["error"]["message"]
+
+    # Retirement is final; a retired number can no longer be verified.
+    retired = clerk_client.post(f"{base}/{mine['id']}/retire", json={"reason": "Number no longer in use"})
+    assert retired.status_code == 200, retired.text
+    assert next(c for c in retired.json()["contacts"] if c["id"] == mine["id"])["status"] == "RETIRED"
+    assert clerk_client.post(f"{base}/{mine['id']}/retire", json={"reason": "again"}).status_code == 409
+    assert login(approver2).post(f"{base}/{mine['id']}/verify", json={
+        **verify, "password": approver2.password, "totp_code": approver2.next_totp(clock)}).status_code == 409
+    assert _audit(db, "supplier.contact.retired")[-1] == {"contact_id": mine["id"],
+                                                         "previous_status": "PENDING_VERIFICATION"}
+    with db.connection() as conn:  # free text never reaches the audit chain
+        payloads = " ".join(r["p"] for r in conn.execute("SELECT convert_from(payload, 'UTF8') AS p FROM audit_event"))
+    assert "Business directory" not in payloads and "no longer in use" not in payloads

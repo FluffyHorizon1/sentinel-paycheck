@@ -3,6 +3,7 @@
 // limits and deterministic mutation robustness. Built twice: with std::from_chars and with the strtod
 // fallback (PAYCHECK_PCTREE_FORCE_STRTOD).
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
@@ -425,6 +426,112 @@ PCT_TEST(failed_parse_leaves_output_untouched) {
   PCT_CHECK(!parse("PCTREE 2\n", m, err));
   PCT_CHECK(m.kind() == pt::Kind::kGradientBoosting && m.n_trees() == 2U);
   PCT_CHECK(err.line == 1U);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Output bound (B8): W = |base| + sum_t (2 I_t + 1) M_t must be <= kMaxOutputBound
+// ------------------------------------------------------------------------------------------------
+
+namespace {
+
+// kind gb over f0..f2; every tree is a stump on f0 at 0.5 with node values {root, left leaf, right leaf}.
+std::string gb_stumps(const std::string& base, const std::vector<std::array<std::string, 3>>& trees) {
+  std::string t = "PCTREE 1\nkind gb\n";
+  t += kHeader3;
+  t += "aggregation sum_logit\nbase_score " + base + "\nmax_samples 0\ncalibration none 0\n";
+  t += "n_trees " + std::to_string(trees.size()) + "\n";
+  for (std::size_t i = 0; i < trees.size(); ++i) {
+    t += "tree " + std::to_string(i) + " 3\nnode 0 0 0.5 1 2 " + trees[i][0] + "\nnode 1 -1 0.0 -1 -1 " + trees[i][1] +
+         "\nnode 2 -1 0.0 -1 -1 " + trees[i][2] + "\n";
+  }
+  return t + "end\n";
+}
+
+// Single-leaf trees of the given kind (gb or iforest) with the given leaf values.
+std::string leaves(const std::string& kind, const std::string& base, const std::vector<std::string>& values) {
+  const bool gb = kind == "gb";
+  std::string t = "PCTREE 1\nkind " + kind + "\n";
+  t += kHeader3;
+  t += std::string("aggregation ") + (gb ? "sum_logit" : "iforest") + "\nbase_score " + base + "\nmax_samples " +
+       (gb ? "0" : "256") + "\ncalibration none 0\nn_trees " + std::to_string(values.size()) + "\n";
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    t += "tree " + std::to_string(i) + " 1\nnode 0 -1 0.0 -1 -1 " + values[i] + "\n";
+  }
+  return t + "end\n";
+}
+
+bool accepted(const std::string& text) {
+  pt::Model m;
+  pt::ParseError err;
+  return parse(text, m, err);
+}
+
+}  // namespace
+
+PCT_TEST(output_bound_definition) {
+  // Node values of every node count (internal ones feed the contributions), scaled by 2 * internal + 1.
+  PCT_CHECK_DEQ(pt::output_bound(must_parse(gb_text())), (0.5 + 3.0 * 0.3) + 5.0 * 0.25);
+  PCT_CHECK_DEQ(pt::output_bound(must_parse(rf_text(false))), (0.0 + 5.0 * 0.9) + 3.0 * 0.75);
+  PCT_CHECK_DEQ(pt::output_bound(must_parse(iforest_text())), (0.0 + 3.0 * 5.5) + 1.0 * 3.0);
+  PCT_CHECK_DEQ(pt::kMaxOutputBound, 1e30);
+  PCT_CHECK(pt::kMaxOutputBound < static_cast<double>(FLT_MAX));
+  for (const std::string& path : corpus_files("valid")) {
+    PCT_CHECK(pt::output_bound(must_parse(pctest::read_file(path))) <= pt::kMaxOutputBound);
+  }
+}
+
+PCT_TEST(output_bound_rejects_overflowing_models) {
+  // B8 proof of concept (review stream B): +-1e308 leaves make raw +-inf (probability a silent 1 or 0) and the
+  // Saabas contributions NaN. Every value is finite, so only the output bound can reject it.
+  const std::string poc = gb_stumps("0.0", {{"-1e308", "1e308", "-1e308"}, {"-1e308", "1e308", "-1e308"},
+                                            {"1e308", "-1e308", "1e308"}});
+  pt::Model m;
+  pt::ParseError err;
+  PCT_CHECK(!parse(poc, m, err));
+  PCT_CHECK(std::strcmp(err.message, "worst-case model output exceeds the output bound") == 0 && err.line == 0U);
+  // Exactly at the limit is accepted, the next binary64 value is not: through a leaf, the base score or both.
+  PCT_CHECK(accepted(leaves("gb", "0.0", {"1e30"})));
+  PCT_CHECK(!accepted(leaves("gb", "0.0", {"1.0000000000000002e+30"})));
+  PCT_CHECK(accepted(leaves("gb", "-1e30", {"0.0"})));
+  PCT_CHECK(!accepted(leaves("gb", "-1.0000000000000002e+30", {"0.0"})));
+  PCT_CHECK(accepted(leaves("gb", "5e29", {"-5e29"})));  // 5e29 + 5e29 == 1e30 exactly
+  // The verdict follows binary64 arithmetic in tree order (identically in both parsers): a term below half an
+  // ulp of the running bound (ulp(1e30) = 2^47) is absorbed, a larger one is not.
+  PCT_CHECK(accepted(leaves("gb", "5e29", {"-5e29", "5e-324"})));
+  PCT_CHECK(!accepted(leaves("gb", "5e29", {"-5e29", "1e15"})));
+  // The rounded product decides: 3 * fl(1e30 / 3) rounds to exactly 1e30, 3 * its successor does not.
+  PCT_CHECK(accepted(gb_stumps("0.0", {{"0.0", "3.333333333333333e+29", "0.0"}})));
+  PCT_CHECK(!accepted(gb_stumps("0.0", {{"0.0", "3.333333333333334e+29", "0.0"}})));
+  // Internal node values count even when every leaf is 0 (they enter the bias and the contributions).
+  PCT_CHECK(!accepted(gb_stumps("0.0", {{"4e29", "0.0", "0.0"}})));
+  PCT_CHECK(accepted(gb_stumps("0.0", {{"3e29", "0.0", "0.0"}})));
+  // Isolation Forest path lengths: an overflowing sum would give a silent anomaly score of exactly 0.
+  PCT_CHECK(accepted(leaves("iforest", "0.0", {"1e30"})));
+  PCT_CHECK(!accepted(leaves("iforest", "0.0", {"1e30", "1e30"})));
+  PCT_CHECK(!accepted(leaves("iforest", "0.0", {"1.7976931348623157e+308", "1.7976931348623157e+308"})));
+}
+
+PCT_TEST(models_at_the_bound_evaluate_finitely) {
+  // W == 1e30 exactly: the largest outputs a model can have, all finite; probabilities saturate legitimately.
+  const pt::Model m = must_parse(gb_stumps("0.0", {{"0.0", "3.333333333333333e+29", "-3.333333333333333e+29"}}));
+  PCT_CHECK_DEQ(pt::output_bound(m), 1e30);
+  const double rows[2][3] = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}};
+  double batch[2] = {0.0, 0.0};
+  PCT_CHECK(m.predict_batch(&rows[0][0], 2, batch));
+  for (int r = 0; r < 2; ++r) {
+    const pt::Prediction p = m.predict(rows[r]);
+    PCT_CHECK(pt::valid_prediction(p) && std::fabs(p.raw) <= 1e30 && batch[r] == p.value);
+    double contrib[3] = {0.0, 0.0, 0.0};
+    const double bias = m.contributions(rows[r], contrib);
+    PCT_CHECK(std::isfinite(bias) && std::isfinite(contrib[0]) && contrib[1] == 0.0 && contrib[2] == 0.0);
+  }
+  PCT_CHECK_DEQ(m.predict(rows[0]).value, 1.0);
+  PCT_CHECK_DEQ(m.predict(rows[1]).value, 0.0);
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  PCT_CHECK(!pt::valid_prediction(pt::Prediction{inf, 1.0}) && !pt::valid_prediction(pt::Prediction{-inf, 0.0}));
+  PCT_CHECK(!pt::valid_prediction(pt::Prediction{0.0, nan}) && !pt::valid_prediction(pt::Prediction{nan, 0.5}));
+  PCT_CHECK(!pt::valid_prediction(pt::Prediction{0.0, 1.5}) && pt::valid_prediction(pt::Prediction{-1e30, 0.0}));
 }
 
 namespace {

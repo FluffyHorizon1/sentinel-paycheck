@@ -12,6 +12,7 @@ joblib>=1.4
 # --- pyproject.toml [project.optional-dependencies].dev ---------------------------------------------------------
 pytest>=8
 hypothesis>=6.100
+authres>=1.2           # dkimpy needs it for dkim.arc_sign in the ARC tests (tests/provenance/test_arc.py)
 httpx>=0.27
 ruff>=0.6
 mypy>=1.11

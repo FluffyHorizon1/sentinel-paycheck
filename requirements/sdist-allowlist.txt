@@ -4,3 +4,7 @@
 #
 # name      justification
 dkimpy      # 1.1.x publishes no wheel on PyPI; pure Python, setuptools back end, no compiled code
+authres     # 1.2.0 publishes no wheel on PyPI; dev/test only (dkimpy's ARC signing in tests/provenance/test_arc.py).
+            # Reviewed 2026-11-25: sdist sha256 93d1b995ad7ce21e62db649f361048125dd6022563a0ae8a23909465f1fd25b7 (the
+            # hash pinned in dev.txt); setup.py is a plain declarative setuptools.setup() call with no build hooks;
+            # pure Python (authres/*.py), Apache-2.0; no subprocess, network, exec or eval in the sources.

@@ -232,11 +232,26 @@ class RiskView(Response):
     assessed_at: datetime
 
 
+# Where a call-back number was found (security review round 2, N3). Never the invoice or the e-mail being verified;
+# HISTORICAL_IMPORT is shown only for numbers of the owner-run ledger import and is never accepted in a request.
+ContactSource = Literal["SIGNED_CONTRACT", "OFFICIAL_WEBSITE", "PUBLIC_DIRECTORY", "PRIOR_VERIFIED_CORRESPONDENCE", "OTHER"]
+SourceNote = Annotated[str, StringConstraints(min_length=1, max_length=500, strip_whitespace=True)]
+
+
 class CallbackContactView(Response):
     id: UUIDStr
     label: str
     phone_masked: str
-    verified_at: datetime
+    # RETIRED once retired; VERIFIED once another user (or the ledger import) signed its verification statement.
+    status: Literal["PENDING_VERIFICATION", "VERIFIED", "RETIRED"]
+    source: ContactSource | Literal["HISTORICAL_IMPORT"]  # the proposer's stated source
+    proposed_by: UserRef | None  # null for a historical import
+    proposed_at: datetime
+    verified_by: UserRef | None  # null until verified, and for a historical import (attested by the import key)
+    verified_at: datetime | None  # null until verified
+    # The verification attestation re-verified server-side on every read (false while pending). Only a VERIFIED
+    # number whose signature_valid is true can be dialled for a call-back.
+    signature_valid: bool
 
 
 class CallbackView(Response):
@@ -247,6 +262,10 @@ class CallbackView(Response):
     contact: CallbackContactView
     checks: dict[str, bool]
     invalidated: bool
+    # Re-verified server-side on every read: the performer's certified key, valid when signed, and the call-back
+    # statement rebuilt from the current rows byte-identical. A call-back with signature_valid false never counts.
+    signature_valid: bool = False
+    key_fingerprint: str = "unsigned"  # of the performer's certified key; "uncertified" / "unsigned" otherwise
 
 
 class ApprovalView(Response):
@@ -294,7 +313,9 @@ class InvoiceDetail(InvoiceSummary):
     email: EmailAuthView
     risk: RiskView | None
     mandate_diff: MandateDiffView
-    callback_contacts: list[CallbackContactView]  # numbers ON FILE - the only numbers that may be called
+    # Every call-back number ON FILE for the supplier, with its status; only VERIFIED ones whose signature_valid is
+    # true may be dialled (numbers printed on the invoice or in the e-mail are never offered).
+    callback_contacts: list[CallbackContactView]
     callbacks: list[CallbackView]
     approvals: list[ApprovalView]
     allowed_actions: list[AllowedAction]  # computed server-side for the caller; the server still enforces
@@ -348,6 +369,8 @@ class CallbackRequest(Request):
     checklist: CallbackChecklist
     notes: LongText | None = None
     state_version: int
+    password: Password  # step-up: unwraps the performer's signing key - every outcome is a signed attestation
+    totp_code: TotpCode  # step-up: fresh, replay-protected TOTP
 
 
 class ApprovalRequest(Request):
@@ -403,6 +426,28 @@ class SupplierCreateRequest(Request):
     )
     callback_label: ShortText
     callback_phone: Annotated[str, StringConstraints(min_length=7, max_length=32)]
+    # The first call-back number is created PENDING_VERIFICATION with the creator as its proposer: where the creator
+    # found it (the note is encrypted at rest, never audited). Another user must verify it before any call-back.
+    callback_source: ContactSource
+    callback_source_note: SourceNote
+
+
+class ContactProposalRequest(Request):
+    label: ShortText
+    phone: Annotated[str, StringConstraints(min_length=7, max_length=32)]
+    source: ContactSource
+    source_note: SourceNote  # encrypted at rest, never audited
+
+
+class ContactVerificationRequest(Request):
+    source: ContactSource  # the verifier's own independent source
+    source_note: SourceNote  # encrypted at rest, never audited
+    password: Password  # step-up: unwraps the verifier's signing key (PAYCHECK-CONTACT-VERIFICATION-V1)
+    totp_code: TotpCode
+
+
+class ContactRetireRequest(Request):
+    reason: Annotated[str, StringConstraints(min_length=3, max_length=500, strip_whitespace=True)]  # encrypted
 
 
 class MandateProposalRequest(Request):
@@ -466,6 +511,11 @@ class ChainProblem(Response):
         "hash_mismatch", "link_broken", "gap", "checkpoint_invalid", "checkpoint_mismatch", "truncated", "mac_invalid"
     ]
     message: str
+    # structural: the hash chain itself was altered (triggers disabled), checkpointing refuses, restore needed;
+    # authenticity: a row written without the key ring (app-role credentials suffice), checkpointing continues.
+    category: Literal["structural", "authenticity"]
+    # Seq of the authentic checkpoint that recorded this event anomaly when it was signed; null if not recorded.
+    recorded_by: int | None
 
 
 class ChainVerificationView(Response):
@@ -477,6 +527,19 @@ class ChainVerificationView(Response):
     last_checkpoint_seq: int | None
     problems: list[ChainProblem]
     verified_at: datetime
+    # intact: no problem (CLI exit 0); known_anomalies: only event anomalies already recorded by authentic
+    # checkpoints (exit 4); integrity_problem: any structural problem or any unrecorded problem (exit 3).
+    status: Literal["intact", "known_anomalies", "integrity_problem"]
+    # Totals over every problem found; the problems list is capped per category, structural first.
+    problems_total: int
+    structural_total: int
+    unrecorded_total: int
+
+
+class CheckpointAnomaly(Response):
+    first_seq: int
+    last_seq: int
+    kind: Literal["mac_invalid", "hash_mismatch", "mixed"]
 
 
 class CheckpointView(Response):
@@ -485,6 +548,12 @@ class CheckpointView(Response):
     created_at: datetime
     key_fingerprint: str
     signature_valid: bool
+    # Checkpoint format: 1 (legacy) or 2 (records the anomalies of its segment).
+    version: int
+    # v2: events since+1..seq were re-verified before signing; null for v1 and for rows whose signature fails.
+    since: int | None
+    # v2: the signed record of forged or altered events in that segment; empty unless signature_valid.
+    anomalies: list[CheckpointAnomaly]
 
 
 class AnalyticsSummary(Response):

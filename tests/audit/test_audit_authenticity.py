@@ -5,7 +5,9 @@ The review showed that an unsigned ``audit_checkpoint`` row inserted by ``payche
 ``create_checkpoint`` answer "already checkpointed" (no signature check, no witness line) and made auto-checkpoints
 count it via ``max(seq)``; and that events were unauthenticated (anyone with the app role's credentials could
 append a convincing one). Forged checkpoint rows are now ignored and alerted on, a real checkpoint can always be
-written, every payload carries a MAC, and no checkpoint certifies a segment that does not verify.
+written, and every payload carries a MAC. Since review round 2 (N2) a checkpoint is refused only for chain-structural
+damage; event-authenticity anomalies are *recorded* in the signed checkpoint instead of blocking it (the round-2
+regressions are in ``test_review_round2.py``).
 """
 
 from __future__ import annotations
@@ -139,7 +141,11 @@ def test_macs_survive_a_key_rotation(db, settings):
         assert not verify_chain(conn, old_ring).ok  # the old ring alone cannot vouch for the k2 events
 
 
-def test_no_checkpoint_certifies_a_tampered_tail(database, db, keyring, settings, caplog):
+def test_a_rewritten_uncheckpointed_event_is_recorded_not_certified(database, db, keyring, settings, caplog):
+    """A superuser rewrites event 5 *after* the newest checkpoint and recomputes its hash and the head: the links stay
+    consistent, so this is indistinguishable from an event forged through the trigger (event-authenticity, not
+    chain-structural). Checkpointing goes on - before review round 2 it stopped for good - and the checkpoint records
+    the anomaly in its signed anomaly list instead of certifying the event."""
     log = ChainedAuditLog(settings.model_copy(update={"audit_checkpoint_every": 4}), keyring)
     _append(db, log, 4)  # auto-checkpoint happens at the next transaction's first append
     _append(db, log, 1)  # -> authentic checkpoint at 4
@@ -151,19 +157,19 @@ def test_no_checkpoint_certifies_a_tampered_tail(database, db, keyring, settings
         digest = event_hash(bytes(row["prev_hash"]), payload)
         su.execute("UPDATE audit_event SET payload = %s, hash = %s WHERE seq = 5", (payload, digest))
         su.execute("UPDATE audit_chain_head SET last_hash = %s WHERE singleton", (digest,))
-    with db.transaction() as conn, pytest.raises(IntegrityFailure):
-        log.create_checkpoint(conn)  # explicit: fail closed
-    with caplog.at_level(logging.ERROR, logger="paycheck.audit"):
-        _append(db, log, 4)  # auto-checkpoints are due again (head 8) but are skipped and alerted on
-    assert any("auto-checkpoint skipped" in record.message for record in caplog.records)
-    with db.connection() as conn:
-        assert [cp.seq for cp in list_checkpoints(conn)] == [4]  # nothing certifies the rewritten event
-    kinds = {p.kind for p in _report(db, keyring, log).problems}
-    assert "mac_invalid" in kinds
+    with caplog.at_level(logging.ERROR, logger="paycheck.audit"), db.transaction() as conn:
+        checkpoint, created = log.create_checkpoint(conn)  # explicit: signed, recording the anomaly
+    assert created and checkpoint.seq == 5 and checkpoint.since == 4
+    assert checkpoint.anomalies == ((5, 5, "mac_invalid"),)
+    assert any("fail authentication" in record.message for record in caplog.records)
+    report = _report(db, keyring, log)
+    assert [(p.seq, p.kind, p.category, p.recorded_by) for p in report.problems] == [(5, "mac_invalid", "authenticity", 5)]
+    assert report.structural_ok and report.unrecorded_total == 0
 
 
-def test_no_checkpoint_certifies_an_event_forged_through_the_trigger(database, db, keyring, settings):
-    """The PoC's forged audit event (correct seq, link and hash via the SECURITY DEFINER trigger, no key ring)."""
+def test_an_event_forged_through_the_trigger_is_recorded_and_alerted(database, db, keyring, settings):
+    """The PoC's forged audit event (correct seq, link and hash via the SECURITY DEFINER trigger, no key ring): the
+    checkpoint is signed over it and records it; a ``security.audit_event_forged`` event is raised once."""
     log = ChainedAuditLog(settings, keyring)
     _append(db, log, 2)
     with app_role(database) as app, app.transaction():
@@ -176,11 +182,16 @@ def test_no_checkpoint_certifies_an_event_forged_through_the_trigger(database, d
                     "prev_hash, hash) VALUES (%s, %s, NULL, 'approval.signed', 'invoice', 'inv-forged', %s, %s, %s)",
                     (head["last_seq"] + 1, head["now"], payload, head["last_hash"],
                      event_hash(bytes(head["last_hash"]), payload)))
-    with db.transaction() as conn, pytest.raises(IntegrityFailure) as refused:
-        log.create_checkpoint(conn)
-    assert "event 3" in refused.value.detail and "MAC" in refused.value.detail
+    with db.transaction() as conn:
+        checkpoint, created = log.create_checkpoint(conn)
+    assert created and checkpoint.seq == 3 and checkpoint.anomalies == ((3, 3, "mac_invalid"),)
+    with db.connection() as conn:
+        alerts = conn.execute("SELECT seq, payload FROM audit_event WHERE action = 'security.audit_event_forged'").fetchall()
+    assert len(alerts) == 1 and alerts[0]["seq"] == 4
+    assert json.loads(bytes(alerts[0]["payload"]))["details"] == {
+        "seq": 3, "last_seq": 3, "problem": "mac_invalid", "checkpoint_seq": 3, "since_seq": 0}
     report = _report(db, keyring, log)
-    assert [(p.seq, p.kind) for p in report.problems] == [(3, "mac_invalid")]
+    assert [(p.seq, p.kind, p.recorded_by) for p in report.problems] == [(3, "mac_invalid", 3)]
 
 
 def test_no_checkpoint_is_signed_over_a_truncated_chain(database, db, keyring, settings):

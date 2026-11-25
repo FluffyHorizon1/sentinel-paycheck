@@ -150,43 +150,47 @@ def set_active(conn: psycopg.Connection[Any], user_id: int, active: bool) -> Non
     execute(conn, "UPDATE app_user SET is_active = %s WHERE user_id = %s", (active, user_id))
 
 
-# --- per-account failure counter (policy: paycheck.auth.lockout) -----------------------------------------
+# --- in-session failure budget (policy: paycheck.auth.lockout.AccountLockout) -----------------------------------
+# Spent only from inside a session (second factor after the password, step-up, password change) - never by anonymous
+# login attempts, which have their own throttle in memory (review round 2, B1). Progressive: the counter is not
+# restarted when a block expires; the policy object decides the block, these statements only read and store it.
 
 
-def reserve_attempt(conn: psycopg.Connection[Any], user_id: int, *, now: datetime) -> int | None:
-    """Atomically count an authentication attempt *before* the (slow) credential check.
+@dataclass(frozen=True)
+class FailureState:
+    failures: int
+    locked_until: datetime | None
 
-    Returns the new failure count, or ``None`` while the account is locked. An expired lock is cleared and
-    the counter restarts at 1. Pre-incrementing makes the attempt budget exact under concurrency (parallel
-    guesses each consume budget) and fail-safe (a crash between reserve and finalise counts as a failure).
-    """
-    row = fetch_one(
+
+def lock_failure_state(conn: psycopg.Connection[Any], user_id: int) -> FailureState | None:
+    """The account's failure counter, row-locked (``SELECT ... FOR UPDATE``) until the caller's transaction ends:
+    concurrent reservations for one user serialise, so N parallel guesses consume exactly N attempts."""
+    row = fetch_one(conn, "SELECT failed_login_count, locked_until FROM app_user WHERE user_id = %s FOR UPDATE",
+                    (user_id,))
+    return None if row is None else FailureState(int(row["failed_login_count"]), row["locked_until"])
+
+
+def store_failure_state(
+    conn: psycopg.Connection[Any], user_id: int, *, failures: int, locked_until: datetime | None
+) -> None:
+    """Write the reserved attempt (count, and the block it places provisionally) under the row lock."""
+    execute(conn, "UPDATE app_user SET failed_login_count = %s, locked_until = %s WHERE user_id = %s",
+            (failures, locked_until, user_id))
+
+
+def release_reserved_failure(
+    conn: psycopg.Connection[Any], user_id: int, *, placed: datetime | None, previous: datetime | None
+) -> None:
+    """Take back one reserved attempt that never ran (e.g. ``503`` from the Argon2 gate): one failure fewer, and the
+    previous block restored if the current one is still the block this reservation placed."""
+    execute(
         conn,
-        """
-        UPDATE app_user
-           SET failed_login_count = CASE WHEN locked_until IS NOT NULL AND locked_until <= %(now)s
-                                         THEN 1 ELSE failed_login_count + 1 END,
-               locked_until       = CASE WHEN locked_until IS NOT NULL AND locked_until <= %(now)s
-                                         THEN NULL ELSE locked_until END
-         WHERE user_id = %(uid)s AND (locked_until IS NULL OR locked_until <= %(now)s)
-     RETURNING failed_login_count
-        """,
-        {"uid": user_id, "now": now},
+        "UPDATE app_user SET failed_login_count = GREATEST(failed_login_count - 1, 0), "
+        "locked_until = CASE WHEN locked_until IS NOT DISTINCT FROM %(placed)s THEN %(previous)s ELSE locked_until END "
+        "WHERE user_id = %(uid)s",
+        {"uid": user_id, "placed": placed, "previous": previous},
     )
-    return None if row is None else int(row["failed_login_count"])
 
 
 def reset_failures(conn: psycopg.Connection[Any], user_id: int) -> None:
     execute(conn, "UPDATE app_user SET failed_login_count = 0, locked_until = NULL WHERE user_id = %s", (user_id,))
-
-
-def lock_until(conn: psycopg.Connection[Any], user_id: int, *, until: datetime, now: datetime) -> bool:
-    """Set ``locked_until`` unless an unexpired lock already exists. Returns ``True`` if this call locked it."""
-    return (
-        execute(
-            conn,
-            "UPDATE app_user SET locked_until = %s WHERE user_id = %s AND (locked_until IS NULL OR locked_until <= %s)",
-            (until, user_id, now),
-        )
-        == 1
-    )

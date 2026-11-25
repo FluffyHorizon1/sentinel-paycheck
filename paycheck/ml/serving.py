@@ -16,7 +16,14 @@ Load order (each step fails closed with :class:`~paycheck.errors.IntegrityFailur
    parser and, if enabled, by the C++ parser.
 5. If the native scorer is preferred and available, it is cross-checked against the Python scorer on
    deterministic adversarial probes; any difference above 1e-12 (none is expected: the two agree bit for
-   bit) disables it for this bundle and is logged.
+   bit), any non-finite value and any output error of the native scorer disables it for this bundle and is
+   logged. The comparison is NaN-aware (:func:`paycheck.ml.pyscorer.max_abs_difference`): Python's builtin
+   ``max(0.0, nan)`` is ``0.0``, so a plain ``max`` would report a NaN as perfect agreement.
+
+At score time both scorers refuse non-finite results with :class:`~paycheck.ml.pyscorer.ModelOutputError` (an
+``IntegrityFailure``: the invoice becomes ``ANALYSIS_FAILED``), and :meth:`BundleModel.predict` checks the
+assembled :class:`~paycheck.interfaces.ModelOutput` once more, whichever scorer produced it. The PCTREE/1 output
+bound makes all of this unreachable for a model that loaded; it is defence in depth against a silent 0 or 1.
 
 ``CURRENT`` is deliberately unsigned (it only *selects* among signed bundles); its content must match
 ``^[a-z0-9][a-z0-9-]{2,63}$`` so it can never name a path outside the model directory, and the selected
@@ -60,7 +67,7 @@ from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.interfaces import ModelOutput
 from paycheck.ml import native as native_scorer
 from paycheck.ml.model_format import MAX_FILE_BYTES, ModelFormatError, TreeModel, parse_pctree
-from paycheck.ml.pyscorer import PyScorer, adversarial_probes
+from paycheck.ml.pyscorer import ModelOutputError, PyScorer, adversarial_probes, max_abs_difference
 
 if TYPE_CHECKING:  # pragma: no cover
     from paycheck.config import Settings
@@ -364,19 +371,29 @@ class BundleModel:
     anomaly_model: TreeModel | None = field(repr=False)
 
     def predict(self, features: FeatureVector) -> ModelOutput:
-        """Calibrated P(fraud), anomaly score and per-feature Saabas contributions for one invoice."""
+        """Calibrated P(fraud), anomaly score and per-feature Saabas contributions for one invoice.
+
+        Raises :class:`~paycheck.ml.pyscorer.ModelOutputError` (an ``IntegrityFailure``) rather than return a
+        non-finite raw output, bias or contribution, or a probability or anomaly score outside [0, 1]. Both
+        scorers already refuse such values; this re-check is scorer-agnostic, so it also covers a native
+        library build that predates its own output checks.
+        """
         if not isinstance(features, FeatureVector):
             raise TypeError("features must be a FeatureVector")
         if features.schema_hash != FEATURE_SCHEMA_HASH:
             raise IntegrityFailure(detail="feature vector schema hash does not match the model")
         x = np.asarray(features.values, dtype=np.float64)
-        _raw, probability = self.classifier.predict(x)
-        contributions, _bias = self.classifier.contributions(x)
-        anomaly_score = self.anomaly.predict(x)[1] if self.anomaly is not None else None
-        if not 0.0 <= probability <= 1.0:
-            raise IntegrityFailure(detail="scorer produced a probability outside [0, 1]")
-        if anomaly_score is not None and not 0.0 <= anomaly_score <= 1.0:
-            raise IntegrityFailure(detail="scorer produced an anomaly score outside [0, 1]")
+        raw, probability = self.classifier.predict(x)
+        contributions, bias = self.classifier.contributions(x)
+        anomaly = self.anomaly.predict(x) if self.anomaly is not None else None
+        anomaly_score = anomaly[1] if anomaly is not None else None
+        # Chained comparisons are False for NaN, so each test below also rejects NaN.
+        if not (math.isfinite(raw) and 0.0 <= probability <= 1.0):
+            raise ModelOutputError(detail="scorer produced a non-finite raw output or a probability outside [0, 1]")
+        if not (math.isfinite(bias) and bool(np.isfinite(contributions).all())):
+            raise ModelOutputError(detail="scorer produced a non-finite Saabas contribution or bias")
+        if anomaly is not None and not (math.isfinite(anomaly[0]) and 0.0 <= anomaly[1] <= 1.0):
+            raise ModelOutputError(detail="scorer produced a non-finite path length or an anomaly score outside [0, 1]")
         return ModelOutput(
             probability=probability,
             anomaly_score=anomaly_score,
@@ -391,16 +408,26 @@ class BundleModel:
 
 
 def _parity_gap(py: PyScorer, other: Scorer, probes: FloatArray) -> float:
-    worst = 0.0
-    for row in probes:
-        raw_a, final_a = py.predict(row)
-        raw_b, final_b = other.predict(row)
-        contrib_a, bias_a = py.contributions(row)
-        contrib_b, bias_b = other.contributions(row)
-        worst = max(worst, abs(raw_a - raw_b), abs(final_a - final_b), abs(bias_a - bias_b),
-                    float(np.max(np.abs(contrib_a - contrib_b))))
-    worst = max(worst, float(np.max(np.abs(py.predict_batch(probes) - other.predict_batch(probes)))))
-    return worst
+    """Largest difference between the Python scorer and ``other`` over every output on ``probes``.
+
+    NaN-aware: each comparison goes through :func:`max_abs_difference`, so a NaN or an infinity on either side
+    (or a shape mismatch) is an infinite gap; a plain ``max(worst, abs(a - b))`` would drop a NaN, because
+    ``max(0.0, nan) == 0.0``. A :class:`ModelOutputError` raised by ``other`` is an infinite gap as well, whereas
+    one raised by the Python scorer propagates: then the model itself is broken and must not load.
+    """
+    expected = [(py.predict(row), py.contributions(row)) for row in probes]
+    expected_batch = py.predict_batch(probes)
+    gaps = [0.0]
+    try:
+        for row, ((raw_a, final_a), (contrib_a, bias_a)) in zip(probes, expected, strict=True):
+            raw_b, final_b = other.predict(row)
+            contrib_b, bias_b = other.contributions(row)
+            gaps += (max_abs_difference(raw_a, raw_b), max_abs_difference(final_a, final_b),
+                     max_abs_difference(bias_a, bias_b), max_abs_difference(contrib_a, contrib_b))
+        gaps.append(max_abs_difference(expected_batch, other.predict_batch(probes)))
+    except ModelOutputError:
+        return math.inf
+    return max(gaps)  # every entry is a finite float or +inf, never NaN
 
 
 def _close_all(models: Sequence[native_scorer.NativeModel]) -> None:
@@ -425,7 +452,10 @@ def _native_scorers(model_id: str, pairs: Sequence[tuple[bytes, TreeModel, PySco
         log.warning("model %s: native scorer refused the bundle (%s); using the Python scorer", model_id, exc)
         _close_all(loaded)
         return None
-    worst = max(gaps)
+    except BaseException:  # e.g. ModelOutputError from the *Python* scorer: the bundle must not load at all
+        _close_all(loaded)
+        raise
+    worst = math.inf if any(not math.isfinite(gap) for gap in gaps) else max(gaps)  # NaN-aware, never max(0, nan)
     if not worst <= PARITY_TOLERANCE:
         log.warning("model %s: native/Python parity check failed (max |delta| %.3g); using the Python scorer",
                     model_id, worst)

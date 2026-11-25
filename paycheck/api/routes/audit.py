@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 
 from paycheck.api.deps import core_of, require_permission
-from paycheck.api.schemas import AuditEventView, ChainVerificationView, CheckpointView, Page
+from paycheck.api.schemas import AuditEventView, ChainVerificationView, CheckpointAnomaly, CheckpointView, Page
 from paycheck.audit.checkpoints import Checkpoint, checkpoint_signature_problem, list_checkpoints
 from paycheck.audit.queries import MAX_PAGE_SIZE, EventFilter, list_events
 from paycheck.audit.verify import verify_chain
@@ -33,12 +33,20 @@ def _aware(moment: datetime | None) -> datetime | None:
 
 
 def checkpoint_view(checkpoint: Checkpoint, keyring: Keyring) -> CheckpointView:
+    authentic = checkpoint_signature_problem(keyring, checkpoint) is None
+    # A row whose signature fails was written by someone else (the application role may INSERT): its claimed
+    # segment and anomaly list are never shown - nor can a malformed one break this listing.
+    anomalies = [CheckpointAnomaly(first_seq=first, last_seq=last, kind=kind)  # type: ignore[arg-type]
+                 for first, last, kind in checkpoint.anomalies or ()] if authentic else []
     return CheckpointView(
         seq=checkpoint.seq,
         head_hash=checkpoint.head_hash.hex(),
         created_at=checkpoint.created_at,
         key_fingerprint=checkpoint.key_fingerprint,
-        signature_valid=checkpoint_signature_problem(keyring, checkpoint) is None,
+        signature_valid=authentic,
+        version=checkpoint.version,
+        since=checkpoint.since if authentic else None,
+        anomalies=anomalies,
     )
 
 
@@ -75,7 +83,8 @@ def audit_verify(request: Request, principal: Verifier) -> ChainVerificationView
             action="audit.verified",
             actor_user_id=principal.user_id,
             details={"ok": report.ok, "events_checked": report.events_checked, "problems": report.problems_total,
-                     "head_seq": report.head_seq},
+                     "head_seq": report.head_seq, "structural": report.structural_total,
+                     "unrecorded": report.unrecorded_total},
         )
     return report.to_view()
 

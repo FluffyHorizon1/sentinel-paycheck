@@ -5,7 +5,13 @@ crops of the visual cross-check - so what a reviewer sees in the console and wha
 from one rendering engine. Rendering includes annotations (``draw_annots``) with their appearance streams, as a
 PDF viewer shows them, because an overlay annotation is exactly how a tampered invoice can show different bank
 details from its page content stream. The interactive form-fill environment (``init_forms``) is deliberately
-*not* initialised: it is extra attack surface and widget appearance streams are already drawn as annotations.
+*not* initialised: it is extra attack surface. Consequence, verified on the bundled PDFium (pypdfium2 5.14, PDFium
+156.0.8076): ``/Widget`` appearances are **not** drawn (``FPDF_ANNOT`` alone skips widgets), and neither are the file's
+``/Popup`` annotations; every other subtype with a normal appearance is (unknown subtypes and ``/Link`` included), as
+are the appearances PDFium generates for Circle, Square, Ink, Text, FreeText and Highlight without ``/AP``;
+``/Hidden`` and ``/NoView`` are honoured, ``/Invisible`` and ``/OC`` on annotations are not. Nothing here has to
+encode that list: :mod:`paycheck.document.unaccounted` finds annotation ink by diffing renders made with these very
+flags, so it follows whatever this PDFium draws.
 
 Bounds: the render scale is reduced so that no bitmap exceeds a pixel budget, whatever page size a hostile
 document declares (a /MediaBox of 14 400 x 14 400 pt at 200 DPI would otherwise be a 1.6-gigapixel bitmap).
@@ -66,11 +72,29 @@ def render_page(page: pdfium.PdfPage, *, dpi: float, max_pixels: int, grayscale:
         bitmap.close()
 
 
+def preview_scale(page: pdfium.PdfPage) -> float:
+    """The PDFium scale of the page's preview (one definition, shared with region detection)."""
+    width, height = page.get_size()
+    return scale_for(width, height, PREVIEW_DPI, max_pixels=PREVIEW_MAX_PIXELS, max_dimension=PREVIEW_MAX_DIMENSION)
+
+
+def render_gray(
+    page: pdfium.PdfPage, *, scale: float, draw_annots: bool = True, crop: tuple[float, float, float, float] = (0, 0, 0, 0)
+) -> Image.Image:
+    """A greyscale rendering with the preview's flags (forms environment off); ``crop`` = (left, bottom, right, top)
+    margins in points. ``draw_annots=False`` is only for comparisons: it is not what anyone is shown."""
+    bitmap = page.render(scale=scale, crop=crop, may_draw_forms=False, draw_annots=draw_annots, grayscale=True)
+    try:
+        image = bitmap.to_pil()
+        image.load()
+        return image.convert("L")
+    finally:
+        bitmap.close()
+
+
 def preview_image_from_page(page: pdfium.PdfPage) -> tuple[bytes, Image.Image]:
     """The page's PNG preview and the exact image it encodes (see :func:`encode_preview_image`)."""
-    width, height = page.get_size()
-    scale = scale_for(width, height, PREVIEW_DPI, max_pixels=PREVIEW_MAX_PIXELS, max_dimension=PREVIEW_MAX_DIMENSION)
-    bitmap = page.render(scale=scale, may_draw_forms=False, draw_annots=True)
+    bitmap = page.render(scale=preview_scale(page), may_draw_forms=False, draw_annots=True)
     try:
         image = bitmap.to_pil().convert("RGB")
     finally:

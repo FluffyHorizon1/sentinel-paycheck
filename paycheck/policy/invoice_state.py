@@ -25,7 +25,7 @@ import psycopg
 from psycopg import sql
 
 from paycheck.contracts import INVOICE_TRANSITIONS, InvoiceState
-from paycheck.db.repositories import execute, fetch_one
+from paycheck.db.repositories import execute, fetch_all, fetch_one
 from paycheck.errors import NotFound, StateConflict
 from paycheck.policy.audit_events import AuditEvents
 
@@ -75,6 +75,14 @@ _BY_PUBLIC_ID_LOCK = sql.SQL(
 ).format(c=_COLUMNS)
 _BY_ID = sql.SQL("SELECT {c} FROM invoice i WHERE i.invoice_id = %s").format(c=_COLUMNS)
 _BY_ID_LOCK = sql.SQL("SELECT {c} FROM invoice i WHERE i.invoice_id = %s FOR UPDATE").format(c=_COLUMNS)
+_PAYING_LOCK = sql.SQL(
+    "SELECT {c} FROM invoice i WHERE i.payee_mandate_id = %s AND i.source = 'UPLOAD' "
+    "AND i.state NOT IN ('BATCHED', 'REJECTED') ORDER BY i.invoice_id FOR UPDATE"
+).format(c=_COLUMNS)
+_BY_IDS_LOCK = sql.SQL(
+    "SELECT {c} FROM invoice i WHERE i.invoice_id = ANY(%s) AND i.source = 'UPLOAD' "
+    "AND i.state NOT IN ('BATCHED', 'REJECTED') ORDER BY i.invoice_id FOR UPDATE"
+).format(c=_COLUMNS)
 
 
 def invoice_from_row(row: dict[str, Any]) -> InvoiceRow:
@@ -133,6 +141,16 @@ def lock_invoice_by_id(conn: psycopg.Connection[Any], invoice_id: int) -> Invoic
     if row is None:
         raise NotFound()
     return invoice_from_row(row)
+
+
+def lock_invoices_paying(conn: psycopg.Connection[Any], mandate_id: int) -> list[InvoiceRow]:
+    """Every uploaded, not yet paid (or rejected) invoice paying ``mandate_id``, locked in ``invoice_id`` order."""
+    return [invoice_from_row(r) for r in fetch_all(conn, _PAYING_LOCK, (mandate_id,))]
+
+
+def lock_open_invoices(conn: psycopg.Connection[Any], invoice_ids: list[int]) -> list[InvoiceRow]:
+    """The not yet paid (or rejected) uploaded invoices among ``invoice_ids``, locked in ``invoice_id`` order."""
+    return [invoice_from_row(r) for r in fetch_all(conn, _BY_IDS_LOCK, (sorted(set(invoice_ids)),))] if invoice_ids else []
 
 
 def get_invoice_by_id(conn: psycopg.Connection[Any], invoice_id: int) -> InvoiceRow:

@@ -7,16 +7,30 @@ infrastructure, which sit **above** the first field our boundary MTA wrote when 
 from the Internet. Everything below that point - including any ``Received`` field that merely *claims*
 ``by mx.harbourside-accounts.example`` - was supplied by the sender and is attacker-controlled.
 
-:func:`find_boundary` therefore takes the **topmost** ``Received`` field whose ``by`` host is one of
-``settings.boundary_mta_hosts``. If that field records an *internal* client (loopback / RFC 1918 /
-link-local / ULA - e.g. a content filter re-injecting the message on 127.0.0.1) the field immediately
-below it is necessarily ours as well, so the walk continues downwards while every hop is ``by`` a
-boundary host, up to 5 hops. This is safe because only a client already inside our network can produce
-an internal address in a field our MTA wrote. Python's ``ipaddress.is_private`` is deliberately *not*
-used: it is ``True`` for the RFC 5737 / RFC 3849 documentation ranges, which the corpus uses for external
-senders, and would let the walk descend into attacker-written headers. Only the topmost 25 ``Received``
-fields are examined: our infrastructure *prepends* its fields, so a boundary field buried deeper can only
-have been written by the sender, and parsing a flood of trace fields would be a CPU-exhaustion vector.
+:func:`find_boundary` therefore walks the ``Received`` fields **from the top** and trusts nothing it has not
+positively recognised as ours:
+
+1. fields whose ``by`` host is in ``settings.internal_mta_hosts`` (our own final-delivery, filtering or relay
+   hosts *behind* the boundary; default empty) are skipped;
+2. the first other field must be ``by`` a host in ``settings.boundary_mta_hosts`` - that field is the boundary.
+   Otherwise the boundary is **absent** and :attr:`Boundary.anomaly` says why (a header anomaly). An unlisted
+   host on top - a backup MX, a renamed MX, a cloud front-end - is indistinguishable from mail that never
+   crossed our boundary, and skipping it would hand trust to whatever field lies below: the attacker's own forged
+   ``by mx...`` field, which then supplies an SPF-authorised client address (review finding B4). **Every MX and
+   every internet-facing front-end must therefore be listed in ``boundary_mta_hosts``, and every host that
+   writes a field above them in ``internal_mta_hosts``** (a host in both lists counts as a boundary host);
+3. if the boundary field records an *internal* client (loopback / RFC 1918 / link-local / ULA - e.g. a content
+   filter re-injecting the message on 127.0.0.1) the field immediately below it is necessarily ours as well, so
+   the walk continues downwards while every hop is ``by`` a boundary host, up to 5 hops. This is safe because only
+   a client already inside our network can produce an internal address in a field our MTA wrote. Python's
+   ``ipaddress.is_private`` is deliberately *not* used: it is ``True`` for the RFC 5737 / RFC 3849 documentation
+   ranges, which the corpus uses for external senders, and would let the walk descend into attacker-written
+   headers.
+
+A message without any ``Received`` field (never delivered by SMTP, or exported without its trace) has no boundary
+but no anomaly either. Only the topmost 25 ``Received`` fields are examined: our infrastructure *prepends* its
+fields, so a boundary field buried deeper can only have been written by the sender, and parsing a flood of trace
+fields would be a CPU-exhaustion vector.
 
 Client address extraction
 -------------------------
@@ -90,12 +104,16 @@ class Boundary:
     ``trusted_index`` is the header index of the lowest field written by our infrastructure: fields with
     a *smaller* index were added inside our trust boundary. ``hop`` is that field, describing the
     external SMTP client. Both are ``None`` when no boundary field exists (then nothing is trusted).
+    ``anomaly`` explains an absent boundary although ``Received`` fields exist (fixed text plus the normalised,
+    LDH-only ``by`` host; no message content); ``skipped_internal`` counts the ``internal_mta_hosts`` fields above.
     """
 
     hop: ReceivedHop | None
     trusted_index: int | None
     internal_hops: int
     received_count: int
+    anomaly: str | None = None
+    skipped_internal: int = 0
 
 
 def is_internal(ip: IPAddress | None) -> bool:
@@ -248,19 +266,53 @@ def parse_received(field: HeaderField) -> ReceivedHop:
     )
 
 
-def find_boundary(headers: Sequence[HeaderField], boundary_hosts: Iterable[str]) -> Boundary:
-    """Locate the trusted boundary Received field (see module docstring)."""
-    hosts = {h for h in (normalise_domain(b, require_multi_label=False) for b in boundary_hosts) if h}
+def _host_set(hosts: Iterable[str]) -> frozenset[str]:
+    return frozenset(h for h in (normalise_domain(b, require_multi_label=False) for b in hosts) if h)
+
+
+def find_boundary(
+    headers: Sequence[HeaderField], boundary_hosts: Iterable[str], internal_hosts: Iterable[str] = ()
+) -> Boundary:
+    """Locate the trusted boundary Received field (see module docstring). Never raises; bounded work."""
+    hosts = _host_set(boundary_hosts)
+    internal_set = _host_set(internal_hosts) - hosts  # a boundary host is never skipped as internal
     received = [h for h in headers if h.lname == "received"]
+    count = len(received)
+    position = 0
     for position, header in enumerate(received[:MAX_RECEIVED_SCANNED]):
         hop = parse_received(header)
-        if hop.by_host is None or hop.by_host not in hosts:
-            continue
-        internal = 0
-        while is_internal(hop.client_ip) and internal < MAX_INTERNAL_HOPS and position + 1 < len(received):
-            below = parse_received(received[position + 1])
-            if below.by_host is None or below.by_host not in hosts:
-                break
-            hop, position, internal = below, position + 1, internal + 1
-        return Boundary(hop=hop, trusted_index=hop.index, internal_hops=internal, received_count=len(received))
-    return Boundary(hop=None, trusted_index=None, internal_hops=0, received_count=len(received))
+        if hop.by_host is not None and hop.by_host in hosts:
+            break
+        if hop.by_host is None or hop.by_host not in internal_set:
+            where = "topmost Received field" if position == 0 else f"Received field {position + 1} from the top"
+            written_by = f"is by {hop.by_host}" if hop.by_host else "has no 'by' host"
+            return Boundary(
+                hop=None,
+                trusted_index=None,
+                internal_hops=0,
+                received_count=count,
+                anomaly=f"{where} {written_by}, which is in neither boundary_mta_hosts nor internal_mta_hosts",
+                skipped_internal=position,
+            )
+    else:
+        if count == 0:
+            return Boundary(hop=None, trusted_index=None, internal_hops=0, received_count=0)
+        scanned = min(count, MAX_RECEIVED_SCANNED)
+        return Boundary(
+            hop=None,
+            trusted_index=None,
+            internal_hops=0,
+            received_count=count,
+            anomaly=f"no boundary MTA Received field below {scanned} internal_mta_hosts field(s)",
+            skipped_internal=scanned,
+        )
+    skipped = position
+    internal = 0
+    while is_internal(hop.client_ip) and internal < MAX_INTERNAL_HOPS and position + 1 < count:
+        below = parse_received(received[position + 1])
+        if below.by_host is None or below.by_host not in hosts:
+            break
+        hop, position, internal = below, position + 1, internal + 1
+    return Boundary(
+        hop=hop, trusted_index=hop.index, internal_hops=internal, received_count=count, skipped_internal=skipped
+    )

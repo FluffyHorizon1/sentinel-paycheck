@@ -159,10 +159,11 @@ def correct_field(invoice_id: str, field: str, body: FieldCorrectionRequest, req
 
 @router.post("/{invoice_id}/callback", response_model=InvoiceDetail)
 def record_callback(invoice_id: str, body: CallbackRequest, request: Request, principal: CallbackRecorder) -> InvoiceDetail:
+    """Step-up, then the performer signs the call-back statement (every outcome; security review round 2, N1)."""
     context = _workflow(request)
     callbacks.record_callback(context, principal, invoice_id, contact_public_id=body.contact_id, outcome=body.outcome,
                               spoke_to=body.spoke_to, checklist=body.checklist, notes=body.notes,
-                              state_version=body.state_version)
+                              state_version=body.state_version, password=body.password, totp_code=body.totp_code)
     return _detail(context, principal, invoice_id)
 
 

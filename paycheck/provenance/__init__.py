@@ -4,9 +4,11 @@ Pipeline (every stage bounded; attacker input never decides what is trusted):
 
 1. size check (``PayloadTooLarge`` - the only exception raised for any input) and hardened parsing
    (:mod:`.message`);
-2. trust boundary: the topmost ``Received`` field written by ``settings.boundary_mta_hosts``
-   (:mod:`.received`) yields the SMTP client address, HELO and arrival time; only fields *above* it are
-   trusted (Return-Path, Authentication-Results from ``settings.trusted_authserv_ids`` - :mod:`.authres`);
+2. trust boundary (:mod:`.received`): walking ``Received`` from the top past ``settings.internal_mta_hosts``, the
+   first other field must be written by ``settings.boundary_mta_hosts`` - otherwise there is no boundary, SPF is
+   ``none`` and a header anomaly is reported (finding B4: every MX and front-end must be listed). The boundary field
+   yields the SMTP client address, HELO and arrival time; only fields *above* it are trusted (Return-Path,
+   Authentication-Results from ``settings.trusted_authserv_ids`` - :mod:`.authres`);
 3. boundary trust (threat T43, :mod:`.trust` over :mod:`.arc`): ``sealed`` when our own ARC seal vouches
    for the boundary trace, then SPF uses the sealed client address and MAIL FROM. With
    ``settings.provenance_trust_mode == "arc-required"`` an unsealed trace is not used at all: SPF is
@@ -70,7 +72,9 @@ if TYPE_CHECKING:  # pragma: no cover
 
 __all__ = ["ANALYSER_VERSION", "NEW_DOMAIN_DAYS", "analyse_message"]
 
-ANALYSER_VERSION = "paycheck-provenance/1.2.0"  # 1.1: ARC (T43), address match, DNS stages; 1.2: attachment digests (F9)
+# 1.1: ARC (T43), address match, DNS stages; 1.2: attachment digests (F9); 1.3: strict boundary walk with
+# internal_mta_hosts (B4), full UTS #39 skeleton (B10), DMARC_TEMPERROR
+ANALYSER_VERSION = "paycheck-provenance/1.3.0"
 NEW_DOMAIN_DAYS = 90
 _FAILING_DKIM = frozenset({AuthResult.FAIL, AuthResult.PERMERROR, AuthResult.TEMPERROR, AuthResult.NEUTRAL, AuthResult.POLICY})
 
@@ -120,8 +124,13 @@ def _spf_inputs(
     contradicted  not evaluated: the trace was edited after sealing   not evaluated: "boundary headers not sealed"
     absent        ``none``: no client address                         ``none``: no client address
     ============  ==================================================  ==========================================
+
+    An absent boundary although ``Received`` fields exist (:attr:`Boundary.anomaly`, finding B4) is reported as
+    "trust boundary unknown: <anomaly>", in both modes.
     """
     hop = boundary.hop
+    if hop is None and boundary.anomaly is not None:
+        return _SpfInputs(None, None, None, f"trust boundary unknown: {boundary.anomaly}")
     sealed = assessment.evidence if assessment.trust == "sealed" else None
     if sealed is not None:
         mail_from = sealed.envelope_from
@@ -192,6 +201,8 @@ def _reason_codes(
             codes.add(ReasonCode.DKIM_FAIL)
     if dmarc.outcome.result in (AuthResult.FAIL, AuthResult.PERMERROR):
         codes.add(ReasonCode.DMARC_FAIL)
+    if dmarc.outcome.result is AuthResult.TEMPERROR:  # not authenticated: the From domain's policy was unreachable
+        codes.add(ReasonCode.DMARC_TEMPERROR)
     if from_domain is not None and (dmarc.outcome.result is AuthResult.NONE or dmarc.effective_policy is DmarcPolicy.NONE):
         codes.add(ReasonCode.DMARC_WEAK_POLICY)
     if matched_supplier_id is None:
@@ -254,7 +265,9 @@ def analyse_message(
 
     parsed = parse_message(raw, settings)
     boundary = _guard(
-        "received", lambda: find_boundary(parsed.headers, settings.boundary_mta_hosts), lambda: Boundary(None, None, 0, 0)
+        "received",
+        lambda: find_boundary(parsed.headers, settings.boundary_mta_hosts, settings.internal_mta_hosts),
+        lambda: Boundary(None, None, 0, 0, anomaly="internal error"),
     )
     trusted_auth, ignored_auth = _guard(
         "authres",

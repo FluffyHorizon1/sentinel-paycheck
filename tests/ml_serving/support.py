@@ -116,6 +116,57 @@ def make_bundle(root: Path, models: TrainedModels, key: Ed25519PrivateKey, *, mo
     )
 
 
+Node = tuple[int, str, int, int, str]  # (feature, threshold, left, right, value), values as canonical tokens
+AGGREGATION = {"rf": "mean", "gb": "sum_logit", "iforest": "iforest"}
+
+
+def pctree_text(kind: str, trees: list[list[Node]], *, base: str = "0.0",
+                names: tuple[str, ...] = FEATURE_NAMES) -> bytes:
+    """A hand-crafted PCTREE/1 document (no validation: used to build hostile models)."""
+    lines = ["PCTREE 1", f"kind {kind}", f"n_features {len(names)}"]
+    lines += [f"feature {i} {name}" for i, name in enumerate(names)]
+    lines += [f"aggregation {AGGREGATION[kind]}", f"base_score {base}",
+              f"max_samples {256 if kind == 'iforest' else 0}", "calibration none 0", f"n_trees {len(trees)}"]
+    for t, nodes in enumerate(trees):
+        lines.append(f"tree {t} {len(nodes)}")
+        lines += [f"node {i} {f} {thr} {left} {right} {v}" for i, (f, thr, left, right, v) in enumerate(nodes)]
+    lines.append("end")
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def stump(root: str, left: str, right: str, *, threshold: str = "0.5") -> list[Node]:
+    """A split on feature 0 (``spf_pass`` in the serving schema): x0 <= threshold goes left."""
+    return [(0, threshold, 1, 2, root), (-1, "0.0", -1, -1, left), (-1, "0.0", -1, -1, right)]
+
+
+def leaf(value: str) -> list[Node]:
+    return [(-1, "0.0", -1, -1, value)]
+
+
+# Review B8's proof of concept: every value finite, raw = +-inf (probability a silent 1 or 0), contributions NaN.
+OVERFLOW_TREES = [stump("-1e308", "1e308", "-1e308"), stump("-1e308", "1e308", "-1e308"), stump("1e308", "-1e308", "1e308")]
+
+
+def install_model(bundle: Path, key: Ed25519PrivateKey, name: str, data: bytes) -> None:
+    """Replace a model file of ``bundle``, re-pin its SHA-256 in the manifest and re-sign with ``key``.
+
+    Models a compromised build pipeline or a signer tricked into signing a hostile model."""
+    import base64
+    import hashlib
+    import json
+
+    from paycheck.canonical import canonical_json
+    from paycheck.crypto.signing import sign
+    from paycheck.ml.serving import MANIFEST_DOMAIN
+
+    (bundle / name).write_bytes(data)
+    manifest = json.loads((bundle / "manifest.json").read_bytes())
+    manifest["classifier" if name == "classifier.pctree" else "anomaly"]["sha256"] = hashlib.sha256(data).hexdigest()
+    raw = canonical_json(manifest)
+    (bundle / "manifest.json").write_bytes(raw)
+    (bundle / "manifest.sig").write_bytes(base64.b64encode(sign(key, MANIFEST_DOMAIN, raw)) + b"\n")
+
+
 def vector(**overrides: float) -> FeatureVector:
     values = [0.0] * len(FEATURE_NAMES)
     values[FEATURE_INDEX["extraction_min_conf"]] = 0.95

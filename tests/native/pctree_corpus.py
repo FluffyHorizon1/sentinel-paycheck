@@ -151,6 +151,31 @@ def random_model(kind: str, *, seed: int, n_trees: int, max_depth: int, calibrat
     return "\n".join(lines) + "\n"
 
 
+def _gb_stumps(base: str, trees: list[tuple[str, str, str]]) -> str:
+    """gb over f0..f2; every tree is a stump on f0 at 0.5 with node values (root, left leaf, right leaf)."""
+    body = "".join(
+        f"tree {i} 3\nnode 0 0 0.5 1 2 {root}\nnode 1 -1 0.0 -1 -1 {left}\nnode 2 -1 0.0 -1 -1 {right}\n"
+        for i, (root, left, right) in enumerate(trees)
+    )
+    return ("PCTREE 1\nkind gb\n" + _HEADER + f"aggregation sum_logit\nbase_score {base}\nmax_samples 0\n"
+            f"calibration none 0\nn_trees {len(trees)}\n" + body + "end\n")
+
+
+def _leaves(kind: str, values: list[str], *, base: str = "0.0") -> str:
+    """Single-leaf trees (kind gb or iforest) with the given leaf values."""
+    gb = kind == "gb"
+    body = "".join(f"tree {i} 1\nnode 0 -1 0.0 -1 -1 {value}\n" for i, value in enumerate(values))
+    return (f"PCTREE 1\nkind {kind}\n" + _HEADER + f"aggregation {'sum_logit' if gb else 'iforest'}\n"
+            f"base_score {base}\nmax_samples {0 if gb else 256}\ncalibration none 0\nn_trees {len(values)}\n"
+            + body + "end\n")
+
+
+# Output bound (B8): W = |base| + sum_t (2 I_t + 1) max|v| must be <= 1e30. 3.333333333333333e+29 is fl(1e30 / 3):
+# 3 * it rounds to exactly 1e30, 3 * its successor (3.333333333333334e+29) to 1.0000000000000002e+30.
+_AT_BOUND_THIRD = "3.333333333333333e+29"
+_OVER_BOUND_THIRD = "3.333333333333334e+29"
+
+
 def valid_cases() -> dict[str, bytes]:
     single_leaf = RF.replace(
         "tree 1 3\nnode 0 2 0.1 1 2 0.5\nnode 1 -1 0.0 -1 -1 0.25\nnode 2 -1 0.0 -1 -1 0.75\n",
@@ -168,6 +193,10 @@ def valid_cases() -> dict[str, bytes]:
         "subnormal_values": GB.replace("node 4 -1 0.0 -1 -1 0.0", "node 4 -1 0.0 -1 -1 5e-324"),
         "negative_zero_leaf_threshold": GB.replace("node 1 -1 0.0 -1 -1 -0.2", "node 1 -1 -0.0 -1 -1 -0.2"),
         "exponent_forms": GB.replace("base_score -0.5", "base_score -5E-1").replace("2.5 1 2 0.01", "25e-1 1 2 1e-02"),
+        # huge but finite, and exactly at the output bound: accepted, every output finite
+        "gb_at_output_bound": _gb_stumps("0.0", [("0.0", _AT_BOUND_THIRD, "-" + _AT_BOUND_THIRD)]),
+        "gb_huge_finite_values": _gb_stumps("1e20", [("-1e20", "1e21", "-1e21"), ("1e21", "-1e20", "1e20")]),
+        "iforest_at_output_bound": _leaves("iforest", ["5e29", "5e29"]),
     }
     return {name: text.encode("ascii") for name, text in cases.items()}
 
@@ -314,6 +343,16 @@ def malformed_cases() -> dict[str, bytes]:
         "truncated_mid_node": rf[: rf.index(t0_node2) + 9],
         "truncated_before_end": rf[: rf.index("end\n")],
         "truncated_after_header": rf[: rf.index("n_trees")],
+        # output bound: every value finite, worst-case output not (review B8; the first is its proof of concept)
+        "output_bound_gb_overflow_poc": _gb_stumps("0.0", [("-1e308", "1e308", "-1e308"), ("-1e308", "1e308", "-1e308"),
+                                                           ("1e308", "-1e308", "1e308")]),
+        "output_bound_gb_leaf_one_ulp_over": _leaves("gb", ["1.0000000000000002e+30"]),
+        "output_bound_gb_base_one_ulp_over": _leaves("gb", ["0.0"], base="-1.0000000000000002e+30"),
+        "output_bound_gb_rounded_product_over": _gb_stumps("0.0", [("0.0", _OVER_BOUND_THIRD, "0.0")]),
+        "output_bound_gb_internal_value": _gb_stumps("0.0", [("4e29", "0.0", "0.0")]),
+        "output_bound_gb_sum_over_trees": _leaves("gb", ["1.2e27"] * 1000),
+        "output_bound_iforest_sum": _leaves("iforest", ["1e30", "1e30"]),
+        "output_bound_iforest_dbl_max": _leaves("iforest", ["1.7976931348623157e+308"] * 2),
     }
     cases = {name: text.encode("latin-1") for name, text in text_cases.items()}
     cases["non_ascii_feature_name"] = rf.replace("feature 0 f0", "feature 0 fé").encode("utf-8")

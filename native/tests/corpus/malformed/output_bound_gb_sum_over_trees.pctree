@@ -1,0 +1,2012 @@
+PCTREE 1
+kind gb
+n_features 3
+feature 0 f0
+feature 1 f1
+feature 2 f2
+aggregation sum_logit
+base_score 0.0
+max_samples 0
+calibration none 0
+n_trees 1000
+tree 0 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 1 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 2 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 3 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 4 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 5 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 6 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 7 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 8 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 9 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 10 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 11 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 12 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 13 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 14 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 15 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 16 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 17 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 18 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 19 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 20 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 21 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 22 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 23 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 24 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 25 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 26 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 27 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 28 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 29 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 30 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 31 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 32 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 33 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 34 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 35 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 36 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 37 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 38 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 39 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 40 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 41 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 42 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 43 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 44 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 45 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 46 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 47 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 48 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 49 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 50 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 51 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 52 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 53 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 54 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 55 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 56 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 57 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 58 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 59 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 60 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 61 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 62 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 63 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 64 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 65 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 66 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 67 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 68 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 69 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 70 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 71 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 72 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 73 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 74 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 75 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 76 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 77 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 78 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 79 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 80 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 81 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 82 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 83 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 84 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 85 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 86 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 87 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 88 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 89 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 90 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 91 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 92 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 93 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 94 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 95 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 96 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 97 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 98 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 99 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 100 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 101 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 102 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 103 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 104 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 105 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 106 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 107 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 108 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 109 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 110 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 111 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 112 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 113 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 114 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 115 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 116 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 117 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 118 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 119 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 120 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 121 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 122 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 123 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 124 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 125 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 126 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 127 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 128 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 129 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 130 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 131 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 132 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 133 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 134 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 135 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 136 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 137 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 138 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 139 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 140 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 141 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 142 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 143 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 144 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 145 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 146 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 147 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 148 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 149 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 150 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 151 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 152 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 153 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 154 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 155 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 156 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 157 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 158 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 159 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 160 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 161 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 162 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 163 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 164 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 165 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 166 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 167 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 168 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 169 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 170 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 171 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 172 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 173 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 174 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 175 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 176 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 177 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 178 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 179 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 180 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 181 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 182 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 183 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 184 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 185 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 186 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 187 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 188 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 189 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 190 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 191 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 192 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 193 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 194 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 195 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 196 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 197 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 198 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 199 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 200 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 201 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 202 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 203 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 204 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 205 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 206 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 207 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 208 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 209 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 210 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 211 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 212 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 213 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 214 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 215 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 216 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 217 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 218 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 219 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 220 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 221 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 222 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 223 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 224 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 225 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 226 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 227 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 228 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 229 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 230 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 231 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 232 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 233 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 234 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 235 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 236 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 237 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 238 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 239 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 240 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 241 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 242 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 243 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 244 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 245 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 246 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 247 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 248 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 249 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 250 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 251 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 252 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 253 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 254 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 255 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 256 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 257 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 258 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 259 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 260 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 261 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 262 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 263 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 264 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 265 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 266 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 267 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 268 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 269 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 270 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 271 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 272 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 273 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 274 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 275 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 276 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 277 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 278 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 279 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 280 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 281 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 282 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 283 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 284 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 285 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 286 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 287 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 288 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 289 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 290 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 291 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 292 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 293 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 294 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 295 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 296 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 297 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 298 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 299 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 300 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 301 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 302 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 303 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 304 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 305 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 306 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 307 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 308 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 309 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 310 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 311 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 312 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 313 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 314 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 315 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 316 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 317 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 318 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 319 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 320 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 321 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 322 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 323 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 324 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 325 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 326 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 327 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 328 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 329 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 330 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 331 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 332 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 333 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 334 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 335 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 336 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 337 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 338 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 339 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 340 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 341 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 342 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 343 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 344 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 345 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 346 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 347 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 348 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 349 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 350 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 351 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 352 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 353 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 354 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 355 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 356 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 357 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 358 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 359 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 360 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 361 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 362 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 363 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 364 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 365 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 366 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 367 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 368 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 369 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 370 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 371 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 372 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 373 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 374 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 375 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 376 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 377 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 378 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 379 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 380 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 381 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 382 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 383 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 384 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 385 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 386 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 387 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 388 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 389 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 390 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 391 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 392 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 393 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 394 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 395 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 396 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 397 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 398 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 399 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 400 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 401 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 402 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 403 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 404 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 405 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 406 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 407 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 408 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 409 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 410 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 411 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 412 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 413 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 414 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 415 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 416 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 417 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 418 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 419 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 420 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 421 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 422 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 423 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 424 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 425 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 426 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 427 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 428 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 429 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 430 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 431 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 432 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 433 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 434 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 435 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 436 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 437 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 438 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 439 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 440 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 441 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 442 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 443 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 444 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 445 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 446 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 447 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 448 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 449 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 450 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 451 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 452 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 453 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 454 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 455 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 456 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 457 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 458 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 459 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 460 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 461 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 462 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 463 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 464 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 465 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 466 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 467 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 468 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 469 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 470 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 471 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 472 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 473 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 474 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 475 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 476 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 477 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 478 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 479 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 480 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 481 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 482 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 483 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 484 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 485 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 486 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 487 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 488 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 489 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 490 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 491 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 492 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 493 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 494 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 495 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 496 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 497 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 498 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 499 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 500 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 501 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 502 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 503 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 504 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 505 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 506 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 507 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 508 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 509 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 510 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 511 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 512 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 513 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 514 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 515 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 516 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 517 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 518 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 519 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 520 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 521 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 522 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 523 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 524 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 525 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 526 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 527 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 528 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 529 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 530 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 531 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 532 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 533 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 534 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 535 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 536 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 537 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 538 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 539 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 540 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 541 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 542 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 543 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 544 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 545 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 546 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 547 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 548 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 549 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 550 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 551 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 552 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 553 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 554 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 555 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 556 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 557 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 558 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 559 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 560 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 561 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 562 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 563 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 564 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 565 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 566 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 567 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 568 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 569 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 570 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 571 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 572 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 573 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 574 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 575 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 576 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 577 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 578 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 579 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 580 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 581 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 582 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 583 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 584 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 585 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 586 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 587 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 588 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 589 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 590 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 591 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 592 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 593 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 594 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 595 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 596 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 597 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 598 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 599 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 600 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 601 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 602 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 603 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 604 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 605 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 606 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 607 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 608 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 609 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 610 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 611 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 612 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 613 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 614 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 615 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 616 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 617 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 618 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 619 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 620 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 621 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 622 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 623 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 624 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 625 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 626 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 627 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 628 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 629 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 630 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 631 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 632 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 633 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 634 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 635 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 636 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 637 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 638 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 639 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 640 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 641 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 642 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 643 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 644 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 645 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 646 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 647 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 648 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 649 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 650 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 651 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 652 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 653 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 654 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 655 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 656 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 657 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 658 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 659 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 660 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 661 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 662 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 663 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 664 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 665 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 666 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 667 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 668 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 669 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 670 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 671 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 672 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 673 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 674 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 675 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 676 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 677 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 678 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 679 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 680 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 681 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 682 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 683 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 684 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 685 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 686 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 687 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 688 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 689 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 690 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 691 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 692 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 693 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 694 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 695 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 696 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 697 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 698 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 699 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 700 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 701 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 702 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 703 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 704 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 705 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 706 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 707 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 708 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 709 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 710 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 711 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 712 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 713 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 714 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 715 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 716 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 717 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 718 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 719 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 720 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 721 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 722 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 723 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 724 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 725 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 726 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 727 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 728 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 729 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 730 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 731 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 732 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 733 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 734 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 735 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 736 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 737 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 738 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 739 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 740 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 741 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 742 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 743 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 744 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 745 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 746 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 747 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 748 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 749 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 750 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 751 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 752 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 753 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 754 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 755 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 756 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 757 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 758 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 759 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 760 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 761 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 762 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 763 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 764 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 765 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 766 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 767 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 768 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 769 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 770 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 771 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 772 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 773 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 774 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 775 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 776 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 777 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 778 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 779 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 780 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 781 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 782 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 783 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 784 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 785 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 786 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 787 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 788 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 789 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 790 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 791 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 792 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 793 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 794 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 795 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 796 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 797 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 798 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 799 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 800 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 801 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 802 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 803 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 804 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 805 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 806 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 807 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 808 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 809 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 810 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 811 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 812 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 813 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 814 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 815 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 816 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 817 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 818 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 819 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 820 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 821 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 822 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 823 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 824 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 825 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 826 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 827 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 828 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 829 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 830 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 831 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 832 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 833 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 834 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 835 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 836 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 837 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 838 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 839 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 840 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 841 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 842 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 843 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 844 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 845 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 846 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 847 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 848 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 849 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 850 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 851 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 852 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 853 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 854 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 855 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 856 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 857 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 858 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 859 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 860 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 861 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 862 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 863 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 864 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 865 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 866 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 867 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 868 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 869 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 870 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 871 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 872 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 873 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 874 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 875 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 876 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 877 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 878 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 879 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 880 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 881 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 882 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 883 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 884 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 885 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 886 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 887 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 888 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 889 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 890 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 891 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 892 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 893 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 894 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 895 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 896 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 897 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 898 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 899 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 900 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 901 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 902 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 903 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 904 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 905 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 906 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 907 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 908 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 909 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 910 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 911 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 912 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 913 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 914 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 915 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 916 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 917 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 918 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 919 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 920 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 921 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 922 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 923 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 924 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 925 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 926 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 927 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 928 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 929 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 930 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 931 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 932 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 933 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 934 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 935 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 936 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 937 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 938 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 939 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 940 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 941 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 942 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 943 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 944 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 945 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 946 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 947 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 948 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 949 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 950 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 951 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 952 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 953 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 954 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 955 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 956 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 957 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 958 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 959 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 960 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 961 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 962 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 963 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 964 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 965 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 966 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 967 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 968 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 969 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 970 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 971 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 972 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 973 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 974 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 975 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 976 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 977 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 978 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 979 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 980 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 981 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 982 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 983 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 984 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 985 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 986 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 987 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 988 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 989 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 990 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 991 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 992 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 993 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 994 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 995 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 996 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 997 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 998 1
+node 0 -1 0.0 -1 -1 1.2e27
+tree 999 1
+node 0 -1 0.0 -1 -1 1.2e27
+end

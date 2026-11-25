@@ -1,34 +1,48 @@
 """Authentication flows behind ``/api/auth/*`` (HTTP-agnostic so they can be tested and reused directly).
 
-Login (ASVS 2.2.1, 2.4.1, 3.2.1, 7.2.1)
----------------------------------------
-1. *Reserve* the attempt: the real account's DB counter, or the in-memory phantom counter for an unknown
-   username (uniform lockout behaviour, no enumeration). Any session presented with the login request is
-   revoked - a login never upgrades an existing session (session fixation).
-2. Run **exactly one** Argon2id verification on every path: against the real hash when the account is known,
-   active and unlocked, otherwise against the dummy hash - so response time does not depend on the account's
-   existence or state. No database connection is held during the Argon2 work.
-3. Failure: one uniform ``401 INVALID_CREDENTIALS`` (``423 ACCOUNT_LOCKED`` once the budget is spent - for real
-   and phantom accounts alike) and an ``auth.login.failed`` audit event (no username is ever written to the
-   immutable log; unknown accounts are recorded without an object reference).
-4. Success: counter reset, transparent rehash if Argon2 parameters changed, approval signing key created (first
-   login) or re-wrapped (parameter/key rotation), new session at stage ``password_verified`` (authenticator
-   enrolled) or ``mfa_enrolment`` (not yet enrolled), and ``auth.login.succeeded``.
-5. An account with ``must_change_password`` (administrator-set password) gets **no** signing-key work: the key is
-   created (or re-wrapped) only when the user sets their own password, so it is never protected by a password an
-   administrator knew.
+Login (ASVS 2.2.1, 2.4.1, 3.2.1, 7.2.1; review round 2, B1-B3)
+--------------------------------------------------------------
+1. Any session presented with the login request is revoked - a login never upgrades an existing session (session
+   fixation). The account is looked up; a device cookie that verifies for it marks the browser as a *trusted
+   device* (:mod:`paycheck.auth.devices`).
+2. The attempt is *reserved* with the anonymous :class:`~paycheck.auth.lockout.LoginThrottle` - keyed by an HMAC of
+   the submitted username, so real and unknown usernames take the identical path. A blocked attempt is refused at
+   once with ``423 ACCOUNT_LOCKED`` + ``Retry-After`` and **no Argon2 work** (it reveals nothing: the decision does
+   not depend on whether the account exists). Anonymous failures never touch the account's in-session budget,
+   so they can never lock a signed-in user out of the second factor, step-up or a password change.
+3. **Exactly one** Argon2id verification on every other path - against the real hash when the account is known
+   and active, otherwise against the dummy hash - inside one admission of the process-wide Argon2 gate
+   (``503 SERVICE_BUSY`` + ``Retry-After`` when it stays full; the throttle reservation is then released, the
+   attempt did not happen). No database connection is held during the Argon2 work.
+4. Failure: one uniform ``401 INVALID_CREDENTIALS`` (``423`` once the failure starts a block, for real and unknown
+   accounts alike) and ``auth.login.failed`` (no username in the immutable log; unknown accounts without an
+   object reference); ``auth.lockout`` when a real account's client, device or untrusted budget becomes blocked.
+5. An account with ``must_change_password`` signs in with an **administrator-issued credential** - a recovery code
+   (:mod:`paycheck.auth.recovery`) or an administrator-set password. It is refused once older than
+   ``Settings.temporary_credential_ttl_hours``. A recovery code is **redeemed** by the first successful sign-in:
+   under the user-row lock, and only if the stored hash is still the one just verified, the hash is replaced by
+   one bound to the new session (single use). Such sign-ins get no signing-key work and no rehash: the key is
+   created when the user sets their own password, so it is never protected by a credential an administrator knew.
+6. Success: rehash if the Argon2 parameters changed, approval signing key created (first login) or re-wrapped
+   (parameter/key rotation), new session at stage ``password_verified`` (authenticator enrolled),
+   ``mfa_enrolment`` or ``password_change_required``, ``auth.login.succeeded`` (+ ``auth.recovery_code.redeemed``).
+   The throttle forgets the client's / device's failures; the in-session budget is *not* reset by a password
+   alone (round 1 reset it here, which let a holder of the password alternate logins and TOTP guesses forever).
+
+Second factor, step-up and password change spend the **in-session** budget (:class:`~paycheck.auth.lockout.
+AccountLockout`, progressive blocks); reaching it blocks those operations and revokes every session of the account
+(whoever is guessing holds a session, not the credentials). A success resets it.
 
 Forced password change (``must_change_password``; only ``POST /api/auth/password`` makes progress in stage
 ``password_change_required``) - the order depends on whether the account has a *confirmed* authenticator:
 
 * **Enrolled** (e.g. administrator password reset): login -> ``password_verified`` -> TOTP ->
   ``password_change_required`` -> change -> ``mfa_verified``. The second factor comes first, so whoever holds only
-  the temporary password (an administrator, or anyone who intercepted it) can never set the account's password.
-  :meth:`Authenticator.change_password` enforces this itself: a forced change in a session that has not completed
-  the second factor is refused with ``MfaRequired`` whenever the account has a confirmed authenticator.
-* **Not enrolled** (new account, after an MFA reset): login -> ``password_change_required`` -> change ->
-  ``mfa_enrolment`` -> TOTP -> ``mfa_verified``. There is no second factor to ask for yet; the user's own password
-  is set before they enrol.
+  the temporary credential can never set the account's password. :meth:`Authenticator.change_password` enforces
+  this itself (``MfaRequired`` for a forced change in a session that has not completed the second factor).
+* **Not enrolled** (new account, after an MFA reset): login (recovery code / initial password) ->
+  ``password_change_required`` -> change -> ``mfa_enrolment`` -> TOTP -> ``mfa_verified``. After an MFA reset the
+  old password no longer opens anything: the recovery code replaced it.
 
 Each step rotates the session token; completion of the second factor is recorded in the session row
 (:attr:`SessionContext.mfa_completed`) and is the only way to ``mfa_verified``. A successful change clears the flag
@@ -42,17 +56,29 @@ transaction.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NoReturn
 
 import psycopg
 
+from paycheck.auth.argon2gate import Argon2Busy
 from paycheck.auth.clock import Clock
-from paycheck.auth.lockout import AccountLockout, AttemptReservation, PhantomLockout
-from paycheck.auth.network import network_label
+from paycheck.auth.devices import DeviceCookie, DeviceTrust
+from paycheck.auth.lockout import (
+    SCOPE_ACCOUNT,
+    SCOPE_DEVICE,
+    SCOPE_SOURCE,
+    AccountLockout,
+    LoginReservation,
+    LoginThrottle,
+    LoginThrottled,
+)
+from paycheck.auth.network import network_label, rate_limit_key
 from paycheck.auth.passwords import PasswordPolicyViolation, PasswordService, normalise_password
+from paycheck.auth.recovery import canonical_code, credential_expired, redeemed_secret
 from paycheck.auth.sessions import (
     FULLY_AUTHENTICATED,
     AuthenticatedStage,
@@ -91,6 +117,14 @@ def _with_client(details: dict[str, AuditValue], client_address: str | None) -> 
     return details
 
 
+def _minutes_until(until: datetime, now: datetime) -> int:
+    return max(1, math.ceil((until - now).total_seconds() / 60))
+
+
+def _seconds_until(until: datetime, now: datetime) -> int:
+    return max(1, math.ceil((until - now).total_seconds()))
+
+
 @dataclass(frozen=True)
 class LoginResult:
     issued: IssuedSession
@@ -104,6 +138,15 @@ class _KeyPlan:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """The CPU-heavy part of a successful login, done outside any transaction."""
+
+    key_plan: _KeyPlan
+    rehash: str | None
+    redeemed_hash: str | None  # a recovery code was presented: its single-use replacement hash
+
+
 class Authenticator:
     def __init__(
         self,
@@ -114,9 +157,11 @@ class Authenticator:
         totp: TotpService,
         sessions: SessionManager,
         lockout: AccountLockout,
-        phantom: PhantomLockout,
+        throttle: LoginThrottle,
+        devices: DeviceTrust,
         signing: ApprovalSigningService,
         audit: AuditLog,
+        credential_ttl: timedelta,
     ) -> None:
         self._db = database
         self._clock = clock
@@ -124,9 +169,11 @@ class Authenticator:
         self._totp = totp
         self._sessions = sessions
         self._lockout = lockout
-        self._phantom = phantom
+        self._throttle = throttle
+        self._devices = devices
         self._signing = signing
         self._audit = audit
+        self._credential_ttl = credential_ttl
 
     # ================================================================================== login
     def login(
@@ -137,6 +184,7 @@ class Authenticator:
         user_agent: str | None,
         presented_token: str | None,
         client_address: str | None = None,
+        device_cookie: str | None = None,
     ) -> LoginResult:
         now = self._clock.now()
         user: UserRecord | None = None
@@ -147,49 +195,106 @@ class Authenticator:
             if USERNAME_SHAPE.fullmatch(username):
                 user = users_repo.get_by_username(conn, username)
             if user is not None:
-                reservation = self._lockout.reserve(conn, user.user_id, now=now)
                 key_row = self._signing.active_key(conn, user.user_id)
-            else:
-                reservation = self._phantom.reserve(username, now=now)
-
-        # Exactly one Argon2 verification on every path (timing uniformity).
-        if user is not None and user.is_active and reservation.allowed:
-            password_ok = self._passwords.verify(user.password_hash, password)
-        else:
-            self._passwords.burn(password)
-            password_ok = False
-
-        if user is None or not user.is_active or not reservation.allowed or not password_ok:
-            self._login_failed(username, user, reservation, now, client_address)
-
-        key_plan = (
-            _KeyPlan("none")  # deferred to the forced password change: never wrap with an admin-known password
-            if user.must_change_password
-            else self._plan_key(user, key_row, current_password=password, new_password=password)
+        live = user if user is not None and user.is_active else None
+        device = self._devices.verify(device_cookie, live, now=now)
+        reservation = self._throttle.reserve(
+            self._throttle.account_key(username), source=rate_limit_key(client_address or "unknown"), device=device,
+            now=now,
         )
-        rehash = self._passwords.hash(password) if self._passwords.needs_rehash(user.password_hash) else None
+        if not reservation.allowed:
+            self._login_throttled(user, reservation, client_address)
+
+        # Exactly one Argon2 verification on every path (timing uniformity), inside one gate admission.
+        code = canonical_code(password) if live is not None and live.must_change_password else None
+        reason: str | None = None
+        prepared: _Prepared | None = None
+        try:
+            with self._passwords.gate.admit(self._login_cost(live)):
+                if live is not None:
+                    password_ok = self._passwords.verify(live.password_hash, code if code is not None else password)
+                else:
+                    self._passwords.burn(password)
+                    password_ok = False
+                if user is None:
+                    reason = "unknown_account"
+                elif live is None:
+                    reason = "inactive"
+                elif not password_ok:
+                    reason = "bad_password"
+                elif credential_expired(live, now=now, ttl=self._credential_ttl):
+                    reason = "credential_expired"
+                else:
+                    prepared = self._prepare_success(live, key_row, password, code, now)
+        except Argon2Busy:
+            self._throttle.release(reservation)  # the attempt never happened
+            raise
+        if reason is not None or prepared is None or live is None:
+            self._login_failed(user, reservation, now, client_address, reason or "bad_password")
+
+        issued: IssuedSession | None = None
         with self._db.transaction() as conn:
-            self._lockout.succeeded(conn, user.user_id)
-            if rehash is not None:
-                users_repo.set_password_hash(conn, user.user_id, rehash, changed_at=None)
-            self._apply_key_plan(conn, user, key_row, key_plan, now)
-            stage = self._login_stage(conn, user)
-            issued = self._sessions.issue(
-                conn, user_id=user.user_id, stage=stage, client_hash=client_fingerprint(user_agent), now=now
-            )
-            self._audit.append(
-                conn,
-                action="auth.login.succeeded",
-                actor_user_id=user.user_id,
-                object_type="user",
-                object_id=user.public_id,
-                details=_with_client(
-                    {"stage": stage, "session_id": issued.session_id, "rehashed": rehash is not None,
-                     "forced_change": user.must_change_password},
-                    client_address,
-                ),
-            )
-        return LoginResult(issued=issued, user=user)
+            if not live.must_change_password or self._credential_unchanged(conn, live):
+                if prepared.rehash is not None:
+                    users_repo.set_password_hash(conn, live.user_id, prepared.rehash, changed_at=None)
+                if prepared.redeemed_hash is not None:
+                    # changed_at=None: password_changed_at stays the issue time that bounds the credential's life.
+                    users_repo.set_password_hash(conn, live.user_id, prepared.redeemed_hash, changed_at=None)
+                self._apply_key_plan(conn, live, key_row, prepared.key_plan, now)
+                stage = self._login_stage(conn, live)
+                issued = self._sessions.issue(
+                    conn, user_id=live.user_id, stage=stage, client_hash=client_fingerprint(user_agent), now=now
+                )
+                method = "recovery_code" if code is not None else (
+                    "issued_password" if live.must_change_password else "own_password")
+                self._audit.append(
+                    conn,
+                    action="auth.login.succeeded",
+                    actor_user_id=live.user_id,
+                    object_type="user",
+                    object_id=live.public_id,
+                    details=_with_client(
+                        {"stage": stage, "session_id": issued.session_id, "rehashed": prepared.rehash is not None,
+                         "forced_change": live.must_change_password, "method": method,
+                         "trusted_device": reservation.trusted},
+                        client_address,
+                    ),
+                )
+                if code is not None:
+                    self._audit.append(conn, action="auth.recovery_code.redeemed", actor_user_id=live.user_id,
+                                       object_type="user", object_id=live.public_id,
+                                       details=_with_client({"session_id": issued.session_id}, client_address))
+        if issued is None:  # redeemed or replaced concurrently: the credential just verified is no longer current
+            self._login_failed(user, reservation, now, client_address, "credential_superseded")
+        self._throttle.succeeded(reservation)
+        return LoginResult(issued=issued, user=live)
+
+    def _login_cost(self, user: UserRecord | None) -> int:
+        """One admission covers the verification and any key / rehash work of a successful login."""
+        verify = self._passwords.verification_cost_kib(user.password_hash if user is not None else None)
+        return max(verify, self._passwords.cost_kib, self._signing.kdf_cost_kib)
+
+    def _prepare_success(
+        self, user: UserRecord, key_row: SigningKeyRow | None, password: str, code: str | None, now: datetime
+    ) -> _Prepared:
+        if user.must_change_password:
+            # Deferred to the forced password change: never wrap with a credential an administrator knew.
+            redeemed = None
+            if code is not None:
+                redeemed = self._passwords.hash(
+                    redeemed_secret(code, user_public_id=user.public_id, session_created_at=now))
+            return _Prepared(_KeyPlan("none"), None, redeemed)
+        key_plan = self._plan_key(user, key_row, current_password=password, new_password=password)
+        rehash = self._passwords.hash(password) if self._passwords.needs_rehash(user.password_hash) else None
+        return _Prepared(key_plan, rehash, None)
+
+    @staticmethod
+    def _credential_unchanged(conn: psycopg.Connection[Any], user: UserRecord) -> bool:
+        """Compare-and-swap guard for administrator-issued credentials (single use under concurrency)."""
+        users_repo.lock_row(conn, user.user_id)
+        fresh = users_repo.get_by_id(conn, user.user_id)
+        return (fresh is not None and fresh.is_active and fresh.must_change_password
+                and fresh.password_hash == user.password_hash)
 
     def _login_stage(self, conn: psycopg.Connection[Any], user: UserRecord) -> AuthenticatedStage:
         """The stage after a correct password: a confirmed authenticator is always asked for first - also when the
@@ -212,43 +317,50 @@ class Authenticator:
             raise MfaRequired(detail="forced password change before the second factor of an enrolled account")
         return "mfa_enrolment"
 
-    def _login_failed(
-        self,
-        username: str,
-        user: UserRecord | None,
-        reservation: AttemptReservation,
-        now: datetime,
-        client_address: str | None,
-    ) -> NoReturn:
-        locked_until = None
+    def _login_throttled(self, user: UserRecord | None, reservation: LoginReservation,
+                         client_address: str | None) -> NoReturn:
+        details: dict[str, AuditValue] = {"reason": "throttled", "scope": reservation.blocked_scope or SCOPE_SOURCE}
         with self._db.transaction() as conn:
             if user is None:
-                if reservation.allowed:
-                    locked_until = self._phantom.failed(username, reservation, now=now)
+                self._audit.append(conn, action="auth.login.failed", actor_user_id=None,
+                                   details=_with_client(details, client_address))
+            else:
+                self._audit.append(conn, action="auth.login.failed", actor_user_id=None, object_type="user",
+                                   object_id=user.public_id, details=_with_client(details, client_address))
+        raise LoginThrottled(reservation.retry_after_seconds)
+
+    def _login_failed(
+        self,
+        user: UserRecord | None,
+        reservation: LoginReservation,
+        now: datetime,
+        client_address: str | None,
+        reason: str,
+    ) -> NoReturn:
+        block = reservation.block_after_failure()
+        scope = SCOPE_DEVICE if reservation.trusted else SCOPE_SOURCE
+        with self._db.transaction() as conn:
+            if user is None:
                 self._audit.append(conn, action="auth.login.failed", actor_user_id=None,
                                    details=_with_client({"reason": "unknown_account"}, client_address))
             else:
-                if not reservation.allowed:
-                    reason = "locked"
-                else:
-                    reason = "inactive" if not user.is_active else "bad_password"
-                    locked_until = self._lockout.failed(conn, user.user_id, reservation, now=now)
+                details: dict[str, AuditValue] = {"reason": reason, "failures": reservation.failures(scope),
+                                                  "trusted_device": reservation.trusted}
+                if not reservation.trusted:
+                    details["untrusted_failures"] = reservation.failures(SCOPE_ACCOUNT)
                 self._audit.append(conn, action="auth.login.failed", actor_user_id=None, object_type="user",
-                                   object_id=user.public_id,
-                                   details=_with_client({"reason": reason, "failures": reservation.failures},
-                                                        client_address))
-                if locked_until is not None:
+                                   object_id=user.public_id, details=_with_client(details, client_address))
+                if block is not None:
+                    blocked_scope, until = block
                     self._audit.append(
                         conn, action="auth.lockout", actor_user_id=None, object_type="user", object_id=user.public_id,
-                        details=_with_client({"source": "login", "failures": reservation.failures,
-                                              "lockout_minutes": self._lockout_minutes()}, client_address),
+                        details=_with_client({"source": "login", "scope": blocked_scope,
+                                              "failures": reservation.failures(blocked_scope),
+                                              "lockout_minutes": _minutes_until(until, now)}, client_address),
                     )
-        if not reservation.allowed or locked_until is not None:
-            raise AccountLocked(detail="login refused: account locked")
-        raise InvalidCredentials(detail="login failed")
-
-    def _lockout_minutes(self) -> int:
-        return int(self._lockout.lockout.total_seconds() // 60)
+        if block is not None:
+            raise LoginThrottled(_seconds_until(block[1], now))
+        raise InvalidCredentials(detail=f"login failed ({reason})")
 
     # ======================================================================== signing keys
     def _plan_key(
@@ -287,7 +399,7 @@ class Authenticator:
                                    details={"signing_key_id": row.signing_key_id, "wrap_key_id": plan.wrapped.wrap_key_id})
             return
         if plan.action == "replace":
-            revoked = self._signing.revoke(conn, user.user_id, now=now)
+            revoked = self._signing.revoke(conn, user.user_id, now=now, reason=plan.reason or "unspecified")
             self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=user.user_id,
                                object_type="user", object_id=user.public_id,
                                details={"signing_key_id": revoked, "reason": plan.reason})
@@ -297,6 +409,16 @@ class Authenticator:
                                object_type="user", object_id=user.public_id,
                                details={"signing_key_id": key_id,
                                         "key_fingerprint": self._signing.fingerprint(plan.wrapped.public_key)})
+
+    # ================================================================================== devices
+    def device_cookie(self, user_id: int) -> DeviceCookie | None:
+        """A fresh device cookie for a session that has just become fully authenticated (``None`` while the
+        account still owes a forced password change, or is gone)."""
+        with self._db.connection() as conn:
+            user = users_repo.get_by_id(conn, user_id)
+        if user is None or not user.is_active or user.must_change_password:
+            return None
+        return self._devices.issue(user, now=self._clock.now())
 
     # ================================================================================== MFA
     def enrolment(self, context: SessionContext) -> EnrolmentMaterial:
@@ -339,7 +461,7 @@ class Authenticator:
                 result = check(conn, user_id=user.user_id, public_id=user.public_id, code=code, now=now)
                 if result is TotpResult.OK:
                     self._lockout.succeeded(conn, user.user_id)
-                    # Re-read the flag in this transaction: an administrator-set password still pending
+                    # Re-read the flag in this transaction: an administrator-issued credential still pending
                     # replacement sends the session on to the forced change (fail closed), never past it.
                     current = users_repo.get_by_id(conn, user.user_id)
                     next_stage: AuthenticatedStage = (
@@ -368,8 +490,8 @@ class Authenticator:
                         conn, action="auth.lockout", actor_user_id=user.user_id, object_type="user",
                         object_id=user.public_id,
                         details=_with_client({"source": "mfa", "failures": reservation.failures,
-                                              "lockout_minutes": self._lockout_minutes(), "sessions_revoked": revoked},
-                                             client_address),
+                                              "lockout_minutes": _minutes_until(locked_until, now),
+                                              "sessions_revoked": revoked}, client_address),
                     )
         if outcome == "locked" or locked_until is not None:
             raise AccountLocked(detail="second factor refused: account locked")
@@ -396,13 +518,14 @@ class Authenticator:
         new_password: str,
         client_address: str | None = None,
     ) -> IssuedSession:
-        """ASVS 2.1.5/2.1.6/3.3.3: requires the current password, re-wraps (or creates) the signing key, revokes the
+        """ASVS 2.1.5/2.1.6/3.3.3: requires the current password (in a forced change after a recovery code: the
+        code, which only the redeeming session can still use), re-wraps (or creates) the signing key, revokes the
         user's other sessions and rotates the current one. Allowed only in stage ``mfa_verified`` (ordinary change)
         or ``password_change_required`` (forced change, which also clears ``must_change_password``); the session
         continues to ``mfa_verified`` if it has completed the second factor, else to ``mfa_enrolment`` - see
         :meth:`_stage_after_change` for why an enrolled account cannot change a forced password before MFA.
         Raises ``MfaRequired`` (wrong stage / second factor outstanding), ``ValidationFailed`` (policy),
-        ``InvalidCredentials``, ``AccountLocked`` or ``StateConflict`` (concurrent change)."""
+        ``InvalidCredentials``, ``AccountLocked``, ``StateConflict`` (concurrent change) or ``Argon2Busy``."""
         user = context.user
         if context.stage not in _PASSWORD_CHANGE_STAGES:
             raise MfaRequired(detail=f"password change refused in stage {context.stage}")
@@ -410,42 +533,35 @@ class Authenticator:
         self._passwords.check_policy(new_password, username=user.username, display_name=user.display_name)
         if normalise_password(new_password) == normalise_password(current_password):
             raise PasswordPolicyViolation("unchanged", "The new password must differ from the current password.")
+        code = canonical_code(current_password) if forced else None
+        candidate = (redeemed_secret(code, user_public_id=user.public_id, session_created_at=context.session.created_at)
+                     if code is not None else current_password)
         now = self._clock.now()
-        with self._db.transaction() as conn:
-            self._stage_after_change(conn, context)  # refuse before reserving an attempt or doing Argon2 work
-            reservation = self._lockout.reserve(conn, user.user_id, now=now)
-            key_row = self._signing.active_key(conn, user.user_id)
-        if not reservation.allowed:
-            self._passwords.burn(current_password)
+        cost = max(self._passwords.verification_cost_kib(user.password_hash), self._passwords.cost_kib,
+                   self._signing.kdf_cost_kib)
+        # Admitted before anything is reserved: a busy gate costs the user nothing from their budget.
+        with self._passwords.gate.admit(cost):
             with self._db.transaction() as conn:
-                self._audit.append(conn, action="auth.password.change_failed", actor_user_id=user.user_id,
-                                   object_type="user", object_id=user.public_id,
-                                   details=_with_client({"reason": "locked", "failures": reservation.failures,
-                                                         "forced": forced}, client_address))
-            raise AccountLocked(detail="password change refused: account locked")
-        if not self._passwords.verify(user.password_hash, current_password):
-            locked_until = None
-            with self._db.transaction() as conn:
-                locked_until = self._lockout.failed(conn, user.user_id, reservation, now=now)
-                self._audit.append(conn, action="auth.password.change_failed", actor_user_id=user.user_id,
-                                   object_type="user", object_id=user.public_id,
-                                   details=_with_client({"reason": "bad_password", "failures": reservation.failures,
-                                                         "forced": forced}, client_address))
-                if locked_until is not None:
-                    revoked = self._sessions.revoke_all(conn, user.user_id, reason="lockout", now=now)
-                    self._audit.append(
-                        conn, action="auth.lockout", actor_user_id=user.user_id, object_type="user",
-                        object_id=user.public_id,
-                        details=_with_client({"source": "password_change", "failures": reservation.failures,
-                                              "lockout_minutes": self._lockout_minutes(), "sessions_revoked": revoked},
-                                             client_address),
-                    )
-            if locked_until is not None:
-                raise AccountLocked(detail="password change failure limit reached")
-            raise InvalidCredentials(detail="current password incorrect")
-
-        new_hash = self._passwords.hash(new_password)
-        key_plan = self._plan_key(user, key_row, current_password=current_password, new_password=new_password)
+                self._stage_after_change(conn, context)  # refuse before reserving an attempt or doing Argon2 work
+                reservation = self._lockout.reserve(conn, user.user_id, now=now)
+                key_row = self._signing.active_key(conn, user.user_id)
+            try:
+                if not reservation.allowed:
+                    self._passwords.burn(current_password)
+                    with self._db.transaction() as conn:
+                        self._audit.append(conn, action="auth.password.change_failed", actor_user_id=user.user_id,
+                                           object_type="user", object_id=user.public_id,
+                                           details=_with_client({"reason": "locked", "failures": reservation.failures,
+                                                                 "forced": forced}, client_address))
+                    raise AccountLocked(detail="password change refused: account locked")
+                if not self._passwords.verify(user.password_hash, candidate):
+                    self._password_change_failed(user, reservation, now, forced, client_address)
+                new_hash = self._passwords.hash(new_password)
+                key_plan = self._plan_key(user, key_row, current_password=current_password, new_password=new_password)
+            except Argon2Busy:
+                with self._db.transaction() as conn:
+                    self._lockout.release(conn, user.user_id, reservation)
+                raise
         with self._db.transaction() as conn:
             users_repo.lock_row(conn, user.user_id)
             fresh = users_repo.get_by_id(conn, user.user_id)
@@ -468,3 +584,24 @@ class Authenticator:
                                details=_with_client({"sessions_revoked": revoked, "signing_key": key_plan.action,
                                                      "forced": forced, "next_stage": next_stage}, client_address))
         return issued
+
+    def _password_change_failed(self, user: UserRecord, reservation: Any, now: datetime, forced: bool,
+                                client_address: str | None) -> NoReturn:
+        with self._db.transaction() as conn:
+            locked_until = self._lockout.failed(conn, user.user_id, reservation, now=now)
+            self._audit.append(conn, action="auth.password.change_failed", actor_user_id=user.user_id,
+                               object_type="user", object_id=user.public_id,
+                               details=_with_client({"reason": "bad_password", "failures": reservation.failures,
+                                                     "forced": forced}, client_address))
+            if locked_until is not None:
+                revoked = self._sessions.revoke_all(conn, user.user_id, reason="lockout", now=now)
+                self._audit.append(
+                    conn, action="auth.lockout", actor_user_id=user.user_id, object_type="user",
+                    object_id=user.public_id,
+                    details=_with_client({"source": "password_change", "failures": reservation.failures,
+                                          "lockout_minutes": _minutes_until(locked_until, now),
+                                          "sessions_revoked": revoked}, client_address),
+                )
+        if locked_until is not None:
+            raise AccountLocked(detail="password change failure limit reached")
+        raise InvalidCredentials(detail="current password incorrect")

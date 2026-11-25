@@ -50,6 +50,10 @@ class Settings(BaseModel):
     # who can rewrite models/CURRENT could otherwise point it at an older, weaker - but validly signed - bundle).
     model_allowed_sha256: tuple[str, ...] = ()
     prefer_native_scorer: bool = True  # C++17 scorer via PAYCHECK_NATIVE_LIB / native/build, else pure Python
+    # Workflow round 2 (finding B7): with an allow-list configured or env "prod", a missing or rejected model bundle
+    # stops the service from starting; only this explicit break-glass setting lets it run rules-only (CRITICAL log
+    # and security.model_break_glass audit event at every start).
+    model_break_glass: bool = False
 
     # --- files and sandbox ---------------------------------------------------------------------
     data_dir: Path = Path("var")  # quarantine/, pages/, exports/, checkpoints/ live underneath
@@ -74,7 +78,10 @@ class Settings(BaseModel):
     registry_mode: Literal["fixture", "rdap", "off"] | None = None  # None: fixture when dns_mode=fixture, else rdap
     domain_registry_path: Path | None = Path("data/fixtures/domain_registry.json")
     trusted_authserv_ids: tuple[str, ...] = ("mx.harbourside-accounts.example",)
-    boundary_mta_hosts: tuple[str, ...] = ("mx.harbourside-accounts.example",)
+    boundary_mta_hosts: tuple[str, ...] = ("mx.harbourside-accounts.example",)  # EVERY MX and internet-facing front-end
+    # Our hosts that write Received fields *above* the boundary (final delivery, filters, internal relays). The topmost
+    # Received field not written by one of these must be by a boundary host, else no boundary is trusted (finding B4).
+    internal_mta_hosts: tuple[str, ...] = ()
     # Threat T43: uploaded .eml files could carry a forged boundary Received header. "arc-required" trusts the
     # boundary headers (and therefore SPF) only when an ARC set (RFC 8617) from a trusted sealer verifies;
     # otherwise SPF is reported as unverifiable and DMARC can pass through aligned DKIM alone.
@@ -95,6 +102,28 @@ class Settings(BaseModel):
     allowed_origins: tuple[str, ...] = ("https://localhost:8443", "http://localhost:5173", "http://localhost:4173")
     trusted_proxies: tuple[str, ...] = ()  # IPs/CIDRs whose X-Forwarded-For is honoured; () = trust none
 
+    # --- authentication, round 2 (docs/handoff/auth-round2.md) ------------------------------------------------
+    # Anonymous login throttling (paycheck.auth.lockout.LoginThrottle): login_max_failures free failures per
+    # (account, client) or per trusted device, then blocks of lockout_minutes doubling up to the cap; clients
+    # without a device cookie also share one account-wide budget of login_account_max_failures (NIST SP 800-63B
+    # s3.2.2: at most 100). Anonymous failures never touch the in-session budget (MFA, step-up, password change).
+    login_account_max_failures: int = Field(default=20, ge=1, le=100)
+    login_backoff_cap_minutes: int = Field(default=1440, ge=1, le=10080)  # longest block; idle entries forgotten after it
+    device_cookie_name: str = "__Host-paycheck_device"  # remembers a completed sign-in on this browser (not a session)
+    device_cookie_days: int = Field(default=90, ge=1, le=400)
+    # Administrator-issued credentials (recovery codes, administrator-set passwords) die after this many hours.
+    temporary_credential_ttl_hours: int = Field(default=24, ge=1, le=168)
+    # Process-wide bound on concurrent Argon2id work (paycheck.auth.argon2gate): the sum of the memory costs of the
+    # computations running at once never exceeds the budget; waiters beyond argon2_max_waiting, or waiting longer
+    # than argon2_wait_seconds, get 503 + Retry-After.
+    argon2_memory_budget_mib: int = Field(default=256, ge=1, le=65536)
+    argon2_max_waiting: int = Field(default=16, ge=0, le=1024)
+    argon2_wait_seconds: float = Field(default=2.0, gt=0, le=30)
+    # Request bodies (paycheck.api.middleware): multipart bodies in flight per process (each spools up to
+    # max_upload_bytes + max_eml_bytes + 1 MiB to the temp directory) and the total time to receive any body.
+    upload_max_concurrent: int = Field(default=4, ge=1, le=64)
+    request_body_timeout_seconds: int = Field(default=120, ge=1, le=900)
+
     # --- confidential-data reveal (C32) ---------------------------------------------------------------
     reveal_limit: int = Field(default=10, ge=1, le=100)  # audited reveals per user per window
     reveal_window_minutes: int = Field(default=10, ge=1, le=120)
@@ -103,6 +132,9 @@ class Settings(BaseModel):
     # --- policy ----------------------------------------------------------------------------------------
     high_value_threshold_pence: int = 1_000_000
     hold_score_threshold: int = Field(default=60, ge=0, le=100)  # overridden by the model manifest
+    # Workflow round 2 (G): export refuses to pay a never-paid mandate activated less than this many hours ago
+    # (first-payment cooling-off; 0 disables - the test suite and the corpus replay).
+    new_payee_cooling_off_hours: int = Field(default=24, ge=0, le=720)
     timezone: str = "Europe/London"
     audit_checkpoint_every: int = 100
 
@@ -162,6 +194,16 @@ class Settings(BaseModel):
             problems.append("plain-HTTP origin allowed")
         if any(proxy in ("0.0.0.0/0", "::/0") for proxy in self.trusted_proxies):
             problems.append("every address is trusted as a proxy (X-Forwarded-For spoofing)")
+        # Round 2 (docs/handoff/auth-round2.md).
+        if not self.device_cookie_name.startswith("__Host-"):
+            problems.append("the device cookie name must carry the __Host- prefix")
+        largest_kib = max(self.password_hash.memory_cost_kib, self.signing_key_kdf.memory_cost_kib)
+        if self.argon2_memory_budget_mib * 1024 < largest_kib:
+            problems.append("argon2_memory_budget_mib is smaller than one Argon2id computation (nothing could run)")
+        if self.temporary_credential_ttl_hours > 72:
+            problems.append("temporary_credential_ttl_hours above 72 h (administrator-issued credentials must be short-lived)")
+        if self.login_backoff_cap_minutes < self.lockout_minutes:
+            problems.append("login_backoff_cap_minutes is shorter than lockout_minutes")
         if problems:
             raise ConfigurationError(detail="; ".join(problems))
 
@@ -205,6 +247,19 @@ def settings_from_env() -> Settings:
         "PAYCHECK_PARSER_CONCURRENCY": "parser_concurrency",
         "PAYCHECK_HOLD_SCORE_THRESHOLD": "hold_score_threshold",
         "PAYCHECK_PREFER_NATIVE_SCORER": "prefer_native_scorer",
+        # workflow round 2
+        "PAYCHECK_MODEL_BREAK_GLASS": "model_break_glass",
+        "PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS": "new_payee_cooling_off_hours",
+        # round 2 (docs/handoff/auth-round2.md)
+        "PAYCHECK_LOGIN_ACCOUNT_MAX_FAILURES": "login_account_max_failures",
+        "PAYCHECK_LOGIN_BACKOFF_CAP_MINUTES": "login_backoff_cap_minutes",
+        "PAYCHECK_DEVICE_COOKIE_DAYS": "device_cookie_days",
+        "PAYCHECK_TEMPORARY_CREDENTIAL_TTL_HOURS": "temporary_credential_ttl_hours",
+        "PAYCHECK_ARGON2_MEMORY_BUDGET_MIB": "argon2_memory_budget_mib",
+        "PAYCHECK_ARGON2_MAX_WAITING": "argon2_max_waiting",
+        "PAYCHECK_ARGON2_WAIT_SECONDS": "argon2_wait_seconds",
+        "PAYCHECK_UPLOAD_MAX_CONCURRENT": "upload_max_concurrent",
+        "PAYCHECK_REQUEST_BODY_TIMEOUT_SECONDS": "request_body_timeout_seconds",
     }
     for var, field in simple.items():
         if var in env:
@@ -220,6 +275,7 @@ def settings_from_env() -> Settings:
         values["model_public_key"] = base64.b64decode(model_pub, validate=True)
     for var, field in (("PAYCHECK_TRUSTED_AUTHSERV_IDS", "trusted_authserv_ids"),
                        ("PAYCHECK_BOUNDARY_MTA_HOSTS", "boundary_mta_hosts"),
+                       ("PAYCHECK_INTERNAL_MTA_HOSTS", "internal_mta_hosts"),
                        ("PAYCHECK_ALLOWED_ORIGINS", "allowed_origins"),
                        ("PAYCHECK_TRUSTED_PROXIES", "trusted_proxies"),
                        ("PAYCHECK_DNS_NAMESERVERS", "dns_nameservers"),
@@ -247,6 +303,13 @@ def settings_for_tests(**overrides: object) -> Settings:
         "password_hash": fast,
         "signing_key_kdf": fast,
         "allowed_origins": ("https://testserver",),
+        "internal_mta_hosts": (),  # the corpus is delivered by the boundary MTA directly (topmost Received)
+        # Round 2: the fast parameters cost 8 KiB each, so a small budget still admits many computations; the long
+        # wait keeps a loaded 2-vCPU test host from turning slow scheduling into spurious 503s.
+        "argon2_memory_budget_mib": 64,
+        "argon2_wait_seconds": 10.0,
+        "request_body_timeout_seconds": 60,
+        "new_payee_cooling_off_hours": 0,  # workflow round 2 (G): tests exercise the cooling-off explicitly
     }
     base.update(overrides)
     return Settings(**base)  # type: ignore[arg-type]

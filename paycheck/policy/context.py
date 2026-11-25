@@ -5,14 +5,18 @@ step-up, clock) with the workflow's own long-lived resources: the signed ML mode
 the DNS resolver and domain registry used for e-mail provenance, and the two analysers (sandboxed document
 parser, provenance analyser) - injectable so tests can count or cache calls without monkeypatching.
 
-Model loading policy (threat T13, C25/C26):
+Model loading policy (threat T13, C25/C26; workflow round 2, finding B7):
 
-* no bundle deployed (``models/CURRENT`` absent) -> documented **rules-only** mode (hard rules R1..Rn still
-  apply: monotone safety, C53);
+* no bundle deployed (``models/CURRENT`` absent) -> **rules-only** mode (hard rules R1..Rn still apply: monotone
+  safety, C53), audited ``security.model_absent`` at every start;
 * a deployed bundle that fails verification (``IntegrityFailure``: bad signature, hash, schema, rollback
-  allow-list) or cannot be verified (``ConfigurationError``: no public key) -> the service starts in explicit
-  rules-only mode and appends ``security.model_rejected`` to the audit chain. It never scores with an unverified
-  model and never retries silently; an operator must fix the bundle and restart.
+  allow-list) or cannot be verified (``ConfigurationError``: no public key) -> rules-only mode, audited
+  ``security.model_rejected``. It never scores with an unverified model and never retries silently;
+* **strict** deployments - a rollback allow-list is configured (``model_allowed_sha256``: the operator has said
+  exactly which signed model must run) or ``env`` is ``prod`` - refuse to start in either case
+  (:class:`~paycheck.errors.ConfigurationError`): deleting ``models/CURRENT`` must not silently downgrade
+  scoring. Only the explicit break-glass setting ``model_break_glass`` (``PAYCHECK_MODEL_BREAK_GLASS``) lets a strict
+  deployment run rules-only - with a CRITICAL log line and ``security.model_break_glass`` at every start.
 
 The model is loaded by the invoices router's lifespan at application start-up; :func:`workflow_for_app` builds
 the context lazily (once, under a lock) for ASGI hosts that do not run lifespans (e.g. a ``TestClient`` used
@@ -112,7 +116,12 @@ class WorkflowContext:
             reveal_window=timedelta(minutes=settings.reveal_window_minutes),
             reveal_ttl=timedelta(seconds=settings.reveal_ttl_seconds),
         )
-        return replace(context, **overrides) if overrides else context
+        context = replace(context, **overrides) if overrides else context
+        # Security review round 2, C: a revoked signing key invalidates its sign-offs on unpaid invoices at once.
+        from paycheck.policy.revocation import register_revocation_listener
+
+        register_revocation_listener(context)
+        return context
 
 
 def load_model_once(core: SecurityCore) -> tuple[LoadedModel | None, ModelState]:
@@ -123,16 +132,42 @@ def load_model_once(core: SecurityCore) -> tuple[LoadedModel | None, ModelState]
         model = load_current_model(core.settings)
     except (IntegrityFailure, ConfigurationError) as exc:
         reason = "integrity" if isinstance(exc, IntegrityFailure) else "configuration"
-        logger.error("model bundle rejected (%s): %s; running in rules-only mode", reason, exc.detail or "-")
-        with core.database.transaction() as conn:
-            core.audit.append(conn, action="security.model_rejected", actor_user_id=None,
-                              details={"reason": reason, "mode": "rules-only"})
-        return None, "rejected"
+        logger.error("model bundle rejected (%s): %s", reason, exc.detail or "-")
+        _audit_model(core, "security.model_rejected", {"reason": reason, "mode": "rules-only"})
+        return None, _rules_only(core, "rejected")
     if model is None:
-        logger.info("no model bundle deployed; running in rules-only mode")
-        return None, "absent"
+        logger.warning("no model bundle deployed (models/CURRENT absent)")
+        _audit_model(core, "security.model_absent", {"mode": "rules-only"})
+        return None, _rules_only(core, "absent")
     logger.info("model %s loaded (scorer=%s, hold threshold %d)", model.model_id, model.scorer_kind, model.hold_threshold)
     return cast("LoadedModel", model), "loaded"
+
+
+def model_required(settings: Settings) -> bool:
+    """Strict deployments must run the signed model: a rollback allow-list names it, or this is production."""
+    return bool(settings.model_allowed_sha256) or settings.env == "prod"
+
+
+def _rules_only(core: SecurityCore, state: ModelState) -> ModelState:
+    """Rules-only mode for a missing or rejected model - refused for a strict deployment unless break-glass is on."""
+    settings = core.settings
+    if not model_required(settings):
+        logger.info("running in rules-only mode (model %s)", state)
+        return state
+    if not settings.model_break_glass:
+        raise ConfigurationError(f"The signed risk model is required and is {state}.",
+                                 detail=f"model {state} while an allow-list is configured or env is prod; refusing to "
+                                        "start (PAYCHECK_MODEL_BREAK_GLASS=true runs rules-only, audited)")
+    logger.critical("BREAK-GLASS: the required signed model is %s; running rules-only "
+                    "(PAYCHECK_MODEL_BREAK_GLASS is set)", state)
+    _audit_model(core, "security.model_break_glass", {"model_state": state, "mode": "rules-only",
+                                                      "severity": "critical"})
+    return state
+
+
+def _audit_model(core: SecurityCore, action: str, details: dict[str, Any]) -> None:
+    with core.database.transaction() as conn:
+        core.audit.append(conn, action=action, actor_user_id=None, details=details)
 
 
 _BUILD_LOCK = threading.Lock()

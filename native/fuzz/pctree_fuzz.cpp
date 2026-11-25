@@ -5,7 +5,9 @@
 //
 // Properties checked for every input (a violation aborts, which the fuzzer reports as a crash):
 //   * parsing terminates without memory errors or undefined behaviour (ASan/UBSan);
-//   * an accepted model evaluates to finite raw outputs and final outputs in [0, 1];
+//   * an accepted model satisfies output_bound(m) <= kMaxOutputBound, and the bound is sound: for every probe
+//     |raw|, |bias| and sum_f |contrib_f| are finite and <= the bound (up to rounding), and the final output
+//     lies in [0, 1] (valid_prediction, and predict_batch reports every row valid);
 //   * the Saabas identity bias + sum(contrib) == raw holds up to rounding;
 //   * batch evaluation equals row-by-row evaluation bit for bit.
 #include <cmath>
@@ -63,18 +65,32 @@ void exercise(const pt::Model& m, const std::uint8_t* data, std::size_t size) {
     }
     rows[3U * n + i] = std::isfinite(v) ? v : 0.5;
   }
+  const double bound = pt::output_bound(m);
+  if (!(bound <= pt::kMaxOutputBound)) violation("accepted model exceeds the output bound");
+  // Every computed partial sum is within a factor (1 + k * 2^-53) of a sum of terms bounded by `bound`, with
+  // k <= 2,000 * 65,535 additions; 1e-6 covers that with room to spare, 1e-300 covers subnormal rounding.
+  const double limit = bound * (1.0 + 1e-6) + 1e-300;
   std::vector<double> contrib(n);
   std::vector<double> batch(4U);
-  m.predict_batch(rows.data(), 4U, batch.data());
+  if (!m.predict_batch(rows.data(), 4U, batch.data())) violation("batch evaluation reported an invalid output");
   for (std::size_t r = 0; r < 4U; ++r) {
     const double* x = rows.data() + r * n;
     const pt::Prediction p = m.predict(x);
     if (!std::isfinite(p.raw)) violation("non-finite raw output");
     if (!(p.value >= 0.0 && p.value <= 1.0)) violation("final output outside [0, 1]");
+    if (!pt::valid_prediction(p)) violation("valid_prediction disagrees with the explicit checks");
+    if (!(std::fabs(p.raw) <= limit)) violation("raw output exceeds the static output bound");
     if (batch[r] != p.value) violation("batch and single-row outputs differ");
     const double bias = m.contributions(x, contrib.data());
+    if (!(std::fabs(bias) <= limit)) violation("bias is non-finite or exceeds the static output bound");
     double total = bias;
-    for (const double c : contrib) total += c;
+    double magnitude = 0.0;
+    for (const double c : contrib) {
+      if (!std::isfinite(c)) violation("non-finite contribution");
+      total += c;
+      magnitude += std::fabs(c);
+    }
+    if (!(magnitude <= limit)) violation("contributions exceed the static output bound");
     if (!(std::fabs(total - p.raw) <= identity_bound(m, x))) violation("Saabas identity");
   }
 }
@@ -122,9 +138,14 @@ std::uint64_t splitmix64(std::uint64_t& state) {
 }
 
 std::string mutate(const std::string& seed, std::uint64_t& rng) {
+  // Huge finite values (1e308, DBL_MAX) and values at the output bound (1e30 and its binary64 neighbours) make
+  // mutants that overflow without the bound, and mutants that sit exactly on the accept/reject boundary.
   static const char* const kTokens[] = {"-1", "0", "1", "3", "65535", "65536", "2000", "2001", "nan", "inf", "1e400",
                                         "2e-324", "5e-324", "-0.0", "0.5", "1.5", "-2", "4294967296", "end", "node",
-                                        "tree", "cal", ""};
+                                        "tree", "cal", "", "1e308", "-1e308", "1.7976931348623157e+308",
+                                        "-1.7976931348623157e+308", "1e30", "-1e30", "1.0000000000000002e+30",
+                                        "9.999999999999999e+29", "3.333333333333333e+29", "3.333333333333334e+29",
+                                        "5e29", "1e29"};
   std::string s = seed;
   const std::uint64_t ops = 1U + splitmix64(rng) % 6U;
   for (std::uint64_t k = 0; k < ops && !s.empty(); ++k) {

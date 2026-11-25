@@ -11,17 +11,28 @@
 3. **One business transaction**: invoice row ``FOR UPDATE``, ``state_version`` and every rule re-checked under the
    lock (the pre-check may be stale), acknowledgement coverage (stage 2 must tick every
    ``required_acknowledgements`` code; DB-10 re-checks at commit), the canonical statement
-   (:mod:`paycheck.policy.statement`) signed with the approver's password-wrapped key, ``approval`` +
+   (:mod:`paycheck.policy.statement`, version 2: it also commits to the SHA-256 of every call-back statement the
+   sign-off relies on) signed with the approver's password-wrapped key, ``approval`` +
    ``approval_acknowledgement`` rows, the state transition (DB-1/DB-2 re-check), and for stage 2 of an invoice
    paying a PROPOSED mandate: the checker also signs the mandate's **activation statement** with the same key
    (evidence: this invoice and the SHA-256 of its stage-2 statement; :mod:`paycheck.policy.activation`, finding
    F1), the supplier's ACTIVE mandate is superseded and the new one activated with ``activated_by`` = the checker
    (DB-8; the activation record is required at commit, migration 0006). Audit last.
 
-Call-backs (findings F4, P-1/P-2): a payee-changing invoice needs two CONFIRMED call-backs by different users, neither
-the uploader, and the checker may confirm none of them; any other held invoice needs one, not by the uploader
-(:func:`paycheck.policy.records.callbacks_required`). The checker also may not have corrected a field that decides
-supplier, payee or amount (F5). Both are checked here with precise errors and again in SQL (migration 0007).
+Call-backs (findings F4, N1, P-1/P-2): a payee-changing invoice needs two CONFIRMED call-backs by different users,
+neither the uploader, and the checker may confirm none of them; any other held invoice needs one, not by the uploader
+(:func:`paycheck.policy.records.callbacks_required`). Only call-backs whose performer's signature and rebuilt statement
+verify count (:func:`paycheck.policy.records.counts_towards`) - this check, not the SQL one, is authoritative, because
+the database cannot verify a signature. The checker also may not have corrected a field that decides supplier, payee
+or amount (F5). Both are checked here with precise errors and again in SQL (migrations 0007, 0013).
+
+Evidence for the state (security review round 2, C and E): stage 1 of a VERIFIED invoice and stage 2 of a
+STAGE1_APPROVED one re-derive what the state claims from authentic, counting evidence only - the call-backs
+(:func:`paycheck.policy.verification.callback_evidence_problems`) and, at stage 2, the live stage-1 approval
+(:func:`paycheck.policy.verification.stage1_problems`: signature, rebuilt statement, and its key not revoked since).
+An invoice whose state that evidence does not support (forced into it with database credentials, or left there by
+a signer whose key has since been revoked) is refused with ``409`` and a critical ``security.signature_invalid``
+(``stage: approval``) is appended once per attempt, in its own committed transaction.
 
 Concurrency: two checkers racing on one invoice both pass step-up; the row lock serialises them and the second
 sees a new ``state_version`` -> ``409``. The partial unique index ``approval_one_live_per_stage`` is the
@@ -68,11 +79,11 @@ from paycheck.policy.records import (
     approvals_for,
     callbacks_for,
     callbacks_required,
-    confirming_users,
+    relied_on_callbacks,
     term_correctors,
 )
 from paycheck.policy.statement import build_statement, new_nonce
-from paycheck.policy.verification import statement_terms
+from paycheck.policy.verification import callback_evidence_problems, stage1_problems, statement_terms
 
 SOD_MESSAGES = {
     "same_approver": "You gave the stage-1 approval; a different approver must give the stage-2 approval.",
@@ -80,6 +91,14 @@ SOD_MESSAGES = {
     "callback_verifier": "You confirmed a call-back for this invoice; a different approver must give the stage-2 approval.",
     "corrector": "You corrected this invoice's payment details; a different approver must give the stage-2 approval.",
 }
+
+
+class EvidenceMissing(StateConflict):
+    """``409``: the invoice's state is not supported by its authentic evidence (``problems``: PII-free codes)."""
+
+    def __init__(self, public_message: str, *, problems: Sequence[str]) -> None:
+        super().__init__(public_message, detail="state not supported by authentic evidence")
+        self.problems = tuple(problems)
 
 
 def comment_context(approval_public_id: str) -> FieldContext:
@@ -97,6 +116,7 @@ def _stage_states(stage: int, decision: ApprovalDecision) -> tuple[InvoiceState,
 
 def _check(
     conn: psycopg.Connection[Any],
+    context: WorkflowContext,
     principal: Principal,
     invoice: InvoiceRow,
     approvals: list[ApprovalRow],
@@ -118,13 +138,23 @@ def _check(
         if blocker is not None:
             raise SeparationOfDutiesViolation(SOD_MESSAGES[blocker], detail=f"stage-2 SoD: {blocker}")
     if decision is ApprovalDecision.APPROVE:
-        required = callbacks_required(conn, invoice_id=invoice.invoice_id, mandate_id=invoice.payee_mandate_id,
-                                      assessment_id=invoice.current_assessment_id, hold_required=invoice.hold_required)
-        confirmed = confirming_users(callbacks, mandate_id=invoice.payee_mandate_id, amount_pence=invoice.amount_pence,
-                                     uploader=invoice.uploaded_by)
-        if len(confirmed) < required:
-            raise StateConflict(f"This invoice needs {required} confirmed call-back(s) by different people (not the "
-                                "uploader) before it can be approved.")
+        # Only authentic call-backs count (round 2, N1/N3/C): an invoice put into VERIFIED with forged call-back rows -
+        # the database guards cannot tell - is refused here with 409, before any step-up or signature.
+        required = callbacks_required(conn, context.keyring, invoice_id=invoice.invoice_id,
+                                      mandate_id=invoice.payee_mandate_id, assessment_id=invoice.current_assessment_id,
+                                      hold_required=invoice.hold_required)
+        shortfall = callback_evidence_problems(callbacks, invoice, required=required)
+        if shortfall:
+            message = (f"This invoice needs {required} verified call-back(s) by different, independent people before "
+                       "it can be approved.")
+            if invoice.state in (InvoiceState.VERIFIED, InvoiceState.STAGE1_APPROVED):  # the state claims them
+                raise EvidenceMissing(message, problems=shortfall)
+            raise StateConflict(message)
+        if stage == 2:
+            problems = stage1_problems(conn, context, invoice, approvals, callbacks)
+            if problems:
+                raise EvidenceMissing("The stage-1 approval no longer verifies (or its signer's key was revoked); the "
+                                      "invoice cannot be authorised.", problems=problems)
     allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {
         c.value for c in required_acknowledgements(conn, invoice.current_assessment_id)}
     if any(code.value not in allowed for code in acknowledged):
@@ -148,6 +178,16 @@ def _record_denial(context: WorkflowContext, principal: Principal, invoice_publi
                              object_id=invoice_public_id, details={"stage": stage, "reason": reason})
 
 
+def _record_evidence_alert(context: WorkflowContext, principal: Principal, invoice_public_id: str, stage: int,
+                           error: EvidenceMissing) -> None:
+    codes: list[str | int | bool | None] = list(error.problems[:16])
+    with context.database.transaction() as conn:
+        context.audit.append(conn, action="security.signature_invalid", actor_user_id=principal.user_id,
+                             object_type="invoice", object_id=invoice_public_id,
+                             details={"stage": "approval", "approval_stage": stage, "problems": codes,
+                                      "severity": "critical"})
+
+
 def approve(
     context: WorkflowContext,
     principal: Principal,
@@ -165,10 +205,14 @@ def approve(
     try:
         with context.database.connection() as conn:
             invoice = get_invoice(conn, invoice_public_id)
-            _check(conn, principal, invoice, approvals_for(conn, invoice.invoice_id), callbacks_for(conn, invoice.invoice_id),
-                   stage=stage, decision=decision, acknowledged=acknowledged, state_version=state_version)
+            _check(conn, context, principal, invoice, approvals_for(conn, invoice.invoice_id),
+                   callbacks_for(conn, context, invoice.invoice_id), stage=stage, decision=decision,
+                   acknowledged=acknowledged, state_version=state_version)
     except SeparationOfDutiesViolation as exc:
         _record_denial(context, principal, invoice_public_id, stage, exc)
+        raise
+    except EvidenceMissing as exc:
+        _record_evidence_alert(context, principal, invoice_public_id, stage, exc)
         raise
 
     try:
@@ -179,6 +223,9 @@ def approve(
                                 password=password, acknowledged=acknowledged, comment=comment, state_version=state_version)
     except SeparationOfDutiesViolation as exc:
         _record_denial(context, principal, invoice_public_id, stage, exc)
+        raise
+    except EvidenceMissing as exc:  # changed between the pre-check and the locked re-check
+        _record_evidence_alert(context, principal, invoice_public_id, stage, exc)
         raise
 
 
@@ -198,16 +245,19 @@ def _sign_and_apply(
     events = AuditEvents()
     invoice = lock_invoice(conn, invoice_public_id)
     approvals = approvals_for(conn, invoice.invoice_id, for_update=True)
-    callbacks = callbacks_for(conn, invoice.invoice_id)
-    _check(conn, principal, invoice, approvals, callbacks, stage=stage, decision=decision, acknowledged=acknowledged,
-           state_version=state_version)
+    callbacks = callbacks_for(conn, context, invoice.invoice_id)
+    _check(conn, context, principal, invoice, approvals, callbacks, stage=stage, decision=decision,
+           acknowledged=acknowledged, state_version=state_version)
     assessment_id = invoice.current_assessment_id
     if assessment_id is None:  # pragma: no cover - _check guarantees it
         raise StateConflict()
     signed_at = context.clock.now()
     codes = tuple(code.value for code in acknowledged)
+    # Statement version 2 commits to the call-backs this sign-off relies on (their statement digests).
+    relied = relied_on_callbacks(callbacks, invoice)
     terms = statement_terms(conn, invoice, stage=stage, decision=decision.value, assessment_id=assessment_id,
-                            acknowledged=codes, approver_id=principal.user_id, signed_at=signed_at, nonce=new_nonce())
+                            acknowledged=codes, callbacks=relied, approver_id=principal.user_id, signed_at=signed_at,
+                            nonce=new_nonce())
     statement = build_statement(terms)
     signed = context.signing.sign_approval(conn, user_id=principal.user_id, user_public_id=principal.public_id,
                                            password=password, statement=statement)
@@ -231,7 +281,8 @@ def _sign_and_apply(
     events.add("approval.signed", actor_user_id=principal.user_id, object_type="invoice", object_id=invoice.public_id,
                details={"approval_id": approval_public_id, "stage": stage, "decision": decision.value,
                         "assessment_id": assessment_id, "statement_sha256": hashlib.sha256(signed.statement).hexdigest(),
-                        "acknowledged": list(codes), "key_fingerprint": context.signing.fingerprint(signed.public_key)})
+                        "acknowledged": list(codes), "callbacks": len(relied),
+                        "key_fingerprint": context.signing.fingerprint(signed.public_key)})
 
     if decision is ApprovalDecision.REJECT:
         transition(conn, events, invoice, InvoiceState.REJECTED, actor_user_id=principal.user_id,

@@ -33,6 +33,10 @@ Semantic rules (beyond the spec's list, all enforced by both parsers and by the 
   ``left != right``; every node except the root has exactly one parent (a tree, not a DAG, and no
   unreachable "hidden" nodes). Values are finite; rf values lie in [0, 1] (class fractions), iforest values
   are >= 0 (path lengths), which guarantees probabilities in [0, 1] and anomaly scores in [0, 1].
+* Output bound: :func:`output_bound` (``W = |base| + sum_t (2 I_t + 1) max_i |v_i|``, evaluated in binary64 in
+  tree order) must not exceed :data:`MAX_OUTPUT_BOUND` (1e30). Finite values alone do not make finite outputs
+  (``1e308 + 1e308`` is ``inf``); ``W`` bounds the raw sum, the bias and the sum of absolute Saabas
+  contributions for *every* input, so every output of an accepted model is finite.
 
 Error messages name the line number and the violated rule only; they never echo file content
 (CWE-209 information exposure, CWE-117 log injection).
@@ -55,6 +59,7 @@ __all__ = [
     "MAX_FEATURES",
     "MAX_FILE_BYTES",
     "MAX_NODES_PER_TREE",
+    "MAX_OUTPUT_BOUND",
     "MAX_SAMPLES_LIMIT",
     "MAX_TREES",
     "Aggregation",
@@ -63,6 +68,7 @@ __all__ = [
     "Tree",
     "TreeModel",
     "average_path_length",
+    "output_bound",
     "parse_pctree",
     "write_pctree",
 ]
@@ -78,6 +84,11 @@ MAX_NAME_LENGTH: Final = 64
 MAX_NUMBER_TOKEN: Final = 64
 MAX_INT_DIGITS: Final = 19
 EULER_GAMMA: Final = 0.5772156649015329  # == numpy.euler_gamma, bit for bit
+# Limit for output_bound() (== kMaxOutputBound in pctree.hpp). Below FLT_MAX (3.4e38), so every model value and
+# output is finite in float32 as well; 278 decimal orders below DBL_MAX, so neither rounding (relative growth
+# <= 1.5e-8) nor downstream arithmetic on outputs can overflow; >= 17 orders above any exported model. See
+# docs/specs/MODEL_FORMAT.md, "Output bound".
+MAX_OUTPUT_BOUND: Final = 1e30
 
 Kind = Literal["rf", "gb", "iforest"]
 Aggregation = Literal["mean", "sum_logit", "iforest"]
@@ -239,6 +250,9 @@ class TreeModel:
             raise ModelFormatError(f"tree count must be within 1..{MAX_TREES}")
         for tree in self.trees:
             _validate_tree(tree, self.kind, self.n_features)
+        # Last: every value is known to be finite here. The negated form also rejects a NaN bound.
+        if not output_bound(self) <= MAX_OUTPUT_BOUND:
+            raise ModelFormatError("worst-case model output exceeds the output bound")
 
     def same_as(self, other: TreeModel) -> bool:
         """Exact equality of every field and every tree array."""
@@ -334,6 +348,29 @@ def _validate_tree(tree: Tree, kind: str, n_features: int) -> None:
         raise ModelFormatError("rf node values must lie in [0, 1]")
     if kind == "iforest" and np.any(value < 0.0):
         raise ModelFormatError("iforest node values must be non-negative")
+
+
+def output_bound(model: TreeModel) -> float:
+    """Static worst-case magnitude ``W`` of every output of ``model`` (MODEL_FORMAT.md, "Output bound").
+
+    ``W = |base_score| + sum_t (2 * I_t + 1) * M_t`` with ``I_t`` the number of internal nodes of tree ``t`` and
+    ``M_t`` the largest ``|value|`` over *all* its nodes. For every input, the raw accumulator is bounded by
+    ``|base| + sum M_t``, the bias likewise, and the sum of absolute Saabas contributions by ``sum 2 I_t M_t``
+    (a root-to-leaf path has at most ``I_t`` edges, each adding ``|v_child - v_node| <= 2 M_t``); every partial
+    sum is bounded too. Inputs only select branches (the float32 cast may map a finite input to +-inf, which is
+    merely compared), so ``W`` holds for all of them.
+
+    Evaluated with exactly the binary64 operations of ``paycheck::pctree::output_bound`` - one rounded multiply
+    and one rounded add per tree, in tree order; ``max`` of absolute values and the integer scale are exact - so
+    the Python and C++ parsers reach the same verdict bit for bit. A huge value overflows ``W`` to ``inf``,
+    which the caller's ``W <= MAX_OUTPUT_BOUND`` test rejects.
+    """
+    bound = abs(model.base_score)
+    for tree in model.trees:
+        internal = int(np.count_nonzero(tree.feature >= 0))
+        largest = float(np.max(np.abs(tree.value)))
+        bound = bound + float(2 * internal + 1) * largest
+    return bound
 
 
 # ---------------------------------------------------------------------------------------------------

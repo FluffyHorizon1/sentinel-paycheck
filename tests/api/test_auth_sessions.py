@@ -69,8 +69,11 @@ def test_logout_revokes_and_clears(login, clerk, core, make_client):
     token = _token(client, core)
     response = client.post("/api/auth/logout")
     assert response.status_code == 204
-    assert response.headers["clear-site-data"] == '"cache", "cookies", "storage"'
+    # "cookies" is not named: it would also drop the device cookie that protects this browser's future sign-ins
+    # against lockout by others (review round 2, B1); the session cookie is expired explicitly instead.
+    assert response.headers["clear-site-data"] == '"cache", "storage"'
     assert core.settings.cookie_name in response.headers["set-cookie"] and "Max-Age=0" in response.headers["set-cookie"]
+    assert core.settings.device_cookie_name in client.cookies  # kept across logout
     assert _with_cookie(make_client, core, token).get("/api/auth/session").json()["stage"] == "anonymous"
 
 

@@ -7,14 +7,18 @@ decisions** taken from the manifest so that the ledger evolves realistically (ge
 supplier's mandate one working day later; fraudulent proposals are rejected):
 
 * a HELD invoice is called back by a finance clerk other than the uploader on a number **on file** with the
-  manifest's ``callback_outcome`` (what the genuine supplier would say): ``CONFIRMED`` -> VERIFIED - after a second,
+  manifest's ``callback_outcome`` (what the genuine supplier would say), signed after step-up like every real
+  call-back (finding N1): ``CONFIRMED`` -> VERIFIED - after a second,
   independent call-back by another clerk when the payee changes (PROPOSED or never-paid mandate, findings F3/F4) -
   ``DENIED`` -> REJECTED with
   the proposed mandate rejected; an invoice that cannot be called back (no supplier, payee or number on file) is
   rejected by the clerk;
 * stage 1 by the uploading clerk; stage 2 on the next working day by a *different* person, a finance approver, who
   acknowledges every required reason - except for fraud that reached sign-off unheld, which the approver rejects;
-* every Friday at 14:00 an approver creates a signed payment batch of everything AUTHORISED.
+* every Friday at 14:00 an approver creates a signed payment batch of everything AUTHORISED and payable. An
+  AUTHORISED invoice whose payee mandate was superseded by a later, genuine bank change before the batch is not
+  payable (export pays ACTIVE mandates only) and stays AUTHORISED (handoff limitation 9); a Friday on which
+  nothing else is ready creates no batch (it used to attempt one and record ``batch:STATE_CONFLICT``).
 
 Every workflow step runs through the real services (step-up with the seeded users' passwords and TOTP secrets,
 Ed25519 signatures, all triggers) at a simulated time on a monotonic :class:`~paycheck.auth.clock.ManualClock`;
@@ -59,9 +63,10 @@ from paycheck.interfaces import Principal
 from paycheck.ledger import repository as repo
 from paycheck.policy import approvals, callbacks
 from paycheck.policy.assessment import required_acknowledgements
+from paycheck.policy.contact_statement import contact_dialable
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
-from paycheck.policy.records import callbacks_for
+from paycheck.policy.records import callbacks_for, confirmer_exclusions
 
 logger = logging.getLogger("paycheck.replay")
 
@@ -155,7 +160,9 @@ def rekey_users(context: WorkflowContext, users: list[SimUser]) -> None:
             continue
         wrapped = context.signing.prepare_new_key(user_public_id=user.public_id, password=user.password)
         with context.database.transaction() as conn:
-            context.signing.revoke(conn, user.user_id, now=context.clock.now())
+            # A routine re-key, none of the specific causes of paycheck.auth.hooks.REVOCATION_REASONS. The workflow's
+            # revocation listener runs too; before the replay nothing has been signed, so it invalidates nothing.
+            context.signing.revoke(conn, user.user_id, now=context.clock.now(), reason="unspecified")
             context.signing.store_new_key(conn, user.user_id, wrapped)
 
 
@@ -316,18 +323,21 @@ class Simulator:
         if invoice.state is not InvoiceState.HELD:
             return
         uploader = self._uploader[invoice_id]
+        contacts: list[repo.ContactRow] = []
         with self.context.database.connection() as conn:
-            confirmed_by = {c.performed_by for c in callbacks_for(conn, invoice.invoice_id)
+            confirmed_by = {c.performed_by for c in callbacks_for(conn, self.context, invoice.invoice_id)
                             if c.live and c.outcome == "CONFIRMED"}
-        callers = [c for c in self.clerks if c.user_id != uploader.user_id and c.user_id not in confirmed_by]
+            excluded = confirmer_exclusions(conn, invoice_id=invoice.invoice_id, uploaded_by=invoice.uploaded_by)
+            if invoice.supplier_id is not None:  # verified numbers on file whose attestation verifies (N3)
+                contacts = [c for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)
+                            if contact_dialable(conn, self.context, c, invoice.supplier_id)]
+        callers = [c for c in self.clerks if c.user_id != uploader.user_id and c.user_id not in confirmed_by
+                   and c.user_id not in excluded
+                   and not any(c.user_id in (n.proposed_by, n.verified_by) for n in contacts[:1])]
         if not callers:
             self.summary.errors["callback:no_independent_clerk"] += 1
             return
         caller = callers[0]
-        contacts = []
-        if invoice.supplier_id is not None:
-            with self.context.database.connection() as conn:
-                contacts = repo.contacts_for(conn, invoice.supplier_id, callback_only=True)
         if not contacts or invoice.payee_mandate_id is None or invoice.amount_pence is None:
             self._attempt("reject_unverifiable", lambda: approvals.reject(
                 self.context, caller.principal(), invoice_id,
@@ -339,9 +349,12 @@ class Simulator:
                                       confirmed_sort_code=confirmed, confirmed_account_number=confirmed,
                                       confirmed_account_name=confirmed, confirmed_amount=confirmed)
         outcome = CallbackOutcome.CONFIRMED if confirmed else CallbackOutcome.DENIED
+        # Every outcome is a signed attestation (round 2, N1): step-up with the caller's own password and a TOTP
+        # time-step they have not used yet (next_totp advances the simulated clock when needed - deterministic).
         self._attempt("callback", lambda: callbacks.record_callback(
             self.context, caller.principal(), invoice_id, contact_public_id=contacts[0].public_id, outcome=outcome,
-            spoke_to="Accounts team (simulated)", checklist=checklist, notes=None, state_version=invoice.state_version))
+            spoke_to="Accounts team (simulated)", checklist=checklist, notes=None, state_version=invoice.state_version,
+            password=caller.password, totp_code=caller.next_totp(self.clock)))
         if confirmed:
             after = self._state(invoice_id).state
             if after is InvoiceState.HELD:  # payee-changing: a second, independent call-back is required (F4)
@@ -373,8 +386,13 @@ class Simulator:
         self._sign(approver, invoice_id, stage=2, decision=decision)
 
     def _batch(self, week: int) -> None:
+        # Payable only: export pays an AUTHORISED invoice whose payee is the supplier's ACTIVE mandate. One whose payee
+        # was superseded by a later genuine bank change can never be paid and must not trigger an empty batch.
         with self.context.database.connection() as conn:
-            pending = fetch_one(conn, "SELECT count(*) AS n FROM invoice WHERE state = 'AUTHORISED' AND source = 'UPLOAD'")
+            pending = fetch_one(conn, "SELECT count(*) AS n FROM invoice i JOIN bank_mandate m "
+                                      "ON m.mandate_id = i.payee_mandate_id AND m.supplier_id = i.supplier_id "
+                                      "WHERE i.state = 'AUTHORISED' AND i.source = 'UPLOAD' AND m.status = 'ACTIVE' "
+                                      "AND i.currency = 'GBP'")
         if not pending or int(pending["n"]) == 0:
             return
         approver = self.approvers[week % len(self.approvers)]

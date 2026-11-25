@@ -211,6 +211,7 @@ class ReasonCode(StrEnum):
     DKIM_FAIL = "DKIM_FAIL"
     DMARC_FAIL = "DMARC_FAIL"
     DMARC_WEAK_POLICY = "DMARC_WEAK_POLICY"
+    DMARC_TEMPERROR = "DMARC_TEMPERROR"
     SENDER_DOMAIN_UNKNOWN = "SENDER_DOMAIN_UNKNOWN"
     LOOKALIKE_DOMAIN = "LOOKALIKE_DOMAIN"
     NEW_DOMAIN = "NEW_DOMAIN"
@@ -274,6 +275,7 @@ REASON_CATALOG: dict[ReasonCode, ReasonInfo] = dict(
         _r(RC.DKIM_FAIL, "DKIM signature invalid", S.HIGH, "A DKIM signature is present but does not verify; the message may have been altered or forged."),
         _r(RC.DMARC_FAIL, "DMARC failed", S.CRITICAL, "Neither SPF nor DKIM authenticated the visible From domain (RFC 7489 alignment failed)."),
         _r(RC.DMARC_WEAK_POLICY, "Weak DMARC policy", S.LOW, "The sender domain publishes no DMARC policy or p=none, so spoofed mail is not rejected upstream."),
+        _r(RC.DMARC_TEMPERROR, "DMARC could not be checked", S.MEDIUM, "DMARC could not be evaluated because of a temporary DNS failure, so the message is not authenticated; re-analyse it later or rely on the call-back."),
         _r(RC.SENDER_DOMAIN_UNKNOWN, "Sender domain not on file", S.MEDIUM, "The email was not sent from a domain recorded for this supplier."),
         _r(RC.LOOKALIKE_DOMAIN, "Lookalike domain", S.CRITICAL, "The sender domain closely imitates a known supplier domain (typo, homoglyph, TLD swap or embedding)."),
         _r(RC.NEW_DOMAIN, "Recently registered domain", S.HIGH, "The sender domain was registered recently; fraud domains are typically days or weeks old."),
@@ -478,7 +480,7 @@ DOCUMENT_RISK_FLAGS: frozenset[str] = frozenset(
 VISUAL_MISMATCH_FLAGS: frozenset[str] = frozenset({"hidden-text", "overprinted-text", "text-layer-visual-mismatch"})
 # Warning tokens; entries ending in ":" are prefixes followed by a field name (e.g. "multiple-values:iban").
 DOCUMENT_WARNINGS: frozenset[str] = frozenset(
-    ["network-isolation-unavailable", "text-layer-unreadable", "hidden-text-layer-ignored", "format-characters-removed", "mixed-script-text", "page-text-truncated", "rotated-pages-ocr", "deskewed", "overprinted-text", "visual-check-unavailable", "due-date-before-invoice-date", "no-bank-details-found", "text-layer-hidden-candidate:", "text-layer-visual-mismatch:", "text-layer-not-visible:", "visual-check-skipped:", "multiple-values:"]
+    ["network-isolation-unavailable", "text-layer-unreadable", "hidden-text-layer-ignored", "format-characters-removed", "mixed-script-text", "page-text-truncated", "drawn-content-not-read", "rotated-pages-ocr", "deskewed", "overprinted-text", "visual-check-unavailable", "due-date-before-invoice-date", "no-bank-details-found", "text-layer-hidden-candidate:", "text-layer-visual-mismatch:", "text-layer-not-visible:", "visual-check-skipped:", "multiple-values:"]
 )
 assert VISUAL_MISMATCH_FLAGS <= DOCUMENT_RISK_FLAGS
 
