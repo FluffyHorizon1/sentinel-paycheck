@@ -15,9 +15,16 @@
   when the msg-id is malformed or host-local, or its domain is corroborated neither by the From organisation,
   a known platform, nor infrastructure that handled the message (see :func:`message_id_mismatch`).
 * **anomaly_count** counts: multiple From fields; multiple From mailboxes; Message-ID domain mismatch;
-  ``|Date - trusted Received time| > 24 h``; missing/invalid Date; missing Message-ID; an ignored
-  Authentication-Results field claiming ``pass``; plus two PayCheck extensions: no parseable From mailbox
-  (RFC 5322 s3.6 requires one) and a parser safety limit hit (header count, MIME depth or part count).
+  ``|Date - trusted arrival time| > 24 h``; missing/invalid Date; missing Message-ID; an ignored
+  Authentication-Results field claiming ``pass``; plus three PayCheck extensions: no parseable From mailbox
+  (RFC 5322 s3.6 requires one), a parser safety limit hit (header count, MIME depth or part count), and a
+  boundary Received field contradicting our own ARC seal (:mod:`.trust`, threat T43).
+* **boundary_trust**, the HELO identity and the arrival time come from the orchestrator (:mod:`.trust`); the
+  sealed values take precedence. The two heuristics above read the boundary Received field even when it is
+  unsealed (``arc-required`` mode): their other input is sender-written, so a forged trace could only hide
+  an anomaly the forger can avoid anyway. In ``arc-required`` mode the boundary Authentication-Results
+  fields that would otherwise be trusted are counted in ``untrusted_auth_results_ignored`` without being
+  treated as injection attempts (they sit where our MTA writes them; they are merely unverifiable).
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from paycheck.contracts import HeaderFindings
 from paycheck.interfaces import SupplierDirectory
@@ -86,6 +94,11 @@ class HeaderContext:
     matched_supplier_id: int | None
     now: datetime
     dkim_pass_domains: frozenset[str] = frozenset()  # d= of signatures that verified
+    trusted_helo: str | None = None  # HELO identity: sealed AAR smtp.helo, else the boundary Received field
+    arrival: datetime | None = None  # arrival time: sealed ARC-Seal t=, else the boundary Received date
+    boundary_trust: Literal["sealed", "uploaded", "absent"] = "uploaded"
+    demoted_auth: int = 0  # boundary A-R fields left unused because the boundary is unsealed (arc-required)
+    seal_contradiction: bool = False  # the boundary Received address differs from the sealed one
 
 
 def message_id_mismatch(parsed: ParsedMessage, from_org: str | None, context: HeaderContext) -> bool:
@@ -94,8 +107,8 @@ def message_id_mismatch(parsed: ParsedMessage, from_org: str | None, context: He
     Anomalous when the msg-id is malformed or names a host-local domain (``.local``, ``localhost``... - typical
     of phishing kits and ad-hoc VPS mailers), or when its Organizational Domain is corroborated by none of: the
     From organisation, a known mail platform, or infrastructure that demonstrably handled this message (the
-    HELO identity recorded in the trusted boundary Received field, a verifying DKIM ``d=``, the trusted
-    envelope sender).
+    HELO identity (sealed AAR or boundary Received field), a verifying DKIM ``d=``, the trusted envelope
+    sender).
     """
     if not parsed.message_id_present:
         return False
@@ -108,9 +121,8 @@ def message_id_mismatch(parsed: ParsedMessage, from_org: str | None, context: He
     if mid_org == from_org or mid_org in MESSAGE_ID_PLATFORMS:
         return False
     corroborating = {org_domain(d) for d in context.dkim_pass_domains}
-    hop = context.boundary.hop
-    if hop is not None and hop.helo:
-        corroborating.add(org_domain(hop.helo))
+    if context.trusted_helo:
+        corroborating.add(org_domain(context.trusted_helo))
     if context.envelope_from:
         envelope_domain = _domain_of(context.envelope_from)
         if envelope_domain:
@@ -218,7 +230,7 @@ def analyse_headers(
 
     skew: float | None = None
     if parsed.date is not None:
-        reference = context.boundary.hop.timestamp if context.boundary.hop and context.boundary.hop.timestamp else context.now
+        reference = context.arrival or context.now
         try:
             skew = round((parsed.date - reference).total_seconds() / 3600.0, 3)
         except (TypeError, OverflowError):
@@ -234,6 +246,7 @@ def analyse_headers(
         any(ar.claims_pass for ar in context.ignored_auth),
         primary is None,
         bool(parsed.anomalies & Anomaly.SEVERE),
+        context.seal_contradiction,
     )
     return HeaderFindings(
         from_address=primary.address[:320] if primary else None,
@@ -252,8 +265,9 @@ def analyse_headers(
         mixed_script_from_domain=mixed_script_domain(primary.domain) if primary else False,
         message_id_domain_mismatch=mid_mismatch,
         date_skew_hours=skew,
-        untrusted_auth_results_ignored=len(context.ignored_auth),
+        untrusted_auth_results_ignored=len(context.ignored_auth) + context.demoted_auth,
         received_hops=context.boundary.received_count,
+        boundary_trust=context.boundary_trust,
         urgency_score=language.urgency_score,
         urgency_terms=language.urgency_terms,
         bank_change_language=language.bank_change,

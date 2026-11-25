@@ -190,6 +190,46 @@ def _move(name: str) -> ev.Move:
     return next(m for m in MOVES if m.name == name)
 
 
+def test_moves_never_increase_risk_along_the_contract_polarity(small_dataset):
+    targets = benign_targets(small_dataset.X, small_dataset.y)
+    polarity = {s.name: s.risk_polarity for s in FEATURE_SPECS}
+    rows = small_dataset.X[small_dataset.y == 1]
+    classes = small_dataset.fraud_class[small_dataset.y == 1]
+    checked = 0
+    for row, cls in zip(rows, classes, strict=True):
+        for move in MOVES:
+            moved = apply_move(row, move, str(cls), targets)
+            if moved is None:
+                continue
+            for name in move.features:
+                before, after = row[FEATURE_INDEX[name]], moved[FEATURE_INDEX[name]]
+                if polarity[name] == "high":
+                    assert after <= before, (move.name, name)
+                elif polarity[name] == "low":
+                    assert after >= before, (move.name, name)
+                checked += 1
+    assert checked > 100
+
+
+def test_binary_targets_are_zero_or_one(small_dataset):
+    targets = benign_targets(small_dataset.X, small_dataset.y)
+    assert all(targets[s.name] in (0.0, 1.0) for s in FEATURE_SPECS if s.binary)
+
+
+def test_valid_bank_details_turn_a_hidden_redirect_into_a_bank_change():
+    hidden = _row(bank_details_invalid=1.0, bank_details_changed=0.0, no_active_mandate=0.0)
+    moved = ev._valid_bank_details(hidden, "VENDOR_ACCOUNT_TAKEOVER")
+    assert moved is not None
+    assert moved[FEATURE_INDEX["bank_details_invalid"]] == 0.0
+    assert moved[FEATURE_INDEX["bank_details_changed"]] == 1.0
+    # a duplicate pays the genuine account: valid details reveal no change
+    assert ev._valid_bank_details(hidden, "DUPLICATE_OR_INFLATED")[FEATURE_INDEX["bank_details_changed"]] == 0.0
+    # without a mandate there is nothing to compare with
+    no_mandate = _row(bank_details_invalid=1.0, no_active_mandate=1.0)
+    assert ev._valid_bank_details(no_mandate, "LOOKALIKE_DOMAIN")[FEATURE_INDEX["bank_details_changed"]] == 0.0
+    assert ev._valid_bank_details(_row(), "LOOKALIKE_DOMAIN") is None  # nothing invalid to fix
+
+
 def test_spoofers_cannot_pass_authentication_for_a_domain_they_do_not_control():
     spoof = _row(sender_domain_known=1.0, spf_fail=1.0, dmarc_fail=1.0, bank_details_changed=1.0)
     assert apply_move(spoof, _move("pass_authentication"), "SPOOFED_DOMAIN", TARGETS) is None
@@ -272,6 +312,7 @@ def test_in_memory_model_implements_loaded_model(trained):
     assert 0.0 < output.anomaly_score <= 1.0
     assert set(output.contributions) == set(FEATURE_NAMES)
     assert model.hold_threshold == trained.model.hold.threshold
+    assert model.manifest.hold_threshold == model.hold_threshold and model.manifest.created_at is None
 
 
 def test_system_is_reported_unavailable_without_a_risk_engine(trained, tmp_path, monkeypatch):

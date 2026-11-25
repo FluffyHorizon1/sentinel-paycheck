@@ -5,6 +5,9 @@ Load order (each step fails closed with :class:`~paycheck.errors.IntegrityFailur
 1. ``manifest.json`` and ``manifest.sig`` are read with bounded, non-following, non-blocking opens.
 2. The Ed25519 signature over ``b"PAYCHECK-MODEL-MANIFEST-V1\\x00" + manifest bytes`` is verified
    *before a single byte is parsed* - JSON included - so the JSON parser only ever sees signed input.
+   If an allow-list of manifest digests is configured (``Settings.model_allowed_sha256`` /
+   ``PAYCHECK_MODEL_ALLOWED_SHA256``), the manifest's SHA-256 must be on it: rollback protection against an
+   attacker who rewrites ``CURRENT`` to select an older, weaker - but validly signed - bundle.
 3. The manifest is parsed strictly: no duplicate keys, no floats/NaN, byte-for-byte canonical encoding,
    exact key sets, ``model_id`` equal to the directory name, ``feature_schema_hash`` and the feature-name
    list equal to :data:`paycheck.contracts.FEATURE_SCHEMA_HASH` / ``FEATURE_NAMES``.
@@ -18,6 +21,14 @@ Load order (each step fails closed with :class:`~paycheck.errors.IntegrityFailur
 ``CURRENT`` is deliberately unsigned (it only *selects* among signed bundles); its content must match
 ``^[a-z0-9][a-z0-9-]{2,63}$`` so it can never name a path outside the model directory, and the selected
 bundle's signed manifest must carry the same id. Nothing in this module unpickles anything (CWE-502).
+
+Configuration read by :func:`load_current_model`: ``model_dir`` (``PAYCHECK_MODEL_DIR``),
+``model_public_key`` (``PAYCHECK_MODEL_PUBLIC_KEY``, base64 raw Ed25519), ``model_allowed_sha256``
+(``PAYCHECK_MODEL_ALLOWED_SHA256``, comma-separated hex digests; empty = no allow-list) and
+``prefer_native_scorer`` (``PAYCHECK_PREFER_NATIVE_SCORER``). The native library itself is located by
+:mod:`paycheck.ml.native`: ``PAYCHECK_NATIVE_LIB`` (absolute path to ``libpaycheck_scorer.so``) or, when
+unset, ``native/build/libpaycheck_scorer.so`` in the source tree; if it is absent or refused, the Python
+scorer is used.
 """
 
 from __future__ import annotations
@@ -32,7 +43,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -68,6 +79,7 @@ __all__ = [
     "ManifestEntry",
     "load_current_model",
     "load_model_bundle",
+    "normalise_allowed_sha256",
     "parse_manifest",
     "read_bounded",
     "read_current_model_id",
@@ -422,16 +434,41 @@ def _native_scorers(model_id: str, pairs: Sequence[tuple[bytes, TreeModel, PySco
     return list(loaded)
 
 
-def load_model_bundle(bundle_dir: Path, *, public_key: bytes, prefer_native: bool = True) -> BundleModel:
-    """Verify and load ``bundle_dir`` (see the module docstring for the exact order of checks)."""
+def normalise_allowed_sha256(entries: Iterable[str]) -> frozenset[str]:
+    """Validate an allow-list of manifest digests (64 hex digits each; case and surrounding space ignored).
+
+    A malformed entry is a configuration error rather than something to skip: silently ignoring it could
+    hide a typo that leaves the intended bundle unloadable or, worse, an allow-list that is not what the
+    operator believes it is.
+    """
+    normalised = set()
+    for entry in entries:
+        digest = entry.strip().lower() if isinstance(entry, str) else ""
+        if not _SHA256_RE.fullmatch(digest):
+            raise ConfigurationError(detail="model_allowed_sha256 entries must be 64 hexadecimal digits")
+        normalised.add(digest)
+    return frozenset(normalised)
+
+
+def load_model_bundle(bundle_dir: Path, *, public_key: bytes, prefer_native: bool = True,
+                      allowed_sha256: Collection[str] = ()) -> BundleModel:
+    """Verify and load ``bundle_dir`` (see the module docstring for the exact order of checks).
+
+    ``allowed_sha256``: if non-empty, the SHA-256 of the (signed) manifest must be one of these digests.
+    """
     if not isinstance(public_key, bytes | bytearray) or len(public_key) != 32:
         raise ConfigurationError(detail="the model public key must be 32 raw Ed25519 bytes")
+    allowed = normalise_allowed_sha256(allowed_sha256)
     bundle_dir = Path(bundle_dir)
     _require_directory(bundle_dir)
     manifest_bytes = read_bounded(bundle_dir / MANIFEST_FILE, MAX_MANIFEST_BYTES)
     signature_file = read_bounded(bundle_dir / SIGNATURE_FILE, MAX_SIGNATURE_BYTES)
     if not verify(bytes(public_key), MANIFEST_DOMAIN, manifest_bytes, _decode_signature(signature_file)):
         raise _reject("model manifest signature verification failed")
+    digest = hashlib.sha256(manifest_bytes).hexdigest()
+    if allowed and digest not in allowed:
+        raise _reject(f"model manifest SHA-256 {digest[:16]}... is not in model_allowed_sha256 "
+                      "(rollback protection: only allow-listed bundles may load)")
     manifest = parse_manifest(manifest_bytes, expected_model_id=bundle_dir.name)
     classifier_bytes = _read_pinned(bundle_dir, manifest.classifier)
     anomaly_bytes = _read_pinned(bundle_dir, manifest.anomaly) if manifest.anomaly is not None else None
@@ -448,7 +485,6 @@ def load_model_bundle(bundle_dir: Path, *, public_key: bytes, prefer_native: boo
         native = _native_scorers(manifest.model_id, pairs)
         if native is not None:
             scorers, scorer_kind = native, "native"
-    digest = hashlib.sha256(manifest_bytes).hexdigest()
     log.info("model bundle %s loaded (manifest sha256 %s..., scorer %s)", manifest.model_id, digest[:16], scorer_kind)
     return BundleModel(
         model_id=manifest.model_id,
@@ -483,11 +519,18 @@ def load_current_model(settings: Settings) -> BundleModel | None:
     """Load the bundle selected by ``settings.model_dir/CURRENT``; ``None`` when no model is deployed.
 
     A deployed model without a configured verification key is a configuration error (fail closed): an
-    unverifiable bundle is never loaded.
+    unverifiable bundle is never loaded. ``settings.model_allowed_sha256`` (when non-empty) restricts the
+    loadable manifests; ``settings.prefer_native_scorer`` selects the C++ scorer when it is available.
     """
+    allowed = normalise_allowed_sha256(settings.model_allowed_sha256)  # validate even before a model exists
     model_id = read_current_model_id(settings.model_dir)
     if model_id is None:
         return None
     if settings.model_public_key is None:
         raise ConfigurationError(detail="a model bundle is deployed but PAYCHECK_MODEL_PUBLIC_KEY is not configured")
-    return load_model_bundle(Path(settings.model_dir) / model_id, public_key=settings.model_public_key)
+    return load_model_bundle(
+        Path(settings.model_dir) / model_id,
+        public_key=settings.model_public_key,
+        prefer_native=settings.prefer_native_scorer,
+        allowed_sha256=allowed,
+    )

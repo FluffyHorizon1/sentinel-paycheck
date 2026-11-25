@@ -4,21 +4,26 @@
  * The control only works if the number dialled comes from the verified supplier ledger. The dialog
  * therefore lists ONLY `callback_contacts` (numbers on file); it never shows - and deliberately does not
  * read - any phone number or email address extracted from the invoice or the email.
+ *
+ * The numbers arrive masked. To dial, the user reveals them with purpose "callback" (audited and time
+ * limited, like bank details); the full numbers are then taken from the reveal response, but shown only
+ * for contacts that are already in the on-file list, so nothing else can ever be presented as "on file".
  */
 import { useState } from 'react';
 import type { SubmitEvent } from 'react';
 import { CALLBACK_OUTCOMES } from '../../api/contracts';
 import type { CallbackOutcome } from '../../api/contracts';
 import { api } from '../../api/endpoints';
-import type { CallbackChecklist, InvoiceDetail } from '../../api/types';
+import type { CallbackChecklist, CallbackContactView, InvoiceDetail, RevealedContactView } from '../../api/types';
 import { Dialog } from '../../components/Dialog';
 import { Alert, ErrorAlert } from '../../components/Feedback';
 import { Checkbox, ErrorSummary, RadioGroup, TextArea, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
 import { Icon } from '../../components/Icon';
 import { isConflict } from '../../lib/errors';
-import { formatDateTime, formatMoney } from '../../lib/format';
+import { formatCountdown, formatDateTime, formatMoney } from '../../lib/format';
 import { CALLBACK_OUTCOME_DESCRIPTIONS, CALLBACK_OUTCOME_LABELS, CHECKLIST_KEYS, CHECKLIST_LABELS } from '../../lib/labels';
+import type { RevealController } from './useReveal';
 
 const EMPTY_CHECKLIST: CallbackChecklist = {
   used_number_on_file: false,
@@ -37,8 +42,19 @@ export interface MutationHandlers {
   onClose: () => void;
 }
 
-export function CallbackDialog({ invoice, onUpdated, onConflict, onClose }: { invoice: InvoiceDetail } & MutationHandlers) {
+/** Full numbers by contact id, restricted to contacts that are on file for this invoice's supplier. */
+export function dialableNumbers(onFile: readonly CallbackContactView[], revealed: readonly RevealedContactView[]): ReadonlyMap<string, string> {
+  const allowed = new Set(onFile.map((contact) => contact.id));
+  return new Map(revealed.filter((contact) => allowed.has(contact.id) && /^\+[1-9]\d{6,14}$/.test(contact.phone)).map((contact) => [contact.id, contact.phone]));
+}
+
+export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose }: { invoice: InvoiceDetail; reveal: RevealController } & MutationHandlers) {
   const contacts = invoice.callback_contacts;
+  const revealedForCallback = reveal.revealed?.purpose === 'callback' ? reveal.revealed : null;
+  const numbers = revealedForCallback ? dialableNumbers(contacts, revealedForCallback.response.callback_contacts) : null;
+  const canReveal = invoice.allowed_actions.includes('reveal');
+  const [revealFailure, setRevealFailure] = useState<unknown>(null);
+  const [revealing, setRevealing] = useState(false);
   const [contactId, setContactId] = useState<string | null>(contacts.length === 1 ? (contacts[0]?.id ?? null) : null);
   const [outcome, setOutcome] = useState<CallbackOutcome | null>(null);
   const [spokeTo, setSpokeTo] = useState('');
@@ -87,6 +103,18 @@ export function CallbackDialog({ invoice, onUpdated, onConflict, onClose }: { in
     }
   };
 
+  const showNumbers = async () => {
+    setRevealFailure(null);
+    setRevealing(true);
+    try {
+      await reveal.reveal('callback');
+    } catch (reason) {
+      setRevealFailure(reason);
+    } finally {
+      setRevealing(false);
+    }
+  };
+
   const summary: FormErrorItem[] = [];
   if (errors.contact) summary.push({ fieldId: 'callback-contact', message: errors.contact });
   if (errors.outcome) summary.push({ fieldId: 'callback-outcome', message: errors.outcome });
@@ -119,6 +147,23 @@ export function CallbackDialog({ invoice, onUpdated, onConflict, onClose }: { in
         </Alert>
       ) : (
         <form noValidate className="form" onSubmit={(event) => void submit(event)}>
+          {revealFailure ? <ErrorAlert error={revealFailure} title="The numbers could not be shown" /> : null}
+          {numbers ? (
+            <p className="callback-numbers__status">
+              <Icon name="clock" /> Full numbers are shown for {formatCountdown(reveal.remaining ?? 0)} more, then masked again.{' '}
+              <button type="button" className="button-link" onClick={reveal.mask}>
+                Mask now
+              </button>
+            </p>
+          ) : canReveal ? (
+            <div className="reveal-cta">
+              <p>The numbers are masked. Show them in full when you are ready to dial: the access is recorded in the audit log.</p>
+              <button type="button" className="button button--secondary" disabled={revealing} onClick={() => void showNumbers()}>
+                <Icon name="eye" />
+                <span>{revealing ? 'Showing…' : 'Show the full numbers to dial'}</span>
+              </button>
+            </div>
+          ) : null}
           <RadioGroup<string>
             id="callback-contact"
             name="callback-contact"
@@ -127,7 +172,7 @@ export function CallbackDialog({ invoice, onUpdated, onConflict, onClose }: { in
               value: contact.id,
               label: (
                 <span>
-                  {contact.label} – <span className="mono">{contact.phone_masked}</span>
+                  {contact.label} – <span className="mono">{numbers?.get(contact.id) ?? contact.phone_masked}</span>
                 </span>
               ),
               hint: `Verified ${formatDateTime(contact.verified_at)}`,

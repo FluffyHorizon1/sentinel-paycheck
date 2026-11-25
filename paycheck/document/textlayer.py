@@ -1,28 +1,53 @@
-"""Text-layer extraction with pdfplumber (inside the sandbox): positioned words per page.
+"""Text-layer extraction with pdfplumber (inside the sandbox): positioned words of *visible* glyphs per page.
 
-Hidden text
------------
-A text layer can contain characters a viewer never shows - white-on-white, sub-2pt glyphs, or glyphs outside
-the visible page - so that machine extraction reads something other than what a human approves
-(CWE-451; the classic "invisible text" invoice-tampering trick). Such words are dropped here and the page is
-reported in :attr:`TextLayer.hidden_text_pages`; the worker then distrusts that page's text layer and OCRs
-its *rendering* instead. Text drawn with render mode 3 (invisible) or covered by an opaque shape cannot be
-detected from pdfplumber's character attributes; the visual cross-check (:mod:`paycheck.document.visual`)
-catches those by OCR'ing the rendered pixels under every extracted bank detail.
+Visibility model
+----------------
+A text layer can contain glyphs a viewer never shows, so that machine extraction reads something other than
+what a human approves (CWE-451; the classic invoice-tampering tricks). Glyphs are examined in **content
+order** - pdfminer's layout objects in the order the content streams paint them, with Form XObjects inlined and
+streams appended by incremental updates last (ISO 32000-1 s8.2 painting model: later paint covers earlier
+paint) - and dropped when they are:
+
+* **occluded** - at least 60 % of the glyph box is covered by an opaque filled rectangle or unmasked image
+  painted *later* (white-out box + retyped details, pasted screenshot). Rectangle occlusion only drops the
+  glyphs: the replacement text painted on top stays in the text layer. Image occlusion marks the page for OCR,
+  because what is visible there is pixels, not text;
+* **low contrast** - the glyph colour is within 0.12 relative luminance of the background painted *before* it
+  (the last opaque fill covering at least half of the glyph, else white paper). White-on-white is hidden;
+  white-on-a-dark-band (a common header style) is not;
+* **tiny** (< 2 pt) or **off-page**.
+
+Every hidden glyph is dropped, but only hidden *letters and digits* count towards the page verdicts below:
+punctuation cannot carry a bank detail or a label, and decorative separators ("=====") overflowing the page edge
+are common in genuine documents (two corpus invoices).
+
+Pages with low-contrast, tiny, off-page or image-occluded glyphs are reported in
+:attr:`TextLayer.hidden_text_pages`; the worker then OCRs that page's *rendering* instead. Pages where text was
+only removed from under later rectangles are reported in :attr:`TextLayer.occluded_pages` and keep their
+(filtered) text layer. Both raise the ``hidden-text`` risk flag.
+
+Not detectable from pdfminer's model: render mode 3 (invisible) text, clipping paths and transparency/blend
+modes (``ExtGState`` ``ca``/``BM`` are not tracked, so a later fill is assumed opaque). The visual cross-check
+(:mod:`paycheck.document.visual`) covers these by OCR'ing the rendered pixels under every money field.
 """
 
 from __future__ import annotations
 
 import io
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import Any, Final
 
 from paycheck.document.layout import PageText, Word, normalise_word
 from paycheck.document.limits import MAX_CHARS_PER_PAGE, MAX_WORDS_PER_PAGE
 
-MIN_VISIBLE_FONT_SIZE = 2.0  # points
-_WHITE_THRESHOLD = 0.95
+MIN_VISIBLE_FONT_SIZE: Final = 2.0  # points
+MIN_CONTRAST: Final = 0.12  # relative luminance difference below which a glyph is invisible
+OCCLUSION_FRACTION: Final = 0.6  # share of the glyph box a later opaque paint must cover
+BACKGROUND_FRACTION: Final = 0.5  # share of the glyph box an earlier fill must cover to count as its background
+MAX_PAINTS_PER_PAGE: Final = 5000  # more opaque paints than this: the page is treated as hidden (OCR it)
+_GRID: Final = 32.0  # spatial index cell size, points
 
 
 class TextLayerError(Exception):
@@ -40,8 +65,10 @@ class BudgetExceeded(Exception):
 @dataclass(slots=True)
 class TextLayer:
     pages: list[PageText] = field(default_factory=list)
-    hidden_text_pages: set[int] = field(default_factory=set)
-    hidden_words: int = 0
+    hidden_text_pages: set[int] = field(default_factory=set)  # OCR these pages' rendering
+    occluded_pages: set[int] = field(default_factory=set)  # glyphs removed from under later opaque rectangles
+    hidden_chars: int = 0
+    occluded_chars: int = 0
     format_char_words: int = 0
     mixed_script_words: int = 0
     truncated_pages: set[int] = field(default_factory=set)
@@ -49,18 +76,151 @@ class TextLayer:
     rotated_pages: set[int] = field(default_factory=set)
 
 
-def _is_white(colour: object) -> bool:
-    if not isinstance(colour, Sequence) or isinstance(colour, (str, bytes)):
-        return False
-    try:
-        values = [float(v) for v in colour]
-    except (TypeError, ValueError):
-        return False
-    if len(values) == 1 or len(values) == 3:  # DeviceGray / DeviceRGB
-        return all(v >= _WHITE_THRESHOLD for v in values)
-    if len(values) == 4:  # DeviceCMYK: no ink
-        return all(v <= 1 - _WHITE_THRESHOLD for v in values)
-    return False
+# ---------------------------------------------------------------------------------------------------------------
+# Colour and geometry helpers
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def luminance(colour: object) -> float | None:
+    """Approximate relative luminance (0 black .. 1 white) of a DeviceGray/RGB/CMYK colour, else ``None``."""
+    if isinstance(colour, (int, float)) and not isinstance(colour, bool):
+        values = [float(colour)]
+    elif isinstance(colour, Sequence) and not isinstance(colour, (str, bytes)):
+        try:
+            values = [float(v) for v in colour]
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    if not values or not all(0.0 <= v <= 1.0 for v in values):
+        return None
+    if len(values) == 1:
+        return values[0]
+    if len(values) == 3:
+        r, g, b = values
+    elif len(values) == 4:
+        c, m, y, k = values
+        r, g, b = (1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)
+    else:
+        return None
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b  # ITU-R BT.709 weights
+
+
+Box = tuple[float, float, float, float]
+
+
+def _box(obj: dict[str, Any]) -> Box:
+    return float(obj["x0"]), float(obj["top"]), float(obj["x1"]), float(obj["bottom"])
+
+
+def _covered_fraction(glyph: Box, paint: Box) -> float:
+    gx0, gt, gx1, gb = glyph
+    area = max(gx1 - gx0, 1e-6) * max(gb - gt, 1e-6)
+    w = min(gx1, paint[2]) - max(gx0, paint[0])
+    h = min(gb, paint[3]) - max(gt, paint[1])
+    return (w * h) / area if w > 0 and h > 0 else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Paint:
+    seq: int
+    box: Box
+    luminance: float | None  # None for images (unknown pixels)
+    image: bool
+
+
+def _image_is_opaque(obj: dict[str, Any]) -> bool:
+    if obj.get("imagemask"):
+        return False  # stencil mask: paints only where its bits are set
+    attrs = getattr(obj.get("stream"), "attrs", None)
+    return not (isinstance(attrs, dict) and any(key in attrs for key in ("SMask", "Mask", "/SMask", "/Mask")))
+
+
+class _PaintIndex:
+    """Uniform-grid spatial index over opaque paints (bounded work per glyph)."""
+
+    def __init__(self, paints: Iterable[_Paint]) -> None:
+        self.cells: dict[tuple[int, int], list[_Paint]] = {}
+        for paint in paints:
+            for key in self._keys(paint.box):
+                self.cells.setdefault(key, []).append(paint)
+
+    @staticmethod
+    def _keys(box: Box) -> Iterable[tuple[int, int]]:
+        x0, top, x1, bottom = (max(-1e6, min(1e6, v)) for v in box)
+        for ix in range(int(x0 // _GRID), int(x1 // _GRID) + 1):
+            for iy in range(int(top // _GRID), int(bottom // _GRID) + 1):
+                yield ix, iy
+
+    def near(self, box: Box) -> list[_Paint]:
+        seen: dict[int, _Paint] = {}
+        for key in self._keys(box):
+            for paint in self.cells.get(key, ()):
+                seen[paint.seq] = paint
+        return list(seen.values())
+
+
+@dataclass(slots=True)
+class Visibility:
+    visible: list[dict[str, Any]] = field(default_factory=list)
+    hidden: int = 0  # low contrast, tiny, off-page, under an image
+    occluded: int = 0  # under a later opaque rectangle
+    complex_page: bool = False
+
+
+def _clip(box: Box, width: float, height: float) -> Box:
+    return max(box[0], 0.0), max(box[1], 0.0), min(box[2], width), min(box[3], height)
+
+
+def visible_chars(objects: Sequence[dict[str, Any]], width: float, height: float) -> Visibility:
+    """Apply the visibility model to pdfplumber layout objects given **in content order**."""
+    verdict = Visibility()
+    paints: list[_Paint] = []
+    chars: list[tuple[int, dict[str, Any]]] = []
+    for seq, obj in enumerate(objects):
+        kind = obj.get("object_type")
+        if kind == "char":
+            chars.append((seq, obj))
+        elif kind == "rect" and obj.get("fill"):
+            paints.append(_Paint(seq, _clip(_box(obj), width, height), luminance(obj.get("non_stroking_color")), False))
+        elif kind == "image" and _image_is_opaque(obj):
+            paints.append(_Paint(seq, _clip(_box(obj), width, height), None, True))
+    if len(paints) > MAX_PAINTS_PER_PAGE:
+        verdict.complex_page = True
+        verdict.hidden = len(chars)
+        return verdict
+    index = _PaintIndex(p for p in paints if p.box[0] < p.box[2] and p.box[1] < p.box[3])
+    for seq, char in chars:
+        glyph = _box(char)
+        x0, top, x1, bottom = glyph
+        counts = any(ch.isalnum() for ch in str(char.get("text", "")))  # see module docstring
+        tiny = float(char.get("size") or (bottom - top)) < MIN_VISIBLE_FONT_SIZE
+        if tiny or x1 <= 0 or x0 >= width or bottom <= 0 or top >= height:
+            verdict.hidden += counts
+            continue
+        near = index.near(glyph)
+        later = [p for p in near if p.seq > seq and _covered_fraction(glyph, p.box) >= OCCLUSION_FRACTION]
+        if later:
+            if any(p.image for p in later):
+                verdict.hidden += counts
+            else:
+                verdict.occluded += counts
+            continue
+        below = [p for p in near if p.seq < seq and _covered_fraction(glyph, p.box) >= BACKGROUND_FRACTION]
+        background = max(below, key=lambda p: p.seq) if below else None
+        if background is None or not background.image:
+            bg = 1.0 if background is None or background.luminance is None else background.luminance
+            fg = luminance(char.get("non_stroking_color"))
+            if fg is not None and abs(fg - bg) < MIN_CONTRAST:
+                verdict.hidden += counts
+                continue
+        verdict.visible.append(char)
+    return verdict
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Reading the text layer
+# ---------------------------------------------------------------------------------------------------------------
 
 
 def read_text_layer(data: bytes, *, max_pages: int, deadline: float) -> TextLayer:
@@ -87,33 +247,39 @@ def read_text_layer(data: bytes, *, max_pages: int, deadline: float) -> TextLaye
         raise
     except (PDFSyntaxError, ValueError, KeyError, TypeError, AttributeError, IndexError, AssertionError, RecursionError) as exc:
         raise TextLayerError(type(exc).__name__) from exc
+    except Exception as exc:  # pdfplumber wraps pdfminer failures in its own PdfminerException
+        if type(exc).__name__ == "PdfminerException":
+            raise TextLayerError(type(exc).__name__) from exc
+        raise
     return result
 
 
-def _page_words(page: object, index: int, result: TextLayer) -> PageText:
-    width = float(page.width)  # type: ignore[attr-defined]
-    height = float(page.height)  # type: ignore[attr-defined]
-    raw_words = page.extract_words(  # type: ignore[attr-defined]
-        x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False, use_text_flow=False, extra_attrs=["size", "non_stroking_color"]
-    )
+def _page_words(page: Any, index: int, result: TextLayer) -> PageText:
+    from pdfplumber.utils import extract_words
+
+    width, height = float(page.width), float(page.height)
+    objects = list(page.iter_layout_objects(page.layout._objs))  # content order, Form XObjects inlined
+    verdict = visible_chars(objects, width, height)
+    if verdict.hidden or verdict.complex_page:
+        result.hidden_text_pages.add(index)
+        result.hidden_chars += verdict.hidden
+    if verdict.occluded:
+        result.occluded_pages.add(index)
+        result.occluded_chars += verdict.occluded
+    chars = verdict.visible
+    if len(chars) > MAX_CHARS_PER_PAGE:
+        result.truncated_pages.add(index)
+        chars = chars[:MAX_CHARS_PER_PAGE]
+    raw_words = extract_words(chars, x_tolerance=1.5, y_tolerance=2, keep_blank_chars=False, use_text_flow=False)
     words: list[Word] = []
-    chars = 0
     for raw in raw_words:
         text, had_format, mixed = normalise_word(str(raw.get("text", "")))
         if not text:
             continue
-        x0, x1, top, bottom = float(raw["x0"]), float(raw["x1"]), float(raw["top"]), float(raw["bottom"])
-        size = float(raw.get("size") or (bottom - top))
-        off_page = x1 <= 0 or x0 >= width or bottom <= 0 or top >= height
-        if size < MIN_VISIBLE_FONT_SIZE or _is_white(raw.get("non_stroking_color")) or off_page:
-            result.hidden_words += 1
-            result.hidden_text_pages.add(index)
-            continue
         result.format_char_words += had_format
         result.mixed_script_words += mixed
-        chars += len(text)
-        if len(words) >= MAX_WORDS_PER_PAGE or chars > MAX_CHARS_PER_PAGE:
+        if len(words) >= MAX_WORDS_PER_PAGE:
             result.truncated_pages.add(index)
             break
-        words.append(Word(text, x0, top, x1, bottom, 1.0))
+        words.append(Word(text, float(raw["x0"]), float(raw["top"]), float(raw["x1"]), float(raw["bottom"]), 1.0))
     return PageText(index=index, width=width, height=height, words=tuple(words), source="text-layer")

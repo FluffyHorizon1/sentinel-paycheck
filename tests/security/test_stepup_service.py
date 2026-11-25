@@ -37,7 +37,7 @@ def approver(core, clock):
         mfa_repo.insert_unconfirmed(conn, user.user_id, ct, now=clock.now())
         mfa_repo.confirm_with_step(conn, user.user_id, 1, now=clock.now())
         issued = core.sessions.issue(conn, user_id=user.user_id, stage="mfa_verified",
-                                     client_hash=client_fingerprint("ua"), now=clock.now())
+                                     client_hash=client_fingerprint("ua"), now=clock.now(), mfa_verified_at=clock.now())
         context = core.sessions.authenticate(conn, issued.token, client_hash=client_fingerprint("ua"), now=clock.now())
     return context.principal(), secret, issued
 

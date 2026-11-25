@@ -3,6 +3,7 @@
  * console can show the split-screen review without a back end. Field positions come from one layout
  * table, which also produces the normalised bboxes the mock API returns, so highlights line up.
  */
+import { ENCRYPTED_FIELDS } from '../api/contracts';
 import type { FieldName } from '../api/contracts';
 
 export const PAGE_W = 800;
@@ -50,6 +51,8 @@ export interface PageContent {
   printed: Partial<Record<FieldName, string>>;
   lines: readonly { description: string; amount: string }[];
   scanned: boolean;
+  /** Black out bank and contact details and leave their text out entirely (the server's default view). */
+  redacted?: boolean;
 }
 
 export function renderPageSvg(content: PageContent): string {
@@ -79,6 +82,15 @@ export function renderPageSvg(content: PageContent): string {
   for (const [name, slot] of Object.entries(LAYOUT) as [FieldName, Slot][]) {
     const value = content.printed[name];
     if (!value) continue;
+    if (content.redacted && ENCRYPTED_FIELDS.has(name)) {
+      // Redaction removes the text, not just covers it: nothing to recover from the image.
+      const box = bboxFor(name);
+      if (box) {
+        const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = box;
+        parts.push(`<rect x="${x0 * PAGE_W}" y="${y0 * PAGE_H}" width="${(x1 - x0) * PAGE_W}" height="${(y1 - y0) * PAGE_H}" fill="#000000"/>`);
+      }
+      continue;
+    }
     const label = slot.label ? `${slot.label}: ` : '';
     parts.push(text(slot.x, slot.y, `${label}${value}`, slot.size ?? 14, slot.bold ?? false));
   }

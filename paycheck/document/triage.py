@@ -9,10 +9,15 @@ Two complementary passes populate :class:`~paycheck.contracts.PdfTriage`:
    escape those letters, so the escape exists only to evade naive scanners.
 2. **Bounded object walk** with pypdf: visits at most :data:`~paycheck.document.limits.TRIAGE_MAX_OBJECTS`
    indirect objects (including those inside object streams, which a raw scan cannot see because they are
-   Flate-compressed - ISO 32000-1 s7.5.7), iteratively (no recursion) with depth/node budgets, and measures
-   every FlateDecode stream's decompressed size with an incremental decompressor capped per stream and in total.
-   A stream that exceeds the cap is a decompression bomb (CWE-409): triage raises :class:`DecompressionBomb` and
-   the worker refuses the document *before* pdfminer or PDFium (which inflate streams fully) ever touch it.
+   Flate-compressed - ISO 32000-1 s7.5.7), iteratively (no recursion) with depth/node budgets.
+
+Decompression bombs (CWE-409) are measured twice, independently: (a) a **raw stream scan** inflates every
+``stream`` whose dictionary names FlateDecode as its only filter, straight from the bytes - so a bomb is found
+even in an object that pypdf cannot parse or that no xref references (PDFium's recovery would still find it);
+(b) the walk inflates each Flate stream it reaches and decodes non-image filter *chains* (ASCII85/Hex/LZW/
+RunLength/Flate in any order) through pypdf with its output limits lowered to the same caps. Any stream above
+128 MiB (or all streams above 256 MiB) raises :class:`DecompressionBomb` and the worker refuses the document
+*before* pdfminer or PDFium (which inflate streams fully) ever touch it.
 
 Revision counting (``incremental_updates``): each revision of a PDF ends with ``startxref <offset> %%EOF``
 (ISO 32000-1 s7.5.5, s7.5.6). The number of revisions after the first is ``revisions - 1``; a linearized file
@@ -145,9 +150,95 @@ class RawScan:
     html_markup: bool = False
 
 
+_STREAM_KEYWORD: Final = re.compile(rb"(?<![A-Za-z])stream\r?\n")
+_SINGLE_FLATE: Final = re.compile(rb"/Filter\s*(?:/FlateDecode|/Fl)(?![A-Za-z0-9#])")
+_MAX_RAW_STREAMS: Final = 20_000
+
+
+class _Budget:
+    """Decompressed-byte accounting shared by the raw scan and the walk."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def add(self, produced_by_stream: int, increment: int) -> None:
+        self.total += increment
+        if produced_by_stream > TRIAGE_MAX_STREAM_DECOMPRESSED or self.total > TRIAGE_MAX_TOTAL_DECOMPRESSED:
+            raise DecompressionBomb(f"stream inflates beyond {TRIAGE_MAX_STREAM_DECOMPRESSED} bytes")
+
+
+def inflate_bounded(raw: bytes, budget: _Budget) -> bool:
+    """Inflate ``raw`` in 1 MiB steps without keeping the output; False if it is not a zlib stream."""
+    decompressor = zlib.decompressobj()
+    produced = 0
+    buf = raw
+    try:
+        while buf:
+            out = decompressor.decompress(buf, 1 << 20)
+            produced += len(out)
+            budget.add(produced, len(out))
+            if decompressor.eof:
+                break
+            next_buf = decompressor.unconsumed_tail
+            if not out and next_buf == buf:
+                break  # no progress: truncated/corrupt stream
+            buf = next_buf
+    except zlib.error:
+        return False
+    return True
+
+
+def scan_flate_streams(data: bytes, budget: _Budget) -> int:
+    """Raw-bytes pass over every ``stream`` keyword whose dictionary has a single FlateDecode filter."""
+    measured = 0
+    for count, match in enumerate(_STREAM_KEYWORD.finditer(data)):
+        if count >= _MAX_RAW_STREAMS:
+            break
+        head = data[max(0, match.start() - 2048) : match.start()]
+        dict_start = head.rfind(b"obj")
+        dictionary = head[dict_start:] if dict_start >= 0 else head
+        if not _SINGLE_FLATE.search(dictionary):
+            continue
+        if inflate_bounded(data[match.end() : match.end() + TRIAGE_MAX_STREAM_DECOMPRESSED], budget):
+            measured += 1
+    return measured
+
+
+_ENDSTREAM: Final = re.compile(rb"endstream(?![A-Za-z])")
+
+
+def _outside_streams(data: bytes) -> list[tuple[int, int]]:
+    """Byte ranges of ``data`` that are PDF syntax rather than stream payload (bounded number of streams).
+
+    Names are counted only outside stream payloads: compressed/binary data contains "/JS" or "/AA" by chance
+    (a 2 MB scanned page did, on the corpus), and object streams - the one place keys hide in streams - are parsed
+    properly by the object walk.
+    """
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    for count, match in enumerate(_STREAM_KEYWORD.finditer(data)):
+        if count >= _MAX_RAW_STREAMS or match.start() < pos:
+            continue
+        ranges.append((pos, match.end()))
+        end = _ENDSTREAM.search(data, match.end())
+        if end is None:
+            pos = len(data)
+            break
+        pos = end.start()
+    ranges.append((pos, len(data)))
+    return ranges
+
+
 def raw_scan(data: bytes) -> RawScan:
     scan = RawScan()
-    for match in _NAME.finditer(data):
+    for start, end in _outside_streams(data):
+        _count_names(data, start, end, scan)
+    _count_structure(data, scan)
+    return scan
+
+
+def _count_names(data: bytes, start: int, end: int, scan: RawScan) -> None:
+    for match in _NAME.finditer(data, start, end):
         token = match.group(1)
         if b"#" in token:
             decoded = _HEX_ESCAPE.sub(lambda m: bytes((int(m.group(1), 16),)), token)
@@ -157,6 +248,9 @@ def raw_scan(data: bytes) -> RawScan:
                 scan.obfuscated[name] += 1
         elif token in _KEYWORD_BYTES:
             scan.names["/" + token.decode("latin-1")] += 1
+
+
+def _count_structure(data: bytes, scan: RawScan) -> None:
     for key, pattern in _STRUCTURE.items():
         scan.structure[key] = sum(1 for _ in pattern.finditer(data))
     scan.revisions = sum(1 for _ in _REVISION_END.finditer(data))
@@ -168,7 +262,6 @@ def raw_scan(data: bytes) -> RawScan:
         scan.trailing_data = bool(data[last_eof + 5 :].strip(b"\r\n\t \x00\x0c"))
     scan.zip_signature = _ZIP_EOCD in data[-(65535 + 22) :]
     scan.html_markup = _HTML.search(data[:1024]) is not None
-    return scan
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -187,7 +280,6 @@ class WalkStats:
     incomplete: bool = False
     too_deep: bool = False
     object_limit: bool = False
-    decompressed_total: int = 0
     encrypted: bool = False
     password_required: bool = False
     catalog_version: str | None = None
@@ -204,40 +296,58 @@ def _clean_text(value: object) -> str | None:
     return text or None
 
 
-def _measure_flate(raw: bytes, stats: WalkStats) -> None:
-    decompressor = zlib.decompressobj()
-    produced = 0
-    buf = raw
-    try:
-        while buf:
-            out = decompressor.decompress(buf, 1 << 20)
-            produced += len(out)
-            stats.decompressed_total += len(out)
-            if produced > TRIAGE_MAX_STREAM_DECOMPRESSED or stats.decompressed_total > TRIAGE_MAX_TOTAL_DECOMPRESSED:
-                raise DecompressionBomb(f"stream inflates beyond {TRIAGE_MAX_STREAM_DECOMPRESSED} bytes")
-            if decompressor.eof:
-                break
-            next_buf = decompressor.unconsumed_tail
-            if not out and next_buf == buf:
-                break  # no progress: truncated/corrupt stream
-            buf = next_buf
-    except zlib.error:
-        stats.errors += 1
+_FLATE: Final = frozenset({"/FlateDecode", "/Fl"})
+# Filters pypdf decodes itself under the (lowered) output limits; image codecs are left to PDFium's own limits.
+_CHAIN_DECODABLE: Final = frozenset({"/FlateDecode", "/Fl", "/LZWDecode", "/LZW", "/RunLengthDecode", "/RL",
+                                     "/ASCIIHexDecode", "/AHx", "/ASCII85Decode", "/A85"})
 
 
-def _is_flate(filters: Any) -> bool:
+def _filter_names(filters: Any) -> list[str]:
     from pypdf.generic import ArrayObject, NameObject
 
     if isinstance(filters, NameObject):
-        return str(filters) in ("/FlateDecode", "/Fl")
-    if isinstance(filters, ArrayObject) and len(filters) >= 1:
-        first = filters[0]
-        return isinstance(first, NameObject) and str(first) in ("/FlateDecode", "/Fl")
-    return False
+        return [str(filters)]
+    if isinstance(filters, ArrayObject):
+        return [str(f) for f in filters if isinstance(f, NameObject)]
+    return []
 
 
-def _visit(root: Any, stats: WalkStats, deadline: float) -> None:
-    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, StreamObject
+def _measure_stream(node: Any, stats: WalkStats, budget: _Budget) -> None:
+    from pypdf.errors import LimitReachedError
+    from pypdf.generic import IndirectObject
+
+    filters = dict.get(node, "/Filter")
+    if isinstance(filters, IndirectObject):
+        try:
+            filters = filters.get_object()
+        except Exception:  # hostile input: any parser error is just "unknown"
+            filters = None
+    names = _filter_names(filters)
+    raw = getattr(node, "_data", b"")
+    if not names or not isinstance(raw, bytes | bytearray):
+        return
+    if len(names) == 1 and names[0] in _FLATE:
+        if not inflate_bounded(bytes(raw), budget):
+            stats.errors += 1
+        return
+    if all(name in _CHAIN_DECODABLE for name in names):
+        if str(dict.get(node, "/Subtype", "")) == "/Image":
+            # Image samples are decoded only by PDFium, whose scanline decoders stop at /Width x /Height (pdfminer
+            # never decodes image data). Decoding ASCII85 image chains here would cost seconds of pure-Python work
+            # per scanned page for no protection; single-Flate images are still measured by the C fast path above.
+            return
+        try:
+            decoded = node.get_data()  # pypdf honours the limits lowered by the worker
+        except LimitReachedError as exc:
+            raise DecompressionBomb("filter chain exceeds the output limit") from exc
+        except Exception:  # hostile input: undecodable chains are just errors
+            stats.errors += 1
+            return
+        budget.add(len(decoded), len(decoded))
+
+
+def _visit(root: Any, stats: WalkStats, deadline: float, budget: _Budget) -> None:
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, StreamObject
 
     stack: list[tuple[Any, int]] = [(root, 0)]
     while stack:
@@ -266,15 +376,7 @@ def _visit(root: Any, stats: WalkStats, deadline: float) -> None:
             if subtype is not None and dict.get(node, "/Rect") is not None:
                 stats.annotation_subtypes[subtype] += 1
             if isinstance(node, StreamObject):
-                filters = dict.get(node, "/Filter")
-                if isinstance(filters, IndirectObject):
-                    try:
-                        filters = filters.get_object()
-                    except Exception:  # hostile input: any parser error is just "unknown"
-                        filters = None
-                raw = getattr(node, "_data", b"")
-                if _is_flate(filters) and isinstance(raw, bytes | bytearray):
-                    _measure_flate(bytes(raw), stats)
+                _measure_stream(node, stats, budget)
         elif isinstance(node, ArrayObject):
             for item in list.__iter__(node):
                 if isinstance(item, NameObject):
@@ -283,9 +385,10 @@ def _visit(root: Any, stats: WalkStats, deadline: float) -> None:
                     stack.append((item, depth + 1))
 
 
-def object_walk(data: bytes, *, deadline: float) -> WalkStats:
+def object_walk(data: bytes, *, deadline: float, budget: _Budget | None = None) -> WalkStats:
     """Visit up to TRIAGE_MAX_OBJECTS objects; never raises except :class:`DecompressionBomb`."""
     stats = WalkStats()
+    budget = budget if budget is not None else _Budget()
     try:
         from pypdf import PdfReader
         from pypdf.generic import IndirectObject
@@ -308,7 +411,7 @@ def object_walk(data: bytes, *, deadline: float) -> WalkStats:
         if len(ordered) > TRIAGE_MAX_OBJECTS:
             stats.object_limit = True
             ordered = ordered[:TRIAGE_MAX_OBJECTS]
-        _visit(reader.trailer, stats, deadline)
+        _visit(reader.trailer, stats, deadline, budget)
         for number, generation in ordered:
             if time.monotonic() > deadline:
                 stats.incomplete = True
@@ -328,7 +431,7 @@ def object_walk(data: bytes, *, deadline: float) -> WalkStats:
                 continue
             stats.objects_visited += 1
             if obj is not None:
-                _visit(obj, stats, deadline)
+                _visit(obj, stats, deadline, budget)
             if stats.incomplete:
                 break
         if not stats.password_required:
@@ -391,6 +494,7 @@ class TriageReport:
 def triage(data: bytes, *, deadline: float) -> TriageReport:
     """Raw scan + bounded walk -> keyword arguments for :class:`PdfTriage` (page_count added by the caller)."""
     scan = raw_scan(data)
+    scan_flate_streams(data, _Budget())  # independent of pypdf: raises DecompressionBomb
     walk = object_walk(data, deadline=deadline)
     names: Counter[str] = Counter()
     for key in KEYWORDS:

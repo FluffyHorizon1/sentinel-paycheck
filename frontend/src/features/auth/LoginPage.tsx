@@ -12,6 +12,8 @@ const LOGIN_ERRORS: Readonly<Record<string, string>> = {
   // One message for unknown user and wrong password: no account-enumeration oracle.
   INVALID_CREDENTIALS: 'The username or password is not correct.',
   UNAUTHENTICATED: 'The username or password is not correct.',
+  // The server answers 423 for unknown usernames too, so the wording must not confirm the account exists.
+  ACCOUNT_LOCKED: 'Sign-in is temporarily blocked after repeated failed attempts. Wait 15 minutes and try again, or contact your administrator.',
 };
 
 function returnPathFrom(state: unknown): string | null {
@@ -34,6 +36,9 @@ export function LoginPage() {
   if (ready && session.stage === 'mfa_verified') {
     return <Navigate to={returnPathFrom(location.state) ?? homePathFor(roles)} replace />;
   }
+  if (ready && session.stage === 'password_change_required') {
+    return <Navigate to="/change-password" replace state={location.state as unknown} />;
+  }
   if (ready && (session.stage === 'password_verified' || session.stage === 'mfa_enrolment')) {
     return <Navigate to="/mfa" replace state={location.state as unknown} />;
   }
@@ -49,9 +54,10 @@ export function LoginPage() {
     if (Object.keys(next).length > 0) return;
     setBusy(true);
     try {
-      await login(trimmed, password);
+      const info = await login(trimmed, password);
       setPassword('');
-      void navigate('/mfa', { replace: true, state: location.state as unknown });
+      const next = info.stage === 'password_change_required' ? '/change-password' : '/mfa';
+      void navigate(next, { replace: true, state: location.state as unknown });
     } catch (error) {
       // Clear the rejected password so it does not linger in memory or the field.
       setPassword('');

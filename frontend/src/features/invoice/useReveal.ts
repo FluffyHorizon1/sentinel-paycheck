@@ -43,7 +43,11 @@ export function useReveal(invoiceId: string): RevealController {
   useEffect(() => {
     if (revealed && remaining !== null && remaining <= 0) {
       setRevealed(null);
-      announce('The reveal period has ended. Bank details are masked again.');
+      announce(
+        revealed.purpose === 'callback'
+          ? 'The reveal period has ended. Bank details and the numbers on file are masked again.'
+          : 'The reveal period has ended. Bank details are masked again.',
+      );
     }
   }, [revealed, remaining, announce]);
 
@@ -57,7 +61,10 @@ export function useReveal(invoiceId: string): RevealController {
       const response = await api.reveal(invoiceId, { purpose });
       const seconds = revealSeconds(response.expires_in_seconds);
       setRevealed({ response, purpose, seconds, deadline: Date.now() + seconds * 1000 });
-      announce(`Bank details revealed for ${describeDuration(seconds)}. This access is recorded in the audit log.`);
+      announce(
+        `${purpose === 'callback' ? 'Bank details and the numbers on file are' : 'Bank details are'} shown for ${describeDuration(seconds)}. ` +
+          'This access is recorded in the audit log.',
+      );
     },
     [invoiceId, announce],
   );

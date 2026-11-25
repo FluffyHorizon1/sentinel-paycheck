@@ -3,7 +3,7 @@
  * depends on colour alone (WCAG 1.4.1) and survives forced-colours mode and greyscale printing.
  */
 import type { AuthResult, InvoiceState, RiskBand, Severity } from '../api/contracts';
-import { AUTH_RESULT_LABELS, BAND_LABELS, SEVERITY_LABELS, STATE_LABELS } from '../lib/labels';
+import { AUTH_RESULT_LABELS, BAND_LABELS, lookup, SEVERITY_LABELS, STATE_LABELS } from '../lib/labels';
 import { Icon } from './Icon';
 import type { IconName } from './Icon';
 
@@ -15,11 +15,11 @@ const BAND_ICONS: Readonly<Record<RiskBand, IconName>> = {
 };
 
 export function BandBadge({ band, score, size = 'normal' }: { band: RiskBand | null; score?: number | null; size?: 'normal' | 'large' }) {
-  if (band === null) {
+  if (band === null || lookup(BAND_LABELS, band) === undefined) {
     return (
       <span className="badge badge--neutral">
         <Icon name="circle" />
-        <span>Not scored</span>
+        <span>{band ?? 'Not scored'}</span>
       </span>
     );
   }
@@ -66,9 +66,9 @@ const STATE_TONE: Readonly<Record<InvoiceState, string>> = {
 
 export function StateBadge({ state }: { state: InvoiceState }) {
   return (
-    <span className={`badge badge--${STATE_TONE[state]}`}>
-      <Icon name={STATE_ICONS[state]} />
-      <span>{STATE_LABELS[state]}</span>
+    <span className={`badge badge--${lookup(STATE_TONE, state) ?? 'neutral'}`}>
+      <Icon name={lookup(STATE_ICONS, state) ?? 'circle'} />
+      <span>{lookup(STATE_LABELS, state) ?? state}</span>
     </span>
   );
 }
@@ -82,10 +82,11 @@ export const SEVERITY_ICONS: Readonly<Record<Severity, IconName>> = {
 };
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
+  const known = lookup(SEVERITY_LABELS, severity);
   return (
-    <span className={`badge badge--severity-${severity}`}>
-      <Icon name={SEVERITY_ICONS[severity]} />
-      <span>{SEVERITY_LABELS[severity]}</span>
+    <span className={known ? `badge badge--severity-${severity}` : 'badge badge--neutral'}>
+      <Icon name={lookup(SEVERITY_ICONS, severity) ?? 'info'} />
+      <span>{known ?? severity}</span>
     </span>
   );
 }
@@ -105,7 +106,7 @@ export function AuthResultBadge({ result }: { result: AuthResult | null }) {
   return (
     <span className={`badge badge--${tone}`}>
       <Icon name={icon} />
-      <span>{AUTH_RESULT_LABELS[result]}</span>
+      <span>{lookup(AUTH_RESULT_LABELS, result) ?? result}</span>
     </span>
   );
 }

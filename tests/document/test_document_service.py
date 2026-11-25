@@ -218,3 +218,33 @@ def test_sort_code_field_present_over_socket(running_service: ParserService, sam
     _, pdf = sample_invoice
     extraction = analyse_document(pdf, settings=_client_settings(running_service.socket_path)).extraction
     assert "visual-verified" in (extraction.fields[FieldName.SORT_CODE].validation_detail or "")
+
+
+def test_default_peer_policy_is_own_uid_only(socket_dir: Path, sample_invoice) -> None:
+    _, pdf = sample_invoice
+    own = ParserService(socket_dir / "own.sock", settings=settings_for_tests())
+    assert own.allowed_uids == frozenset({os.getuid()}) and own.concurrency == 2
+    configured = ParserService(socket_dir / "cfg.sock", settings=settings_for_tests(
+        parser_service_allowed_uids=(os.getuid() + 7,), parser_concurrency=3))
+    assert configured.allowed_uids == frozenset({os.getuid() + 7}) and configured.concurrency == 3
+    configured.start()
+    try:
+        with pytest.raises(DocumentSandboxFailure) as info:
+            analyse_document(pdf, settings=_client_settings(configured.socket_path))
+        assert info.value.reason is FailureReason.SERVICE_PROTOCOL
+    finally:
+        configured.stop()
+
+
+def test_cli_allowed_uid_option(monkeypatch, socket_dir: Path) -> None:
+    captured: dict = {}
+
+    class Recorder(ParserService):
+        def serve_forever(self) -> None:
+            captured["uids"], captured["concurrency"] = self.allowed_uids, self.concurrency
+
+    monkeypatch.setattr(service_module, "ParserService", Recorder)
+    monkeypatch.setattr(service_module.signal, "signal", lambda *_: None)  # keep pytest's own handlers
+    assert service_module.main(["--socket", str(socket_dir / "x.sock"), "--allowed-uid", "10001", "--allowed-uid", "10003",
+                                "--concurrency", "4"]) == 0
+    assert captured == {"uids": frozenset({10001, 10003}), "concurrency": 4}

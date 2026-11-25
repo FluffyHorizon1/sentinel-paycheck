@@ -15,7 +15,9 @@ format that can carry code). Validation is layered and fails closed - any violat
    (<= ``Settings.max_pages``) must match what the parent knows.
 5. **Semantics** - every normalised value must be in canonical form for its field and, when marked ``valid``,
    must re-validate with the shared validators (``paycheck.banking``, ``paycheck.phone``); free text may not
-   contain control characters; boxes lie in 0..1; every vocabulary list is bounded and pattern-checked.
+   contain control characters; boxes lie in 0..1; warnings and risk flags must belong to the shared vocabularies
+   (``paycheck.contracts.DOCUMENT_WARNINGS`` / ``DOCUMENT_RISK_FLAGS``); ``visual_check`` must be consistent with
+   the field (money fields only; ``override`` implies an OCR source and the ``text-layer-visual-mismatch`` flag).
 6. **Previews** - each PNG is structurally walked without decompressing pixels (signature, chunk lengths and
    CRC-32s, IHDR first with sane dimensions, an allow-list of chunk types - no text chunks, no trailing bytes
    after IEND). Pixel decoding is left to the browser's sandboxed image decoder.
@@ -36,7 +38,7 @@ from typing import Annotated, Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from paycheck.banking import gb_vat_checksum_valid, normalise_iban
-from paycheck.contracts import ExtractionResult, FieldName, MediaType
+from paycheck.contracts import DOCUMENT_RISK_FLAGS, DOCUMENT_WARNINGS, ExtractionResult, FieldName, MediaType
 from paycheck.document.limits import (
     HARD_MAX_PAGES,
     MAX_CHARS_PER_PAGE,
@@ -82,7 +84,15 @@ _CANONICAL: Final[dict[FieldName, re.Pattern[str]]] = {
     F.ACCOUNT_NAME: re.compile(r"[A-Za-z0-9 &'.,\-()/+]{2,140}"),
     F.SUPPLIER_NAME: re.compile(r"[A-Za-z0-9 &'.,\-()/+]{2,140}"),
 }
-_TOKEN: Final = re.compile(r"[a-z0-9][a-z0-9\-:._]{0,63}")
+_WARNING_PREFIXES: Final = tuple(w for w in DOCUMENT_WARNINGS if w.endswith(":"))
+_FIELD_VALUES: Final = frozenset(f.value for f in FieldName)
+_VISUAL_FIELDS: Final = frozenset({F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN, F.TOTAL_AMOUNT})
+
+
+def known_warning(token: str) -> bool:
+    if token in DOCUMENT_WARNINGS and not token.endswith(":"):
+        return True
+    return any(token.startswith(prefix) and token[len(prefix) :] in _FIELD_VALUES for prefix in _WARNING_PREFIXES)
 _DETAIL: Final = re.compile(r"[a-z0-9 ;:\-_.]{1,200}")
 _KEYWORD: Final = re.compile(r"/[A-Za-z0-9]{1,32}(?:#obfuscated)?|obj|endobj|stream|endstream|xref|trailer|startxref|%%EOF")
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -227,6 +237,21 @@ def _check_fields(extraction: ExtractionResult) -> None:
             x0, y0, x1, y1 = item.bbox
             if not (0.0 <= x0 <= x1 <= 1.0 and 0.0 <= y0 <= y1 <= 1.0):
                 raise _fail(FailureReason.SCHEMA_VIOLATION, "bbox outside the unit square")
+        _check_visual(extraction, key, item.visual_check, item.source)
+
+
+def _check_visual(extraction: ExtractionResult, key: FieldName, outcome: str, source: str) -> None:
+    if outcome == "not-applicable":
+        return
+    flags = extraction.triage.risk_flags if extraction.triage is not None else ()
+    if key not in _VISUAL_FIELDS or extraction.triage is None:
+        raise _fail(FailureReason.SCHEMA_VIOLATION, "visual check reported for a field that is never checked")
+    if (outcome == "override") != (source == "ocr"):
+        raise _fail(FailureReason.SCHEMA_VIOLATION, "visual override must be (only) an OCR-sourced value")
+    if outcome == "override" and "text-layer-visual-mismatch" not in flags:
+        raise _fail(FailureReason.SCHEMA_VIOLATION, "visual override without its risk flag")
+    if outcome == "hidden-candidate" and "hidden-text" not in flags:
+        raise _fail(FailureReason.SCHEMA_VIOLATION, "hidden candidate without its risk flag")
 
 
 def _check_lists(extraction: ExtractionResult) -> None:
@@ -235,7 +260,7 @@ def _check_lists(extraction: ExtractionResult) -> None:
     for number in extraction.phone_numbers:
         if not _CANONICAL[F.PHONE].fullmatch(number) or normalise_phone(number) != number:
             raise _fail(FailureReason.SCHEMA_VIOLATION, "phone number not E.164")
-    if len(extraction.warnings) > MAX_WARNINGS or not all(_TOKEN.fullmatch(w) for w in extraction.warnings):
+    if len(extraction.warnings) > MAX_WARNINGS or not all(known_warning(w) for w in extraction.warnings):
         raise _fail(FailureReason.SCHEMA_VIOLATION, "warnings outside vocabulary")
     if not 0 <= extraction.text_chars <= HARD_MAX_PAGES * MAX_CHARS_PER_PAGE:
         raise _fail(FailureReason.SCHEMA_VIOLATION, "text_chars out of range")
@@ -244,7 +269,7 @@ def _check_lists(extraction: ExtractionResult) -> None:
     triage = extraction.triage
     if triage is None:
         return
-    if len(triage.risk_flags) > MAX_RISK_FLAGS or not all(_TOKEN.fullmatch(f) for f in triage.risk_flags):
+    if len(triage.risk_flags) > MAX_RISK_FLAGS or not set(triage.risk_flags) <= DOCUMENT_RISK_FLAGS:
         raise _fail(FailureReason.SCHEMA_VIOLATION, "risk flags outside vocabulary")
     if len(triage.keyword_counts) > MAX_KEYWORD_COUNTS:
         raise _fail(FailureReason.SCHEMA_VIOLATION, "too many keyword counts")

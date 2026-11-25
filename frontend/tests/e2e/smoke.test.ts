@@ -130,6 +130,55 @@ describe('dev server with the mock API', () => {
     await page.close();
   });
 
+  it('new starter: forced password change, then authenticator set-up, without console errors', async () => {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    const problems = collectProblems(page);
+    await page.goto(`${base}/login`);
+    await page.getByLabel('Username').fill('new.starter');
+    await page.getByLabel('Password', { exact: true }).fill('paycheck-demo');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('heading', { level: 1, name: 'Choose a new password' }).waitFor();
+    await page.getByLabel('Password you were given', { exact: true }).fill('paycheck-demo');
+    await page.getByLabel('New password', { exact: true }).fill('harbour lights over copper kettles');
+    await page.getByText('Very strong.').waitFor();
+    await page.getByLabel('Confirm new password', { exact: true }).fill('harbour lights over copper kettles');
+    await shot(page, '20-change-password');
+    // Reflow (WCAG 1.4.10) for the new page, with the strength meter and error summary present.
+    await page.setViewportSize({ width: 320, height: 720 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await shot(page, '21-change-password-320px');
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole('button', { name: 'Save and continue' }).click();
+    await page.getByRole('heading', { level: 1, name: 'Set up two-step verification' }).waitFor();
+    await page.getByRole('img', { name: /QR code/ }).waitFor();
+    await shot(page, '22-enrolment');
+    expect(problems).toEqual([]);
+    await page.close();
+  });
+
+  it('a tampered PDF shows the page-check warning and the forensics flags', async () => {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+    const problems = collectProblems(page);
+    await page.goto(`${base}/login`);
+    await page.getByLabel('Username').fill('clerk.dan');
+    await page.getByLabel('Password', { exact: true }).fill('paycheck-demo');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('6-digit code').fill('975310');
+    await page.getByRole('button', { name: 'Verify and sign in' }).click();
+    await page.getByRole('link', { name: 'BWC-0311' }).click();
+    await page.getByText('What this PDF displays differs from its hidden text').waitFor();
+    await shot(page, '23-tampered-overview');
+    await page.getByRole('tab', { name: /Document forensics/ }).click();
+    await page.getByText('Text differs from what the page shows').waitFor();
+    await shot(page, '24-tampered-forensics');
+    await page.getByRole('link', { name: 'Review extraction' }).click();
+    await page.getByRole('heading', { level: 1, name: 'Review the extracted fields' }).waitFor();
+    await page.locator('.page-viewer__image').waitFor();
+    await shot(page, '25-tampered-review');
+    expect(problems).toEqual([]);
+    await page.close();
+  });
+
   it('reflows at 320 CSS px without page-level horizontal scrolling (WCAG 1.4.10)', async () => {
     const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
     await page.goto(`${base}/login`);
@@ -154,6 +203,7 @@ describe('dev server with the mock API', () => {
   it('keyboard focus is visible (outline drawn on the focused control)', async () => {
     const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
     await page.goto(`${base}/login`);
+    await page.getByRole('heading', { level: 1, name: 'Sign in to PayCheck' }).waitFor();
     await page.keyboard.press('Tab');
     const skip = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement;

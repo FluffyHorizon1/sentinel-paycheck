@@ -12,6 +12,7 @@ import { api } from '../../api/endpoints';
 import type { MfaEnrolment } from '../../api/types';
 import { homePathFor, safeReturnPath } from '../../app/access';
 import { useSession } from '../../auth/session';
+import { SignInTimeLimit } from '../../auth/SignInTimeLimit';
 import { useAnnounce } from '../../components/Announcer';
 import { ErrorAlert, Loading } from '../../components/Feedback';
 import { ErrorSummary, TotpField } from '../../components/Form';
@@ -180,6 +181,9 @@ export function MfaPage() {
 
   if (!ready) return <Loading label="Checking your session…" />;
   if (session.stage === 'anonymous') return <Navigate to="/login" replace state={location.state as unknown} />;
+  if (session.stage === 'password_change_required') {
+    return <Navigate to="/change-password" replace state={location.state as unknown} />;
+  }
   // Once the server reports mfa_verified (after verify or enrolment) the router takes the user onward.
   if (session.stage === 'mfa_verified') {
     return <Navigate to={returnPathFrom(location.state) ?? homePathFor(roles)} replace />;
@@ -195,24 +199,26 @@ export function MfaPage() {
       <p className="auth-card__lede">
         Step 2 of 2{session.user ? ` for ${session.user.display_name}` : ''}.{' '}
         {enrolling
-          ? 'Your account needs an authenticator app before you can continue. This also creates your personal approval signing key.'
+          ? 'Your account needs an authenticator app before you can continue.'
           : 'Enter the 6-digit code from your authenticator app.'}
       </p>
-      {enrolling ? (
-        <Enrolment
-          onConfirm={async (code) => {
-            await confirmEnrolment(code);
-          }}
-        />
-      ) : (
-        <CodeForm
-          idPrefix="mfa-verify"
-          submitLabel="Verify and sign in"
-          onSubmit={async (code) => {
-            await verifyMfa(code);
-          }}
-        />
-      )}
+      <SignInTimeLimit>
+        {enrolling ? (
+          <Enrolment
+            onConfirm={async (code) => {
+              await confirmEnrolment(code);
+            }}
+          />
+        ) : (
+          <CodeForm
+            idPrefix="mfa-verify"
+            submitLabel="Verify and sign in"
+            onSubmit={async (code) => {
+              await verifyMfa(code);
+            }}
+          />
+        )}
+      </SignInTimeLimit>
       <p className="auth-card__footnote">
         Not you, or lost your device?{' '}
         <button

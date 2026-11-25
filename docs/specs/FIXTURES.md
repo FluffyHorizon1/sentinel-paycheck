@@ -27,6 +27,12 @@ Resolution semantics (implemented by `paycheck.provenance.dns.FixtureResolver`):
 and compared without a trailing dot; a name absent from `records` → `nxdomain`; present but without the
 requested type → `nodata`; listed in `servfail` → `servfail`. TXT values are the already-joined strings.
 
+The generated zone holds every supplier, attacker and infrastructure name the corpus uses. Names are lower-case
+and IDNs appear as A-labels (`xn--…`). A name may carry several TXT values: SPF next to verification tokens,
+and one supplier (S018) deliberately publishes two `v=spf1` records, which RFC 7208 makes a `permerror`.
+Callers must select records by their `v=spf1` / `v=DKIM1` / `v=DMARC1` prefix. DKIM keys are `k=rsa` (1024 or
+2048 bit) or `k=ed25519`. The `servfail` entry is a placeholder that no message references.
+
 ## `data/fixtures/domain_registry.json`
 
 ```json
@@ -35,6 +41,12 @@ requested type → `nodata`; listed in `servfail` → `servfail`. TXT values are
 ```
 
 Domain age is computed relative to the email's arrival time (`now` passed by the caller), never wall-clock.
+
+Keys are **registrable domains**: the Public Suffix List eTLD+1 (ICANN section, from tldextract's bundled
+snapshot), with IDNs as lower-case A-labels. Look up the exact From domain first, then its organisational
+domain, as `paycheck.provenance.registry.FixtureRegistry` does. For example the subdomain-embedding lookalike
+`hollinsrowe.co.uk.pay-remit.com` resolves via `pay-remit.com`. `.example` infrastructure hosts have no
+registrable domain and are not listed (age unknown).
 
 ## `data/fixtures/ledger_seed.json`
 
@@ -67,6 +79,34 @@ Domain age is computed relative to the email's arrival time (`now` passed by the
 `history` rows are loaded as `HISTORICAL_IMPORT` invoices (state `BATCHED`, owner role only) so behavioural
 features have a baseline before the first corpus invoice arrives.
 
+Additive keys (consumers must ignore keys they do not use; none of the keys above is renamed or retyped):
+
+* `client.domain`, and a top-level `generator` object (`version`, `format`, `seed`).
+* `profile.dmarc` is `null` when the supplier publishes **no** DMARC record, so DMARC evaluates to `none`.
+  Otherwise it is `none`, `quarantine` or `reject`.
+* `profile.next_invoice_seq` is the first sequence number not used by `history`. Suppliers also bill other
+  customers, so later numbers have gaps. S001 restarts at `INV-0001` after switching accounting software
+  mid-corpus.
+* Further `profile` keys:
+
+| key | meaning |
+|---|---|
+| `cadence` | `weekly`, `fortnightly`, `monthly`, `quarterly`, `annual` or `ad_hoc` (`cadence_days` is the nominal or mean interval) |
+| `invoice_seq_width` | zero-padding width of the sequence number |
+| `sector`, `town` | descriptive only |
+| `vat_mode` | `standard`, `exempt`, `mixed` or `none` (`none`: `vat_number` is `null` and invoices carry no VAT) |
+| `payment_terms_days` | due date = invoice date + this many days |
+| `onboarded_on` | ISO date for suppliers onboarded mid-corpus (their `history` is empty), else `null` |
+| `dkim_algorithm`, `dkim_key_bits` | `rsa-sha256` (1024/2048) or `ed25519-sha256` (256) |
+| `dkim_secondary_selector` | RSA companion selector of an Ed25519 dual-signer (RFC 8463 section 6), else `null` |
+| `mail_infrastructure` | `own`, `officesuite` or `esp`: how the supplier's mail reaches the boundary MTA |
+| `spf` | the SPF record published at the sending domain |
+| `pdf_creator` | `/Creator` written alongside `pdf_producer` |
+
+`mandates` is the state at the start of the corpus. Suppliers onboarded mid-corpus have one mandate activated
+on `onboarded_on` (inside the window), and none of their invoices precede it. Genuine bank changes inside the
+window are created by the replay from `CONFIRMED` callbacks, not seeded.
+
 ## `data/corpus/manifest.jsonl`
 
 One JSON object per invoice, ordered by `submitted_at`:
@@ -87,7 +127,72 @@ One JSON object per invoice, ordered by `submitted_at`:
 * `callback_outcome` is what the *genuine supplier* would say if phoned on the number on file
   (`CONFIRMED` for genuine changes, `DENIED` for fraudulent ones). The replay tool uses it to simulate the
   human workflow so the ledger evolves realistically (genuine mandate changes get activated).
-* `truth` is the ground truth used to score extraction accuracy (per-field exact match).
+* `truth` is the ground truth used to score extraction accuracy (per-field exact match). Additive keys:
+  * `due_date`: ISO date or `null`.
+  * `account_name`: as printed.
+  * `phone`: E.164, the number printed on the invoice, which may not be a number on file.
+  * `company_number`: `null` for sole traders.
+  * `supplier_name`: legal name; sole traders print `Name t/a Trading Name`.
+  * `currency`: always `GBP`.
+
+  `truth` holds the **visibly printed** values. For an F4 overlay those are the overlaid values. A stale IBAN
+  left in place (some F3 and F4 rows) is recorded as printed even though it contradicts the sort code and
+  account. `bank_changed` compares the printed payee with the mandate active at `submitted_at`, assuming the
+  replay activates `CONFIRMED` genuine changes (one working day after the invoice) and rejects `DENIED` ones.
+* `email_sha256` is `null` exactly when `email` is; `notes` may be an empty string. Scenario names per class are
+  listed in `tools/corpus/README.md` and counted in `CORPUS_CARD.md`.
+* **One document can carry two labels.** F5 includes resubmissions of "the same PDF bytes later" (scenario
+  `duplicate_same_bytes`, 5 rows at n = 1,000). Their `document_sha256` equals that of an earlier **BENIGN**
+  row: the first submission was genuine, the resubmission is fraud. A label belongs to the *submission* (the
+  manifest row), not to the bytes. So key labels by manifest `id` (`paycheck.ml.datasets.labels_by_manifest_id`,
+  or `labels_for_invoices` with the replay's manifest-id → invoice-id map), never by document hash: hash-keyed
+  `labels_from_manifest` rejects this manifest by design. Ingestion must likewise accept a second upload of a
+  file that is already stored (`stored_file.sha256` is UNIQUE).
+
+## Other files in `data/corpus/`
+
+`documents/INV-nnnn.{pdf,png,jpg}` and `emails/INV-nnnn.eml`. The attachment of each `.eml` is byte-identical to
+the row's document. `CORPUS_CARD.md` is the datasheet. `SHA256SUMS` covers every corpus file plus the three
+fixtures (`sha256sum -c SHA256SUMS` inside `data/corpus`). `data/corpus/` is git-ignored and regenerated
+with `make corpus`. The DKIM keys in `data/fixtures/keys/` are TEST-ONLY material, committed so that
+regeneration is byte-identical.
+
+`expectations.jsonl` has one object per manifest row, joined on `id`. It records **generator intent that the
+validator has re-verified** against the bytes and `dns_zone.json` (`python -m tools.corpus.validate data`):
+
+```json
+{"id": "INV-0001",
+ "email": {"route": "direct", "from_domain": "…", "mail_from_domain": "…", "client_ip": "192.0.2.10",
+           "helo": "…", "spf": "pass", "dkim": [{"d": "…", "s": "…", "a": "rsa-sha256", "result": "pass"}],
+           "dkim_aligned_pass": true, "dmarc": "pass", "dmarc_policy": "reject", "reply_to_domain": null,
+           "untrusted_auth_results": 0, "size_bytes": 6986},
+ "document": {"media_type": "application/pdf", "producer": "Xero", "text_layer": true, "incremental_updates": 0,
+              "scan": null, "tamper": null, "form_fields": [], "duplicate_of": null, "iban_consistent": null,
+              "vat_valid": true, "phone_on_file": true},
+ "behaviour": {"mule_group": null, "off_hours": false, "reference": null, "split_pair": false}}
+```
+
+* `email` is `null` for uploads.
+* `email.route` is one of `direct`, `forward`, `gateway` (disclaimer appended after signing), `list` (Subject
+  tagged after signing), `lookalike` or `spoof`. F1 rows add `email.lookalike` (`domain`, `registrable`,
+  `reference_domain`, `technique`, `registered_on`). F2 rows with a lookalike Reply-To add
+  `email.reply_to_lookalike`.
+* `dkim` lists the signatures topmost first; `dmarc_policy` is `null` when there is no record.
+* `document.tamper` (F4) names the changed fields, the original and editor producers, and the original sort
+  code and account (present in the first revision).
+* `behaviour.reference` is the id of the genuine invoice that a reply, update or duplicate refers to.
+
+**Use it only to regression-test components** (`paycheck.provenance.analyse_message` agrees on all 920 messages
+of the n = 1,000 corpus). It is never model input: like `scenario` and `notes`, it would leak the label.
+
+## Email conventions
+
+`Return-Path:` (the envelope sender) is the first field. The topmost `Received:` is written by
+`mx.harbourside-accounts.example` in Postfix form: `from <HELO> (<rDNS|unknown> [<ip>|IPv6:<ip6>]) by
+mx.harbourside-accounts.example (Postfix) with ESMTP[S] id <qid> … for <accounts.payable@harbourside-accounts.example>;
+<date>`. In the corpus the boundary MTA adds **no** `Authentication-Results`, so every such field in a corpus
+message is untrusted and must be ignored (RFC 8601 section 5). That includes forwarders' fields and
+attacker-injected ones that claim this authserv-id (F2).
 
 ## Invoice document conventions (what the parser must handle)
 

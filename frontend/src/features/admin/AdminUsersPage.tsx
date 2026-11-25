@@ -129,7 +129,7 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
       <PasswordField
         id="new-user-password"
         label="Initial password"
-        hint="Give it to the person through a separate channel. They set up their authenticator on first sign-in."
+        hint="Give it to the person through a separate channel. At first sign-in they must replace it with a password of their own, then set up their authenticator."
         autoComplete="new-password"
         value={password}
         error={errors.password}

@@ -7,20 +7,27 @@ invisible text (render mode 3), a white box or image pasted over the original, o
 reverse also works for amounts: the approver sees GBP 1,000 while the extracted (and paid) figure is 10,000.
 
 Defence: every text-layer value of a *money-moving* field (sort code, account number, IBAN, total) is
-cropped from the PDFium rendering at >= 300 DPI and OCR'd; all crops go to tesseract in one strip (one process
-start, ~0.2-0.4 s). Outcomes per field:
+cropped from the PDFium rendering and OCR'd; all crops go to tesseract in one strip (one process start,
+~0.2-0.4 s). Each crop is rendered at the resolution that makes its text ~34 px tall (tesseract's LSTM is
+most reliable around that size; at a fixed 300-400 DPI an 11 pt bold total is ~50-60 px and was misread on
+the corpus, e.g. "2,519.82" -> "2,919.82"). Outcomes per field:
 
 * **verified** - OCR of the crop parses to the same value: uncertainty is halved (independent evidence).
 * **hidden candidate** - the chosen value is not visible but a competing text-layer value for the same field is:
   the visible one wins and ``text-layer-hidden-candidate:<field>`` is reported (overlay tampering).
-* **override** - the crop shows a *different* valid value: the visible value replaces the text-layer value
-  (``source="ocr"``), and ``text-layer-visual-mismatch:<field>`` plus risk flag
-  ``text-layer-visual-mismatch`` are reported. What the human sees is what the system checks.
-* **unconfirmed** - nothing parseable is visible there: confidence is capped at 0.3 and
+* **override** - when the strip read disagrees, two confirmation reads of that crop alone follow (single-line
+  segmentation, text rendered ~30 px and ~44 px tall). If any of the three reads equals the text layer the field
+  is *verified*; the visible value replaces the text-layer value only when **at least two of the three reads
+  agree** on the same different valid value (``source="ocr"``, ``text-layer-visual-mismatch:<field>``, risk flag
+  ``text-layer-visual-mismatch``). What the human sees is what the system checks. The vote exists because sort
+  codes, account numbers and amounts have no check digits: a single OCR misread (Times "77" read as "71" at
+  some scales) of a genuine invoice must not be able to raise a tampering alarm.
+* **unconfirmed** - otherwise (reads disagree, or nothing parseable is visible): confidence is capped at 0.3 and
   ``text-layer-not-visible:<field>`` is reported, so ``OCR_LOW_CONFIDENCE`` forces an eyes-on check.
 
-When tesseract is unavailable the check is skipped with ``visual-check-unavailable`` and confidences are
-reduced by 10 %.
+Each outcome is also reported structurally in ``ExtractedField.visual_check``. When tesseract is unavailable the
+check is skipped (``visual_check="skipped"``, warning ``visual-check-unavailable``) and confidences are reduced
+by 10 %.
 """
 
 from __future__ import annotations
@@ -40,7 +47,10 @@ if TYPE_CHECKING:  # pragma: no cover
 
 F = FieldName
 VERIFIED_FIELDS: Final = (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN, F.TOTAL_AMOUNT)
-CROP_DPI: Final = 300
+STRIP_TEXT_PX: Final = 34  # rendered text height for the strip read
+CONFIRM_TEXT_PX: Final = (30, 44)  # rendered text heights for the confirmation reads
+MIN_CROP_DPI: Final = 100
+MAX_CROP_DPI: Final = 600
 UNCONFIRMED_CAP: Final = 0.3
 OVERRIDE_FACTOR: Final = 0.8
 
@@ -52,7 +62,16 @@ class VisualOutcome:
     risk_flags: tuple[str, ...]
 
 
-def _crop(page: pdfium.PdfPage, cand: Candidate, dpi: int) -> Image.Image | None:
+def _halve(confidence: float) -> float:
+    return 1.0 - (1.0 - confidence) * 0.5
+
+
+def _dpi_for(cand: Candidate, text_px: float) -> float:
+    height_pt = max(cand.box[3] - cand.box[1], 1.0)
+    return max(MIN_CROP_DPI, min(MAX_CROP_DPI, text_px * 72.0 / height_pt))
+
+
+def _crop(page: pdfium.PdfPage, cand: Candidate, dpi: float) -> Image.Image | None:
     width, height = page.get_size()
     if abs(width - cand.page_width) > 1.0 or abs(height - cand.page_height) > 1.0:
         return None  # text-layer and render geometry disagree (e.g. CropBox != MediaBox): do not guess
@@ -93,19 +112,65 @@ def _visible_value(name: FieldName, text: str) -> str | None:
     return None
 
 
+def _parse_visible(name: FieldName, text: str) -> vp.Parsed | None:
+    for attempt in (text, text.partition(" ")[2]):
+        parsed = PARSERS[name](attempt, ocr=True) if attempt else None
+        if parsed is not None and parsed.validation == "valid":
+            return parsed
+    return None
+
+
+def _confirmation_reads(doc: pdfium.PdfDocument, cand: Candidate, deadline: float) -> list[tuple[str, float]]:
+    """Independent reads of one crop alone, at other text sizes, with single-line segmentation."""
+    reads: list[tuple[str, float]] = []
+    for text_px in CONFIRM_TEXT_PX:
+        image = _crop(doc[cand.page], cand, _dpi_for(cand, text_px))
+        if image is None:
+            continue
+        try:
+            reads.append(ocr.ocr_line(image, deadline=deadline))
+        except (ocr.OcrFailed, ocr.OcrUnavailable):
+            continue
+    return reads
+
+
+def _edit_distance_at_most_one(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = j = edits = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+            continue
+        edits += 1
+        if edits > 1:
+            return False
+        if len(a) == len(b):
+            i += 1
+        j += 1
+    return edits + (len(b) - j) + (len(a) - i) <= 1
+
+
 def _same(name: FieldName, cand: Candidate, text: str) -> bool:
     visible = _visible_value(name, text)
     if visible is not None:
         return visible == cand.value
     if name is F.IBAN:
-        return re.sub(r"[^A-Z0-9]", "", text.upper()) == cand.value
+        # One OCR edit (e.g. "GB07" read "GBO07") is tolerated for IBANs only: ISO 7064 MOD 97-10 rejects every
+        # single substitution and an insertion/deletion breaks the registry length, so no *other valid* IBAN lies
+        # within one edit of the printed one. Sort codes, accounts and amounts have no check digits: exact only.
+        compact = re.sub(r"[^A-Z0-9]", "", text.upper())
+        return _edit_distance_at_most_one(compact[: len(cand.value) + 1], cand.value)
     digits = re.sub(r"\D", "", vp.repair_digits(text.replace(" ", "")))
     return bool(digits) and digits == re.sub(r"\D", "", cand.value)
 
 
-def verify(
-    doc: pdfium.PdfDocument, selections: dict[FieldName, Selection], *, deadline: float, dpi: int = CROP_DPI
-) -> VisualOutcome:
+def verify(doc: pdfium.PdfDocument, selections: dict[FieldName, Selection], *, deadline: float) -> VisualOutcome:
     jobs: list[tuple[FieldName, Candidate]] = []
     for name in VERIFIED_FIELDS:
         sel = selections.get(name)
@@ -119,27 +184,29 @@ def verify(
     warnings: list[str] = []
     flags: list[str] = []
     if not ocr.available():
-        for name, _ in jobs:
+        for name in {name for name, _ in jobs}:
             sel = out[name]
-            out[name] = replace(sel, confidence=sel.confidence * 0.9, notes=(*sel.notes, "visual-unavailable"))
+            out[name] = replace(sel, confidence=sel.confidence * 0.9, notes=(*sel.notes, "visual-unavailable"), visual="skipped")
         return VisualOutcome(out, ("visual-check-unavailable",), ())
     crops: list[Image.Image] = []
     usable: list[tuple[FieldName, Candidate]] = []
     for name, cand in jobs:
-        image = _crop(doc[cand.page], cand, dpi)
+        image = _crop(doc[cand.page], cand, _dpi_for(cand, STRIP_TEXT_PX))
         if image is None:
             if cand is out[name].best:
                 warnings.append(f"visual-check-skipped:{name.value}")
                 sel = out[name]
-                out[name] = replace(sel, confidence=sel.confidence * 0.8, notes=(*sel.notes, "visual-skipped"))
+                out[name] = replace(sel, confidence=sel.confidence * 0.8, notes=(*sel.notes, "visual-skipped"), visual="skipped")
             continue
         crops.append(image)
         usable.append((name, cand))
     try:
         texts = ocr.ocr_crops(crops, deadline=deadline)
     except (ocr.OcrFailed, ocr.OcrUnavailable):
-        texts = [("", 0.0)] * len(crops)
-        warnings.append("visual-check-unavailable")
+        for name in {name for name, _ in usable}:
+            sel = out[name]
+            out[name] = replace(sel, confidence=sel.confidence * 0.9, notes=(*sel.notes, "visual-unavailable"), visual="skipped")
+        return VisualOutcome(out, (*warnings, "visual-check-unavailable"), ())
     seen: dict[FieldName, list[tuple[Candidate, str, float]]] = {}
     for (name, cand), (text, conf) in zip(usable, texts, strict=True):
         seen.setdefault(name, []).append((cand, text, conf))
@@ -150,29 +217,40 @@ def verify(
             continue
         text, conf = best_result
         if _same(name, sel.best, text):
-            out[name] = replace(sel, confidence=1.0 - (1.0 - sel.confidence) * 0.5, notes=(*sel.notes, "visual-verified"))
+            out[name] = replace(sel, confidence=_halve(sel.confidence), notes=(*sel.notes, "visual-verified"), visual="verified")
             continue
         visible_alt = next((cand for cand, t, _ in results if cand is not sel.best and _same(name, cand, t)), None)
         if visible_alt is not None:
             others = tuple(c for c in (sel.best, *sel.alternatives) if c is not visible_alt)
-            out[name] = Selection(best=visible_alt, confidence=visible_alt.score * 0.8, alternatives=others,
-                                  ambiguity=1.0, notes=("visual-verified", "hidden-candidate-rejected"))
+            out[name] = Selection(best=visible_alt, confidence=visible_alt.score * 0.8, alternatives=others, ambiguity=1.0,
+                                  notes=("visual-verified", "hidden-candidate-rejected"), visual="hidden-candidate")
             warnings.append(f"text-layer-hidden-candidate:{name.value}")
             flags.append("hidden-text")
             continue
-        visible = _visible_value(name, text)
-        if visible is not None and visible != sel.best.value:
-            parsed = PARSERS[name](text, ocr=True) or PARSERS[name](text.partition(" ")[2], ocr=True)
+        reads = [(text, conf), *_confirmation_reads(doc, sel.best, deadline)]
+        if any(_same(name, sel.best, read) for read, _ in reads[1:]):  # the strip read was the misread
+            out[name] = replace(sel, confidence=_halve(sel.confidence), notes=(*sel.notes, "visual-verified"), visual="verified")
+            continue
+        votes: dict[str, list[tuple[str, float]]] = {}
+        for read, read_conf in reads:
+            seen_value = _visible_value(name, read)
+            if seen_value is not None and seen_value != sel.best.value:
+                votes.setdefault(seen_value, []).append((read, read_conf))
+        winner = max(votes.items(), key=lambda kv: len(kv[1]), default=None)
+        if winner is not None and len(winner[1]) >= 2:
+            visible_value, supporting = winner
+            parsed = _parse_visible(name, supporting[0][0])
             if parsed is None:  # pragma: no cover - _visible_value just parsed the same text
                 continue
-            override = replace(sel.best, value=visible, raw=text[:512], validation=parsed.validation, detail=parsed.detail,
-                               repaired=parsed.repaired, currency=parsed.currency or sel.best.currency, source="ocr",
-                               word_confidence=conf, origin="visual")
+            override = replace(sel.best, value=visible_value, raw=supporting[0][0][:512], validation=parsed.validation,
+                               detail=parsed.detail, repaired=parsed.repaired, currency=parsed.currency or sel.best.currency,
+                               source="ocr", word_confidence=min(c for _, c in supporting), origin="visual")
             out[name] = Selection(best=override, confidence=override.score * OVERRIDE_FACTOR, alternatives=(sel.best,),
-                                  ambiguity=1.0, notes=("visual-override",))
+                                  ambiguity=1.0, notes=("visual-override",), visual="override")
             warnings.append(f"text-layer-visual-mismatch:{name.value}")
             flags.append("text-layer-visual-mismatch")
             continue
-        out[name] = replace(sel, confidence=min(sel.confidence, UNCONFIRMED_CAP), notes=(*sel.notes, "visual-unconfirmed"))
+        out[name] = replace(sel, confidence=min(sel.confidence, UNCONFIRMED_CAP), notes=(*sel.notes, "visual-unconfirmed"),
+                            visual="unconfirmed")
         warnings.append(f"text-layer-not-visible:{name.value}")
     return VisualOutcome(out, tuple(warnings), tuple(dict.fromkeys(flags)))

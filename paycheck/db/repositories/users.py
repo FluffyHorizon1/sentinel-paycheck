@@ -15,7 +15,7 @@ from paycheck.db.repositories import execute, fetch_all, fetch_one
 _USER_COLUMNS = sql.SQL(
     """
     u.user_id, u.public_id::text AS public_id, u.username, u.display_name, u.password_hash,
-    u.password_changed_at, u.is_active, u.failed_login_count, u.locked_until, u.created_at,
+    u.password_changed_at, u.is_active, u.failed_login_count, u.locked_until, u.created_at, u.must_change_password,
     COALESCE((SELECT array_agg(r.role_code ORDER BY r.role_code) FROM user_role r WHERE r.user_id = u.user_id),
              '{}'::text[]) AS roles,
     EXISTS (SELECT 1 FROM mfa_totp m WHERE m.user_id = u.user_id AND m.confirmed_at IS NOT NULL) AS mfa_enrolled
@@ -41,6 +41,7 @@ class UserRecord:
     created_at: datetime
     roles: frozenset[Role]
     mfa_enrolled: bool
+    must_change_password: bool = False  # administrator-set password: must be replaced at the next login
 
     def is_locked(self, now: datetime) -> bool:
         return self.locked_until is not None and self.locked_until > now
@@ -66,6 +67,7 @@ def _record(row: dict[str, Any] | None) -> UserRecord | None:
         created_at=row["created_at"],
         roles=roles,
         mfa_enrolled=row["mfa_enrolled"],
+        must_change_password=row["must_change_password"],
     )
 
 
@@ -103,12 +105,13 @@ def insert(
     password_hash: str,
     created_by: int | None,
     now: datetime,
+    must_change_password: bool,
 ) -> int:
     row = fetch_one(
         conn,
-        "INSERT INTO app_user (username, display_name, password_hash, password_changed_at, created_at, created_by) "
-        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING user_id",
-        (username, display_name, password_hash, now, now, created_by),
+        "INSERT INTO app_user (username, display_name, password_hash, password_changed_at, created_at, created_by, "
+        "must_change_password) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING user_id",
+        (username, display_name, password_hash, now, now, created_by, must_change_password),
     )
     if row is None:  # pragma: no cover - INSERT ... RETURNING always yields a row
         raise RuntimeError("user insert returned no row")
@@ -137,6 +140,10 @@ def set_password_hash(conn: psycopg.Connection[Any], user_id: int, password_hash
             "UPDATE app_user SET password_hash = %s, password_changed_at = %s WHERE user_id = %s",
             (password_hash, changed_at, user_id),
         )
+
+
+def set_must_change_password(conn: psycopg.Connection[Any], user_id: int, required: bool) -> None:
+    execute(conn, "UPDATE app_user SET must_change_password = %s WHERE user_id = %s", (required, user_id))
 
 
 def set_active(conn: psycopg.Connection[Any], user_id: int, active: bool) -> None:

@@ -109,8 +109,12 @@ def dmarc(**overrides: Any) -> DmarcOutcome:
     return DmarcOutcome(**values)
 
 
-def field(name: FieldName, value: str, confidence: float = 0.99, source: str = "text-layer") -> ExtractedField:
-    return ExtractedField(name=name, value=value, raw=value, confidence=confidence, source=source)  # type: ignore[arg-type]
+def field(
+    name: FieldName, value: str, confidence: float = 0.99, source: str = "text-layer", validation: str = "unchecked"
+) -> ExtractedField:
+    return ExtractedField(
+        name=name, value=value, raw=value, confidence=confidence, source=source, validation=validation  # type: ignore[arg-type]
+    )
 
 
 def default_fields() -> dict[FieldName, ExtractedField]:

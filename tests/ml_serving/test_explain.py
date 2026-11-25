@@ -14,12 +14,26 @@ from paycheck.ml.explain import BINARY_FEATURES, POLARITY, format_value, model_r
 from paycheck.ml.serving import load_model_bundle
 
 
-def test_polarity_table_covers_every_reason_bearing_feature() -> None:
-    with_reason = {spec.name for spec in FEATURE_SPECS if spec.reason is not None}
-    assert set(POLARITY) == with_reason
+def test_polarity_and_binary_come_from_the_contract() -> None:
+    assert dict(POLARITY) == {spec.name: spec.risk_polarity for spec in FEATURE_SPECS}
+    assert {spec.name for spec in FEATURE_SPECS if spec.binary} == BINARY_FEATURES
     assert set(FEATURE_NAMES) >= BINARY_FEATURES
-    assert {"spf_fail", "dkim_present", "bank_details_changed", "weekend"} <= BINARY_FEATURES
+    assert POLARITY["dkim_present"] == "low" and POLARITY["sender_domain_known"] == "low"
+    assert POLARITY["pdf_visual_mismatch"] == "high" and POLARITY["bank_details_invalid"] == "high"
+    assert {"spf_fail", "dkim_present", "pdf_visual_mismatch", "bank_details_invalid", "weekend"} <= BINARY_FEATURES
     assert "lookalike_score" not in BINARY_FEATURES and "extraction_min_conf" not in BINARY_FEATURES
+    # The guard needs a definite risky state for every reason-bearing 0/1 indicator.
+    for spec in FEATURE_SPECS:
+        if spec.reason is not None and spec.binary:
+            assert spec.risk_polarity in ("high", "low"), spec.name
+
+
+def test_new_document_features_are_guarded() -> None:
+    contributions = {"pdf_visual_mismatch": 0.4, "bank_details_invalid": 0.3}
+    assert model_reasons(contributions, support.vector()) == ()  # both indicators are 0: nothing to report
+    reasons = model_reasons(contributions, support.vector(pdf_visual_mismatch=1, bank_details_invalid=1))
+    assert [r.code for r in reasons] == [ReasonCode.PDF_VISUAL_MISMATCH, ReasonCode.BANK_DETAILS_INVALID]
+    assert reasons[0].detail == "pdf_visual_mismatch=1 (+0.4)"
 
 
 def test_positive_contributions_only_and_detail_format() -> None:

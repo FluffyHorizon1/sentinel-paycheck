@@ -9,8 +9,8 @@
   500 handler) and the uniform exception handlers of :mod:`paycheck.api.errors`;
 * every router listed in :data:`paycheck.api.routes.ROUTERS`, mounted under ``/api``;
 * ``GET /api/health`` (no database details);
-* the React build from ``frontend/dist`` (when present) at ``/`` with an SPA fallback that never shadows
-  ``/api`` - unknown ``/api`` paths stay JSON ``404``;
+* the React build from ``frontend/dist`` (when present) at ``/`` with an SPA fallback route that never matches
+  ``/api`` paths - API routes always win and unknown ``/api`` paths stay JSON ``404``;
 * OpenAPI (``/api/openapi.json``) and Swagger UI (``/api/docs``) only when ``settings.env != "prod"``
   (ASVS 14.3.2).
 
@@ -27,8 +27,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
+from starlette.routing import Match, Route
+from starlette.types import Scope
 
 from paycheck import __version__
 from paycheck.api.deps import verify_route_guards
@@ -39,7 +41,7 @@ from paycheck.auth.clock import Clock
 from paycheck.auth.core import SecurityCore
 from paycheck.config import Settings, get_settings
 from paycheck.db import Database
-from paycheck.errors import ConfigurationError, NotFound
+from paycheck.errors import ConfigurationError
 
 DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 DOCS_URL = "/api/docs"
@@ -100,6 +102,7 @@ def create_app(
         SecurityMiddleware,
         settings=settings,
         docs_paths=frozenset({DOCS_URL}) if docs_enabled else frozenset(),
+        trusted_proxies=core.trusted_proxies,
     )
 
     @app.get("/api/health", include_in_schema=False)
@@ -114,21 +117,31 @@ def create_app(
     return app
 
 
+class _SpaRoute(Route):
+    """Catch-all for the single-page application that *never matches* ``/api`` or ``/api/...``: API paths keep
+    routing to API routes (including routes registered after this one) and unknown API paths stay JSON ``404``."""
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        path = str(scope.get("path", ""))
+        if path == "/api" or path.startswith("/api/"):
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
 def _mount_frontend(app: FastAPI, dist: Path) -> None:
-    """Serve the SPA build: real files under ``dist`` by path, everything else -> ``index.html``.
+    """Serve the SPA build: real files under ``dist`` by path, every other non-API path -> ``index.html``.
 
     Path traversal is impossible: the requested path is resolved and must stay inside ``dist``; dot-files and
-    directories are never served. ``/api`` and ``/api/...`` are always answered with JSON ``404`` here.
+    dot-directories are never served. Hashed Vite bundles under ``assets/`` are cacheable, everything else
+    ``no-cache``. Only mounted when ``dist/index.html`` exists.
     """
     index = dist / "index.html"
     if not index.is_file():
         return
     root = dist.resolve()
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def spa(full_path: str) -> FileResponse:
-        if full_path == "api" or full_path.startswith("api/"):
-            raise NotFound()
+    async def spa(request: Request) -> FileResponse:
+        full_path = str(request.path_params.get("full_path", ""))
         if full_path and not any(part.startswith(".") for part in Path(full_path).parts):
             candidate = (root / full_path).resolve()
             if candidate.is_file() and candidate.is_relative_to(root):
@@ -136,3 +149,5 @@ def _mount_frontend(app: FastAPI, dist: Path) -> None:
                 cache = "public, max-age=31536000, immutable" if immutable else "no-cache"
                 return FileResponse(candidate, headers={"Cache-Control": cache})
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+    app.router.routes.append(_SpaRoute("/{full_path:path}", endpoint=spa, methods=["GET"], include_in_schema=False))

@@ -19,7 +19,7 @@ import { Tabs } from '../../components/Tabs';
 import { CONFLICT_MESSAGE, errorCode, isConflict } from '../../lib/errors';
 import { formatDateTime, formatMoney } from '../../lib/format';
 import { useApi, usePageTitle } from '../../lib/hooks';
-import { ACTION_LABELS, STATE_DESCRIPTIONS } from '../../lib/labels';
+import { ACTION_LABELS, STATE_DESCRIPTIONS, VISUAL_MISMATCH_FLAGS } from '../../lib/labels';
 import { AuditEventsTable } from '../audit/AuditEventsTable';
 import { ApprovalDialog } from './ApprovalDialog';
 import { CallbackDialog } from './CallbackDialog';
@@ -31,6 +31,7 @@ import { OverviewTab } from './OverviewTab';
 import { RejectDialog } from './RejectDialog';
 import { RevealBanner, RevealDialog } from './RevealControls';
 import { mergeRevealedFields, useReveal } from './useReveal';
+import { contradictsPage } from './VisualCheck';
 
 const TAB_KEYS = ['overview', 'mandate', 'email', 'forensics', 'audit'] as const;
 type TabKey = (typeof TAB_KEYS)[number];
@@ -220,7 +221,12 @@ export function InvoicePage() {
   const fields = mergeRevealedFields(invoice.fields, reveal.revealed);
   const diff = reveal.revealed ? reveal.revealed.response.mandate_diff : invoice.mandate_diff;
   const emailBadge = invoice.email.lookalike ? 'Lookalike' : invoice.email.present ? (invoice.email.findings.length > 0 ? String(invoice.email.findings.length) : undefined) : 'None';
-  const documentBadge = invoice.document && (invoice.document.active_content || invoice.document.incremental_updates > 0) ? 'Check' : undefined;
+  const pageContradicted = fields.some(contradictsPage);
+  const documentBadge =
+    invoice.document &&
+    (invoice.document.active_content || invoice.document.incremental_updates > 0 || pageContradicted || invoice.document.risk_flags.some((flag) => VISUAL_MISMATCH_FLAGS.has(flag)))
+      ? 'Check'
+      : undefined;
 
   return (
     <>
@@ -234,6 +240,7 @@ export function InvoicePage() {
             <BandBadge band={invoice.risk_band} score={invoice.risk_score} />
             {invoice.hold_required ? <FlagBadge icon="pause" label="Payment hold" tone="danger" /> : null}
             {invoice.bank_details_changed ? <FlagBadge icon="flag" label="Bank details changed" tone="danger" /> : null}
+            {pageContradicted ? <FlagBadge icon="octagon" label="Page differs from PDF text" tone="danger" /> : null}
           </div>
         }
       />
@@ -298,7 +305,7 @@ export function InvoicePage() {
         {tab === 'audit' ? <InvoiceAudit id={invoice.id} /> : null}
       </Tabs>
 
-      {modal === 'callback' ? <CallbackDialog invoice={invoice} {...handlers} /> : null}
+      {modal === 'callback' ? <CallbackDialog invoice={invoice} reveal={reveal} {...handlers} /> : null}
       {modal === 'approve' ? <ApprovalDialog invoice={invoice} {...handlers} /> : null}
       {modal === 'reject' ? <RejectDialog invoice={invoice} {...handlers} /> : null}
       {modal === 'reanalyse' ? <ReanalyseDialog invoice={invoice} {...handlers} /> : null}

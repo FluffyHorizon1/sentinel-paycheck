@@ -24,6 +24,9 @@ Guidance underpinning the hold/call-back design
   payee *name* against the account, which a mule account opened in a plausible name can satisfy; it does
   not show that the supplier asked for the change, so it complements but cannot replace the call-back.
 * Email authentication: SPF RFC 7208, DKIM RFC 6376, DMARC RFC 7489; confusable domains: Unicode UTS #39.
+* Document manipulation: text a parser reads but a person does not see (or the reverse), as in the PDF
+  "shadow attacks" of Mainka, Mladenov, Rohlmann and Schwenk (NDSS 2021); payee identity: ISO 13616 IBAN
+  structure with ISO/IEC 7064 MOD 97-10 check digits.
 """
 
 from __future__ import annotations
@@ -213,6 +216,33 @@ def r11_vat_invalid(fv: FeatureVector) -> bool:
     return _on(fv, "vat_invalid")
 
 
+def r12_bank_details_invalid(fv: FeatureVector) -> bool:
+    """Bank details are printed on the invoice but fail validation, so there is no usable payee identity.
+
+    A malformed sort code or account number, or an IBAN failing its ISO 7064 MOD 97-10 check digits, cannot
+    be compared with the verified mandate, so R1 (bank details changed) cannot fire on it. Without this rule
+    an attacker could evade the mandate comparison by printing deliberately invalid or garbled details (a
+    transposed digit, an IBAN split across lines) and rely on a clerk keying "corrected" details from the
+    page by hand - exactly the step a call-back exists to control. Fail closed: hold for a call-back on the
+    number on file, floor 70 (HIGH) and an explicit approver acknowledgement that the payee was confirmed.
+    """
+    return _on(fv, "bank_details_invalid")
+
+
+def r13_pdf_visual_mismatch(fv: FeatureVector) -> bool:
+    """The PDF's text layer contradicts the rendered page (hidden, overprinted or substituted text).
+
+    Examples are invisible text (rendering mode 3), white boxes drawn over the genuine payee details with
+    new details printed on top, or glyph substitution. PayCheck compares the *text layer* with the ledger
+    while the approver reads the *rendered page*, so the attacker can show one payee to the machine and
+    another to the person: the human/machine variant of the PDF "shadow attacks" (Mainka et al., NDSS 2021).
+    Invoices produced by accounting software render exactly their text layer; a contradiction indicates
+    manipulation (or, rarely, a defective OCR text layer, which a call-back resolves cheaply). CRITICAL
+    (floor 85), hold and acknowledgement.
+    """
+    return _on(fv, "pdf_visual_mismatch")
+
+
 def _rule(rule_id: str, reason: ReasonCode, floor: int, hold: bool, ack: bool, features: tuple[str, ...],
           predicate: Callable[[FeatureVector], bool]) -> HardRule:
     doc = (predicate.__doc__ or "").strip().splitlines()[0]
@@ -234,12 +264,16 @@ HARD_RULES: Final[tuple[HardRule, ...]] = (
     _rule("R10_SUPPLIER_UNMATCHED", RC.SUPPLIER_UNMATCHED, 80, True, False, ("supplier_unmatched",),
           r10_supplier_unmatched),
     _rule("R11_VAT_INVALID", RC.VAT_INVALID, 60, True, False, ("vat_invalid",), r11_vat_invalid),
+    _rule("R12_BANK_DETAILS_INVALID", RC.BANK_DETAILS_INVALID, 70, True, True, ("bank_details_invalid",),
+          r12_bank_details_invalid),
+    _rule("R13_PDF_VISUAL_MISMATCH", RC.PDF_VISUAL_MISMATCH, 85, True, True, ("pdf_visual_mismatch",),
+          r13_pdf_visual_mismatch),
 )
 del RC
 
 
 def evaluate_rules(features: FeatureVector) -> tuple[HardRule, ...]:
-    """Rules that fire on ``features``, highest floor first (ties keep the table order R1..R11)."""
+    """Rules that fire on ``features``, highest floor first (ties keep the table order R1..R13)."""
     fired = [(index, rule) for index, rule in enumerate(HARD_RULES) if rule.predicate(features)]
     fired.sort(key=lambda item: (-item[1].floor, item[0]))
     return tuple(rule for _, rule in fired)

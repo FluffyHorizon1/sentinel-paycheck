@@ -14,6 +14,7 @@ from paycheck.audit.chain import ChainedAuditLog
 from paycheck.auth.authentication import Authenticator
 from paycheck.auth.clock import Clock, SystemClock
 from paycheck.auth.lockout import AccountLockout, PhantomLockout
+from paycheck.auth.network import TrustedProxies
 from paycheck.auth.passwords import PasswordService
 from paycheck.auth.provisioning import UserAdministration
 from paycheck.auth.ratelimit import RateLimiter
@@ -43,10 +44,12 @@ class SecurityCore:
     auth_limiter: RateLimiter
     authenticator: Authenticator
     users: UserAdministration
+    trusted_proxies: TrustedProxies
 
     @classmethod
     def build(cls, settings: Settings, database: Database, *, clock: Clock | None = None) -> SecurityCore:
         clock = clock or SystemClock()
+        trusted_proxies = TrustedProxies(settings.trusted_proxies)  # fail closed on invalid entries, at start-up
         keyring = Keyring.from_settings(settings)
         audit = ChainedAuditLog(settings, keyring, clock=clock)
         passwords = PasswordService(settings.password_hash, min_length=settings.password_min_length)
@@ -54,6 +57,7 @@ class SecurityCore:
         sessions = SessionManager(
             idle=timedelta(minutes=settings.session_idle_minutes),
             absolute=timedelta(hours=settings.session_absolute_hours),
+            pre_mfa=timedelta(minutes=settings.session_pre_mfa_minutes),
         )
         lockout_window = timedelta(minutes=settings.lockout_minutes)
         lockout = AccountLockout(max_failures=settings.login_max_failures, lockout=lockout_window)
@@ -70,5 +74,5 @@ class SecurityCore:
             settings=settings, database=database, keyring=keyring, clock=clock, audit=audit, passwords=passwords,
             totp=totp, sessions=sessions, lockout=lockout, phantom=phantom, signing=signing, step_up=step_up,
             auth_limiter=RateLimiter(rate_per_minute=settings.login_rate_per_minute),
-            authenticator=authenticator, users=users,
+            authenticator=authenticator, users=users, trusted_proxies=trusted_proxies,
         )

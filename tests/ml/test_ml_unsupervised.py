@@ -52,7 +52,7 @@ def test_explorer_points_carry_only_ids_coordinates_cluster_and_flag(unsupervise
     assert all(set(p) == {"id", "x", "y", "cluster", "dbscan_cluster", "anomaly"} for p in points)
     summary = unsupervised.to_dict()
     json.dumps(summary, allow_nan=False)
-    assert summary["anomaly_rate"] == pytest.approx(np.mean([p["anomaly"] for p in points]))
+    assert summary["anomaly_rate"] == pytest.approx(np.mean([p["anomaly"] for p in points]), abs=1e-6)  # rounded to 6 dp
 
 
 def test_profiles_are_aggregates(unsupervised):

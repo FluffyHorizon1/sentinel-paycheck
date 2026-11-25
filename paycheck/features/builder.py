@@ -19,8 +19,10 @@ other email feature is 0.
 ``dkim_aligned_pass``      ``dmarc.dkim_aligned``
 ``dmarc_pass``             ``dmarc.result == pass``
 ``dmarc_fail``             ``dmarc.result == fail``
-``dmarc_policy_strength``  ``w(policy) * clamp(pct, 0, 100) / 100`` with ``w(none or missing) = 0``,
-                           ``w(quarantine) = 0.5``, ``w(reject) = 1``; "missing" includes ``record_found=False``
+``dmarc_policy_strength``  ``w(P) * clamp(pct, 0, 100) / 100`` with ``P = effective_policy`` (``sp=`` for
+                           subdomains, RFC 7489 s6.6.3), falling back to ``policy`` when ``None``;
+                           ``w(none or missing) = 0``, ``w(quarantine) = 0.5``, ``w(reject) = 1``; "missing"
+                           includes ``record_found=False``
 ``sender_domain_known``    ``matched_supplier_id is not None and matched_supplier_id == history.supplier_id``
 ``lookalike_score``        ``lookalike.score`` if a lookalike match exists, else 0
 ``domain_age_log``         ``log1p(clamp(age_days, 0, 36500))``; 0 when the age is unknown
@@ -43,10 +45,9 @@ Document forensics.
 ``pdf_producer_changed``     producer present, ``history.known_pdf_producers`` non-empty, and the producer's
                              *software family* (:func:`~paycheck.features.history.normalise_producer`, which
                              discards versions, build ids and bracketed platform notes) is not a known family
-``pdf_metadata_anomaly``     ``ModDate - CreationDate > 1 day`` or ``ModDate < CreationDate`` or
-                             ``CreationDate > submitted_at + 1 day`` or ``ModDate > submitted_at + 1 day``
-                             (the last clause covers a future ModDate without a CreationDate - the "or in the
-                             future" of the FEATURE_SPECS description); offset-less PDF dates are read as UTC
+``pdf_metadata_anomaly``     ``ModDate - CreationDate > 1 day`` or ``ModDate < CreationDate`` or either date
+                             ``> submitted_at + 1 day`` (each date on its own, so removing CreationDate cannot
+                             hide a future ModDate); offset-less PDF dates are read as UTC
 ``ocr_used``                 ``extraction.ocr_used``
 ``extraction_min_conf``      minimum ``confidence`` over the SORT_CODE / ACCOUNT_NUMBER / IBAN fields that are
                              present; 0 if none is present
@@ -56,6 +57,13 @@ Document forensics.
                              :func:`paycheck.banking.normalise_vat_number` (branch suffix dropped)
 ``phone_mismatch``           the invoice prints phone numbers, the ledger has phone numbers, and no printed
                              number equals a ledger number after E.164 normalisation
+``pdf_visual_mismatch``      any of :data:`paycheck.contracts.VISUAL_MISMATCH_FLAGS` (hidden text, overprinted
+                             text, text layer contradicting the rendered page) is in ``triage.risk_flags``; 0 for
+                             raster images (no triage)
+``bank_details_invalid``     a SORT_CODE / ACCOUNT_NUMBER / IBAN field is present with ``validation ==
+                             "invalid"``, or such a field is present but ``extraction.bank_details()`` has no
+                             canonical account key (nothing usable to compare with the mandate; closes the gap
+                             where unparseable details made ``bank_details_changed`` silently 0)
 ===========================  ================================================================================
 
 Behaviour (supplier ledger). ``priors = history.prior_invoices``; amounts are integer pence.
@@ -80,7 +88,9 @@ Behaviour (supplier ledger). ``priors = history.prior_invoices``; amounts are in
                                    prior), or forward jump > ``max(100, 20 x median step)``; 0 with < 3
                                    numbered priors (see :func:`~paycheck.features.history.invoice_number_anomaly`)
 ``duplicate_suspect``              same invoice number (case/space-insensitive) among priors, or a prior with
-                                   the same amount submitted 0..7 days before
+                                   the same amount submitted within ``min(7 days, 0.5 x median interval)``
+                                   before (>= 3 priors; 3 days otherwise) - see
+                                   :func:`~paycheck.features.history.duplicate_window`
 ``history_count_log``              ``log1p(len(priors))``
 ``supplier_unmatched``             ``history.supplier_id is None``
 =================================  ======================================================================
@@ -102,9 +112,8 @@ Practice", 3rd ed., s7.4 on Fourier terms).
 Robustness to untrusted input
 -----------------------------
 ``extraction`` comes from the document sandbox and ``provenance`` from attacker-supplied email, so every
-count is clamped, every day count is bounded, and the invoice amount is read only from an ASCII digit
-string of at most 15 digits (``str.isdigit`` also accepts characters such as superscript two, which
-``int`` rejects).
+count is clamped, every day count is bounded, and the invoice amount is read with
+:meth:`ExtractionResult.amount_pence` (ASCII digits only, at most 15 of them).
 """
 
 from __future__ import annotations
@@ -118,6 +127,7 @@ from paycheck.banking import normalise_vat_number
 from paycheck.contracts import (
     FEATURE_NAMES,
     FEATURE_SPECS,
+    VISUAL_MISMATCH_FLAGS,
     AuthResult,
     DmarcPolicy,
     ExtractionResult,
@@ -147,8 +157,7 @@ _POLICY_WEIGHT: Mapping[DmarcPolicy, float] = {
     DmarcPolicy.QUARANTINE: 0.5,
     DmarcPolicy.REJECT: 1.0,
 }
-_BANK_CONFIDENCE_FIELDS = (FieldName.SORT_CODE, FieldName.ACCOUNT_NUMBER, FieldName.IBAN)
-_AMOUNT = re.compile(r"[0-9]{1,15}")
+_BANK_FIELDS = (FieldName.SORT_CODE, FieldName.ACCOUNT_NUMBER, FieldName.IBAN)
 _COMPACT = re.compile(r"[\s.\-]")
 
 
@@ -170,8 +179,9 @@ def _email_features(provenance: ProvenanceReport | None, history: SupplierHistor
 
     dmarc = provenance.dmarc
     headers = provenance.headers
-    if dmarc.record_found and dmarc.policy is not None:
-        strength = _POLICY_WEIGHT[dmarc.policy] * hist.clamp(float(dmarc.pct), 0.0, 100.0) / 100.0
+    policy = dmarc.effective_policy if dmarc.effective_policy is not None else dmarc.policy
+    if dmarc.record_found and policy is not None:
+        strength = _POLICY_WEIGHT[policy] * hist.clamp(float(dmarc.pct), 0.0, 100.0) / 100.0
     else:
         strength = 0.0
 
@@ -215,6 +225,7 @@ def _pdf_metadata_anomaly(triage: PdfTriage | None, context: InvoiceContext) -> 
         gap = hist.days_between(modified, created)
         if gap > _METADATA_TOLERANCE_DAYS or gap < 0.0:
             return True
+    # Either date in the future counts on its own, so stripping CreationDate cannot hide a future ModDate.
     return any(
         moment is not None and hist.days_between(moment, context.submitted_at) > _METADATA_TOLERANCE_DAYS
         for moment in (created, modified)
@@ -246,9 +257,16 @@ def _phone_mismatch(extraction: ExtractionResult, ledger_phones: tuple[str, ...]
     return bool(printed_keys) and bool(ledger_keys) and printed_keys.isdisjoint(ledger_keys)
 
 
+def _bank_details_invalid(extraction: ExtractionResult) -> bool:
+    present = [extraction.fields[name] for name in _BANK_FIELDS if name in extraction.fields]
+    if not present:
+        return False
+    return any(f.validation == "invalid" for f in present) or extraction.bank_details().canonical_account_key() is None
+
+
 def _document_features(extraction: ExtractionResult, history: SupplierHistory, context: InvoiceContext) -> dict[str, float]:
     triage = extraction.triage
-    confidences = [extraction.fields[name].confidence for name in _BANK_CONFIDENCE_FIELDS if name in extraction.fields]
+    confidences = [extraction.fields[name].confidence for name in _BANK_FIELDS if name in extraction.fields]
     return {
         "pdf_active_content": _flag(triage is not None and triage.active_content),
         "pdf_incremental_updates": (
@@ -264,19 +282,14 @@ def _document_features(extraction: ExtractionResult, history: SupplierHistory, c
         "vat_invalid": _flag(extraction.vat_checksum_valid is False),
         "vat_mismatch_ledger": _flag(_vat_mismatch(extraction, history.ledger_vat_number)),
         "phone_mismatch": _flag(_phone_mismatch(extraction, history.ledger_phone_numbers)),
+        "pdf_visual_mismatch": _flag(triage is not None and not VISUAL_MISMATCH_FLAGS.isdisjoint(triage.risk_flags)),
+        "bank_details_invalid": _flag(_bank_details_invalid(extraction)),
     }
 
 
 # ---------------------------------------------------------------------------------------------------
 # Behaviour
 # ---------------------------------------------------------------------------------------------------
-
-
-def _amount_pence(extraction: ExtractionResult) -> int | None:
-    field = extraction.fields.get(FieldName.TOTAL_AMOUNT)
-    if field is None or not _AMOUNT.fullmatch(field.value):
-        return None
-    return int(field.value)
 
 
 def _behaviour_features(extraction: ExtractionResult, history: SupplierHistory, context: InvoiceContext) -> dict[str, float]:
@@ -291,7 +304,7 @@ def _behaviour_features(extraction: ExtractionResult, history: SupplierHistory, 
         mandate_days = NO_MANDATE_CHANGE_DAYS
 
     priors = history.prior_invoices
-    amount = _amount_pence(extraction)
+    amount = extraction.amount_pence()
     threshold = context.high_value_threshold_pence
     number_field = extraction.fields.get(FieldName.INVOICE_NUMBER)
     number = number_field.value if number_field is not None else None

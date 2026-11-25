@@ -107,7 +107,8 @@ export function HelpPage() {
           PayCheck aims to meet WCAG 2.2 level AA. It works with a keyboard alone, supports screen readers, reflows on narrow screens,
           respects reduced-motion settings, and has a high-contrast theme (use the High contrast button in the header, or choose a theme on
           your Account page). Pasting and password managers work on every sign-in field. When you have been inactive for 13 minutes you
-          are warned and can stay signed in with one button.
+          are warned and can stay signed in with one button. The steps after your password must be finished within a set time (15
+          minutes by default): the page shows the deadline and warns you two minutes before it.
         </p>
       </Section>
       <Section title="Getting help" id="contact">

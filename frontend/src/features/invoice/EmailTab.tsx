@@ -12,7 +12,7 @@ import { DefinitionList, Section, TableRegion } from '../../components/Misc';
 import { nonAsciiCharacters } from '../../lib/confusables';
 import { diffChars } from '../../lib/diff';
 import { formatPercent, pluralise } from '../../lib/format';
-import { DMARC_POLICY_LABELS } from '../../lib/labels';
+import { BOUNDARY_TRUST_DESCRIPTIONS, BOUNDARY_TRUST_LABELS, DMARC_POLICY_LABELS, lookup } from '../../lib/labels';
 
 const NEW_DOMAIN_DAYS = 90;
 
@@ -67,6 +67,22 @@ function NonAsciiNote({ value }: { value: string | null }) {
   );
 }
 
+/**
+ * How far the headers SPF was evaluated from can be trusted (threat T43). An uploaded .eml passes through
+ * the uploader's hands, so its Received/Authentication-Results headers could have been edited; only an
+ * ARC seal from our own gateway makes them evidence. Unknown (newer) values show their identifier.
+ */
+function BoundaryTrustNotice({ trust }: { trust: string | null }) {
+  if (trust === null) return null;
+  const label = lookup(BOUNDARY_TRUST_LABELS, trust) ?? `Boundary header trust: ${trust}`;
+  const description = lookup(BOUNDARY_TRUST_DESCRIPTIONS, trust);
+  return (
+    <Alert tone={trust === 'sealed' ? 'info' : 'warning'} title={label}>
+      {description ? <p>{description}</p> : null}
+    </Alert>
+  );
+}
+
 function domainMismatch(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() !== b.toLowerCase();
 }
@@ -100,7 +116,8 @@ export function EmailTab({ email }: { email: EmailAuthView }) {
           {allPass ? (
             <p>
               <Icon name="info" /> SPF, DKIM and DMARC all passed - but only for <span className="mono">{lookalike.domain}</span>. That
-              proves the email really came from the lookalike domain, not from your supplier.
+              {email.boundary_trust === 'sealed' ? ' shows' : ' suggests'} the email really came from the lookalike domain, not from
+              your supplier.
             </p>
           ) : null}
           <NonAsciiNote value={lookalike.domain} />
@@ -161,9 +178,10 @@ export function EmailTab({ email }: { email: EmailAuthView }) {
       </Section>
 
       <Section title="Authentication results" id="email-auth">
+        <BoundaryTrustNotice trust={email.boundary_trust} />
         <TableRegion label="Email authentication results">
           <table className="table table--compact">
-            <caption className="table__caption">SPF, DKIM and DMARC as evaluated at our mail boundary</caption>
+            <caption className="table__caption">SPF, DKIM and DMARC results for this email</caption>
             <thead>
               <tr>
                 <th scope="col">Check</th>
@@ -177,7 +195,11 @@ export function EmailTab({ email }: { email: EmailAuthView }) {
                 <td>
                   <AuthResultBadge result={email.spf} />
                 </td>
-                <td>Was the sending server allowed to send for the envelope domain?</td>
+                <td>
+                  Was the sending server allowed to send for the envelope domain?
+                  {email.boundary_trust === 'uploaded' ? ' Evaluated from uploaded headers, which cannot be verified.' : null}
+                  {email.boundary_trust === 'sealed' ? ' Evaluated from headers sealed by our mail gateway.' : null}
+                </td>
               </tr>
               <tr>
                 <th scope="row">DKIM</th>

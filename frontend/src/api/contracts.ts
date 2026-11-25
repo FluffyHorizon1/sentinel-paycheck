@@ -112,11 +112,13 @@ export const REASON_CODES = [
   'PDF_INCREMENTAL_UPDATE',
   'PDF_PRODUCER_CHANGED',
   'PDF_METADATA_ANOMALY',
+  'PDF_VISUAL_MISMATCH',
   'OCR_LOW_CONFIDENCE',
   'IBAN_INCONSISTENT',
   'VAT_INVALID',
   'VAT_MISMATCH',
   'PHONE_MISMATCH',
+  'BANK_DETAILS_INVALID',
   'BANK_DETAILS_CHANGED',
   'NO_ACTIVE_MANDATE',
   'RECENT_MANDATE_CHANGE',
@@ -149,7 +151,7 @@ export const REASON_CATALOG: Readonly<Record<ReasonCode, ReasonInfo>> = {
   DKIM_MISSING: { title: 'No DKIM signature', severity: 'medium', description: 'The email carries no DKIM signature, so its content and origin are unauthenticated.' },
   DKIM_FAIL: { title: 'DKIM signature invalid', severity: 'high', description: 'A DKIM signature is present but does not verify; the message may have been altered or forged.' },
   DMARC_FAIL: { title: 'DMARC failed', severity: 'critical', description: 'Neither SPF nor DKIM authenticated the visible From domain (RFC 7489 alignment failed).' },
-  DMARC_WEAK_POLICY: { title: 'Weak DMARC policy', severity: 'low', description: "The sender domain publishes no DMARC policy or p=none, so spoofed mail is not rejected upstream." },
+  DMARC_WEAK_POLICY: { title: 'Weak DMARC policy', severity: 'low', description: 'The sender domain publishes no DMARC policy or p=none, so spoofed mail is not rejected upstream.' },
   SENDER_DOMAIN_UNKNOWN: { title: 'Sender domain not on file', severity: 'medium', description: 'The email was not sent from a domain recorded for this supplier.' },
   LOOKALIKE_DOMAIN: { title: 'Lookalike domain', severity: 'critical', description: 'The sender domain closely imitates a known supplier domain (typo, homoglyph, TLD swap or embedding).' },
   NEW_DOMAIN: { title: 'Recently registered domain', severity: 'high', description: 'The sender domain was registered recently; fraud domains are typically days or weeks old.' },
@@ -165,11 +167,13 @@ export const REASON_CATALOG: Readonly<Record<ReasonCode, ReasonInfo>> = {
   PDF_INCREMENTAL_UPDATE: { title: 'PDF edited after creation', severity: 'high', description: 'The PDF contains incremental updates, consistent with post-issue editing.' },
   PDF_PRODUCER_CHANGED: { title: 'Unusual PDF producer', severity: 'medium', description: "The software that produced this PDF differs from the supplier's previous invoices." },
   PDF_METADATA_ANOMALY: { title: 'PDF metadata anomaly', severity: 'low', description: 'PDF creation and modification metadata are inconsistent.' },
+  PDF_VISUAL_MISMATCH: { title: 'Invoice text differs from what is displayed', severity: 'critical', description: "The PDF's text layer contradicts the rendered page (hidden, overprinted or substituted text) - a sign of document manipulation." },
   OCR_LOW_CONFIDENCE: { title: 'Low extraction confidence', severity: 'medium', description: 'Bank details were extracted with low confidence and must be checked by eye.' },
   IBAN_INCONSISTENT: { title: 'IBAN contradicts sort code/account', severity: 'critical', description: 'The IBAN embeds a different sort code or account number from those printed on the invoice.' },
   VAT_INVALID: { title: 'Invalid VAT number', severity: 'high', description: 'The VAT registration number fails HMRC check-digit validation.' },
   VAT_MISMATCH: { title: 'VAT number differs from ledger', severity: 'high', description: "The VAT number on the invoice differs from the supplier's recorded VAT number." },
   PHONE_MISMATCH: { title: 'Unrecognised phone number', severity: 'medium', description: 'The invoice shows a phone number that is not on file. Never call it to verify bank details.' },
+  BANK_DETAILS_INVALID: { title: 'Unusable bank details', severity: 'high', description: 'Bank details are printed on the invoice but fail validation, so the payee cannot be checked against the ledger.' },
   BANK_DETAILS_CHANGED: { title: 'Bank details changed', severity: 'critical', description: 'The payee bank details differ from the verified mandate on the supplier ledger.' },
   NO_ACTIVE_MANDATE: { title: 'No verified mandate', severity: 'high', description: 'The supplier has no verified bank mandate on file.' },
   RECENT_MANDATE_CHANGE: { title: 'Recent mandate change', severity: 'medium', description: "The supplier's bank details changed recently." },
@@ -198,6 +202,13 @@ export function isReasonCode(value: string): value is ReasonCode {
 /** Title for a reason code, tolerating codes newer than this build (shown verbatim, never as HTML). */
 export function reasonTitle(code: string): string {
   return isReasonCode(code) ? REASON_CATALOG[code].title : code;
+}
+
+/** Unknown (newer) codes get a generic explanation rather than breaking the approval form. */
+export function reasonDescription(code: string): string {
+  return isReasonCode(code)
+    ? REASON_CATALOG[code].description
+    : 'A risk indicator this version of the console does not describe yet. Check the reasons on the Overview tab before you sign.';
 }
 
 export function reasonSeverity(code: string): Severity {

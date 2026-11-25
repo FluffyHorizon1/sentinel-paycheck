@@ -1,7 +1,7 @@
 /**
  * One typed function per route in docs/specs/API.md. Components call these, never `fetch` directly.
  */
-import { apiPath, requestFile, requestJson, requestVoid, resourceUrl, uploadForm, uuidSegment } from './client';
+import { apiPath, requestFile, requestJson, requestVoid, resourceUrl, uploadForm, uuidSegment, withQuery } from './client';
 import type { DownloadedFile, UploadOptions } from './client';
 import { FIELD_NAMES } from './contracts';
 import type { FieldName, InvoiceState, RiskBand } from './contracts';
@@ -113,7 +113,13 @@ export const api = {
   getInvoice: (id: string, signal?: AbortSignal) =>
     requestJson<InvoiceDetail>('GET', apiPath('invoices', uuidSegment(id)), signal ? { signal } : {}),
   /** Sandbox-rendered PNG preview; loaded by the browser as an <img> (same-origin, cookie-authenticated). */
-  pageImageUrl: (id: string, page: number) => resourceUrl(apiPath('invoices', uuidSegment(id), 'pages', pageIndex(page))),
+  /**
+   * Sandbox-rendered page preview. The server blacks out bank-detail regions by default; the unredacted
+   * variant (`?view=revealed`) is served only within an active, audited reveal window, and the console
+   * asks for it only while its own reveal countdown is running.
+   */
+  pageImageUrl: (id: string, page: number, view: 'redacted' | 'revealed' = 'redacted') =>
+    resourceUrl(withQuery(apiPath('invoices', uuidSegment(id), 'pages', pageIndex(page)), view === 'revealed' ? { view: 'revealed' } : undefined)),
   reveal: (id: string, body: RevealRequest) =>
     requestJson<RevealResponse>('POST', apiPath('invoices', uuidSegment(id), 'reveal'), { body }),
   correctField: (id: string, field: FieldName, body: FieldCorrectionRequest) =>

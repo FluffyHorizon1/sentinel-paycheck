@@ -3,6 +3,7 @@ import { FlagBadge } from '../../components/Badges';
 import { Alert } from '../../components/Feedback';
 import { DefinitionList, Hash, Section } from '../../components/Misc';
 import { formatBytes, pluralise } from '../../lib/format';
+import { DOCUMENT_FLAG_LABELS, lookup, VISUAL_MISMATCH_FLAGS } from '../../lib/labels';
 
 const MEDIA_LABELS: Readonly<Record<string, string>> = {
   'application/pdf': 'PDF document',
@@ -26,6 +27,15 @@ export function ForensicsTab({ document }: { document: DocumentView | null }) {
           <p>
             JavaScript, launch actions or embedded files were found. Legitimate invoices almost never need them. The file was
             only ever opened inside the analysis sandbox and is never served to your browser.
+          </p>
+        </Alert>
+      ) : null}
+      {document.risk_flags.some((flag) => VISUAL_MISMATCH_FLAGS.has(flag)) ? (
+        <Alert tone="danger" title="The text inside this PDF is not what the page shows">
+          <p>
+            The sandbox found hidden, overprinted or substituted text: a machine reading the file and a person reading the page would
+            see different details. This is a known way to slip altered bank details past automated checks. Rely only on details
+            confirmed by a callback to a number on file.
           </p>
         </Alert>
       ) : null}
@@ -55,10 +65,11 @@ export function ForensicsTab({ document }: { document: DocumentView | null }) {
         {document.risk_flags.length === 0 ? (
           <p className="text-muted">The sandbox raised no structural flags.</p>
         ) : (
-          <ul className="tag-list">
+          <ul className="flag-list">
             {document.risk_flags.map((flag) => (
               <li key={flag}>
-                <code>{flag}</code>
+                {/* Unknown (newer) flags still show their identifier, as text. */}
+                <span>{lookup(DOCUMENT_FLAG_LABELS, flag) ?? 'Unrecognised flag'}</span> <code>{flag}</code>
               </li>
             ))}
           </ul>

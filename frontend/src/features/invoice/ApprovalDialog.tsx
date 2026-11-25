@@ -9,7 +9,7 @@
  */
 import { useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
-import { APPROVAL_DECISIONS, REASON_CATALOG, reasonTitle } from '../../api/contracts';
+import { APPROVAL_DECISIONS, reasonDescription, reasonTitle } from '../../api/contracts';
 import type { ApprovalDecision, ReasonCode } from '../../api/contracts';
 import { api } from '../../api/endpoints';
 import type { ApprovalStage, ApprovalView, InvoiceDetail } from '../../api/types';
@@ -227,7 +227,7 @@ export function ApprovalDialog({ invoice, onUpdated, onConflict, onClose }: { in
                   key={code}
                   id={`approval-ack-${code}`}
                   label={`I acknowledge: ${reasonTitle(code)}`}
-                  hint={REASON_CATALOG[code].description}
+                  hint={reasonDescription(code)}
                   checked={acks.has(code)}
                   onChange={(event) => {
                     const next = new Set(acks);

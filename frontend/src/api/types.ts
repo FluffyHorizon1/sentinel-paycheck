@@ -58,7 +58,11 @@ export interface UserInfo {
   roles: Role[];
 }
 
-export type SessionStage = 'anonymous' | 'password_verified' | 'mfa_enrolment' | 'mfa_verified';
+/**
+ * `password_change_required`: an administrator-set (initial or reset) password must be changed before MFA.
+ * In that stage only `GET /auth/session`, `POST /auth/logout` and `POST /auth/password` are allowed.
+ */
+export type SessionStage = 'anonymous' | 'password_change_required' | 'password_verified' | 'mfa_enrolment' | 'mfa_verified';
 
 export interface SessionInfo {
   stage: SessionStage;
@@ -140,6 +144,13 @@ export interface LookalikeView {
   techniques: string[];
 }
 
+/**
+ * How far the boundary MTA's Received/Authentication-Results headers can be trusted (threat T43):
+ * `sealed` - covered by a valid ARC set from a trusted sealer; `uploaded` - the .eml was uploaded by a
+ * user, so an insider could have edited them; `absent` - no boundary header (SPF cannot be evaluated).
+ */
+export type BoundaryTrust = 'sealed' | 'uploaded' | 'absent';
+
 export interface EmailAuthView {
   present: boolean;
   from_address: string | null;
@@ -155,6 +166,7 @@ export interface EmailAuthView {
   lookalike: LookalikeView | null;
   domain_age_days: number | null;
   findings: ReasonCode[];
+  boundary_trust: BoundaryTrust | null;
 }
 
 export interface DocumentView {
@@ -170,6 +182,13 @@ export interface DocumentView {
 }
 
 export type FieldSource = 'text-layer' | 'ocr' | 'operator';
+/**
+ * Text layer vs rendered page cross-check for money-moving fields (paycheck.document.visual):
+ * `override` - the page showed a different valid value, which replaced the text layer;
+ * `hidden-candidate` - a competing text-layer value was not visible (overlay tampering);
+ * `unconfirmed` - nothing parseable was visible there (eyes-on check needed).
+ */
+export type VisualCheck = 'verified' | 'override' | 'hidden-candidate' | 'unconfirmed' | 'skipped' | 'not-applicable';
 export type FieldValidation = 'valid' | 'invalid' | 'unchecked';
 
 export interface ExtractedFieldView {
@@ -182,8 +201,9 @@ export interface ExtractedFieldView {
   low_confidence: boolean;
   /** Zero-based page index (the same index used by `/api/invoices/{id}/pages/{n}`). */
   page: number | null;
-  /** Normalised `[x0, y0, x1, y1]` in 0..1 for highlighting on the page image. */
+  /** Normalised `[x0, y0, x1, y1]` in 0..1, TOP-LEFT origin (the pixel frame of the page preview). */
   bbox: number[] | null;
+  visual_check: VisualCheck;
 }
 
 export type ReasonSource = 'rule' | 'model' | 'anomaly';
@@ -212,6 +232,10 @@ export interface RiskView {
   anomaly_score: number | null;
   anomaly_flag: boolean;
   rule_floor: number;
+  /** round-half-even(100 × ml_probability); null in rules-only mode. */
+  ml_score: number | null;
+  /** The model threshold that decided the ML hold. */
+  hold_threshold_applied: number | null;
   hold_required: boolean;
   reasons: ReasonView[];
   /** Top contributors, sorted by |contribution|. */
@@ -311,6 +335,14 @@ export interface RevealRequest {
   purpose: RevealPurpose;
 }
 
+/** An on-file callback number, unmasked: only in a RevealResponse for purpose "callback" (audited). */
+export interface RevealedContactView {
+  id: string;
+  label: string;
+  /** E.164 number from the verified supplier record. */
+  phone: string;
+}
+
 export interface RevealResponse {
   incoming: BankDetailsView | null;
   ledger: BankDetailsView | null;
@@ -318,6 +350,8 @@ export interface RevealResponse {
   fields: ExtractedFieldView[];
   /** The UI re-masks after this many seconds. */
   expires_in_seconds: number;
+  /** Verified numbers to dial; empty unless the purpose was "callback". */
+  callback_contacts: RevealedContactView[];
 }
 
 export interface FieldCorrectionRequest {

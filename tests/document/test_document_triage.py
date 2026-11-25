@@ -185,3 +185,38 @@ def test_triage_tolerates_garbage() -> None:
 def test_generated_invoices_are_clean_across_templates() -> None:
     for seed in range(4):
         assert _triage(render_invoice(make_spec(seed))).risk_flags == ()
+
+
+def _bomb_payload(mib: int = 200) -> bytes:
+    import zlib
+
+    compressor = zlib.compressobj(9)
+    chunk = b"\0" * (1 << 20)
+    return b"".join(compressor.compress(chunk) for _ in range(mib)) + compressor.flush()
+
+
+def test_bomb_in_an_object_no_xref_references_is_still_found(pdf_with) -> None:
+    """The raw stream scan does not depend on pypdf indexing the object (PDFium's recovery would find it)."""
+    payload = _bomb_payload()
+    orphan = b"99 0 obj\n<< /Filter /FlateDecode /Length %d >>\nstream\n" % len(payload) + payload + b"\nendstream\nendobj\n"
+    base = pdf_with()
+    data = base.replace(b"xref\n", orphan + b"xref\n", 1)  # offsets in the xref are now wrong: pypdf may give up
+    with pytest.raises(DecompressionBomb):
+        triage(data, deadline=time.monotonic() + 20)
+
+
+def test_bomb_behind_a_filter_chain_is_found(pdf_with) -> None:
+    payload = _bomb_payload(120).hex().encode() + b">"
+    stream = b"<< /Filter [/ASCIIHexDecode /FlateDecode] /Length %d >>\nstream\n" % len(payload) + payload + b"\nendstream"
+    with pytest.raises(DecompressionBomb):
+        triage(pdf_with(b" /Bomb 6 0 R", (stream,)), deadline=time.monotonic() + 30)
+
+
+def test_names_inside_stream_payloads_are_not_counted(pdf_with) -> None:
+    """Binary/compressed payloads contain "/JS" by chance; only PDF syntax outside streams is counted."""
+    from .factory import stream_obj
+
+    payload = stream_obj(b"/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"q /JavaScript /AA /Launch Q", compress=False)
+    result = _triage(pdf_with(b"", (payload,)))
+    assert not result.has_javascript and not result.has_launch and not result.has_additional_actions
+    assert result.risk_flags == ()

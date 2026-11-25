@@ -91,6 +91,32 @@ def test_dmarc_policy_strength(record_found, policy, pct, expected):
 
 
 @pytest.mark.parametrize(
+    ("policy", "subdomain_policy", "effective", "expected"),
+    [
+        (DmarcPolicy.REJECT, DmarcPolicy.NONE, DmarcPolicy.NONE, 0.0),  # subdomain mail: sp=none applies
+        (DmarcPolicy.NONE, DmarcPolicy.REJECT, DmarcPolicy.REJECT, 1.0),  # sp=reject protects the subdomain
+        (DmarcPolicy.QUARANTINE, None, None, 0.5),  # effective policy not populated: fall back to p=
+        (DmarcPolicy.REJECT, None, DmarcPolicy.QUARANTINE, 0.5),
+    ],
+)
+def test_dmarc_policy_strength_uses_the_effective_policy(policy, subdomain_policy, effective, expected):
+    outcome = dmarc(
+        from_domain="billing.acme-supplies.example",
+        policy=policy,
+        subdomain_policy=subdomain_policy,
+        effective_policy=effective,
+        record_found=True,
+        pct=100,
+    )
+    assert features(provenance_report=provenance(dmarc=outcome))["dmarc_policy_strength"] == pytest.approx(expected)
+
+
+def test_effective_policy_without_a_record_is_still_missing():
+    outcome = dmarc(record_found=False, policy=None, effective_policy=DmarcPolicy.REJECT)
+    assert features(provenance_report=provenance(dmarc=outcome))["dmarc_policy_strength"] == 0.0
+
+
+@pytest.mark.parametrize(
     ("matched", "supplier", "expected"),
     [
         (SUPPLIER_ID, SUPPLIER_ID, 1.0),

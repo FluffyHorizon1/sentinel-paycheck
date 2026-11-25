@@ -14,8 +14,14 @@ from paycheck.api.middleware import CONTENT_SECURITY_POLICY
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
+# Spelled out (not imported) so that a weakened policy fails here instead of being compared with itself.
+EXPECTED_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; "
+    "require-trusted-types-for 'script'; trusted-types 'none'"
+)
 REQUIRED_HEADERS = {
-    "content-security-policy": CONTENT_SECURITY_POLICY,
+    "content-security-policy": EXPECTED_CSP,
     "strict-transport-security": "max-age=63072000; includeSubDomains",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
@@ -109,6 +115,39 @@ def test_security_headers_on_success_and_error_responses(app: FastAPI, client, l
     assert internal["request_id"] == responses[500].headers["x-request-id"]
 
 
+def _csp_directives(policy: str) -> dict[str, str]:
+    parts = [part.strip().split(" ", 1) for part in policy.split(";") if part.strip()]
+    directives = {name: rest[0] if rest else "" for name, *rest in parts}
+    assert len(directives) == len(parts), policy  # a repeated directive would be ignored by browsers
+    return directives
+
+
+def test_content_security_policy_enforces_trusted_types(client):
+    response = client.get("/api/health")
+    assert response.headers["content-security-policy"] == CONTENT_SECURITY_POLICY == EXPECTED_CSP
+    directives = _csp_directives(response.headers["content-security-policy"])
+    # Every DOM XSS sink refuses strings, and no policy may be created that would turn a string into a trusted value.
+    assert directives["require-trusted-types-for"] == "'script'"
+    assert directives["trusted-types"] == "'none'"
+    # The rest of the policy is unchanged by Trusted Types.
+    assert directives["script-src"] == "'self'" and directives["object-src"] == "'none'"
+    assert directives["frame-ancestors"] == "'none'" and directives["base-uri"] == "'none'"
+    # Only the non-production Swagger UI page (which writes HTML through DOM sinks) has its own, relaxed policy.
+    docs = client.get("/api/docs")
+    assert docs.status_code == 200 and "trusted-types" not in docs.headers["content-security-policy"]
+
+
+def test_a_route_policy_is_kept_and_ours_is_added(app: FastAPI, client):
+    from fastapi import Response
+
+    @app.get("/api/test-only/own-policy", include_in_schema=False)
+    def own_policy() -> Response:
+        return Response(b"\x89PNG", media_type="image/png", headers={"Content-Security-Policy": "default-src 'none'"})
+
+    policies = client.get("/api/test-only/own-policy").headers.get_list("content-security-policy")
+    assert sorted(policies) == sorted(["default-src 'none'", EXPECTED_CSP])  # both enforced: never weaker
+
+
 def test_validation_errors_never_echo_submitted_values(client):
     cases = [
         {"username": "someone", "password": MARKER + "x" * 1100},           # too long
@@ -193,3 +232,12 @@ def test_spa_is_served_without_shadowing_the_api(tmp_path, settings, db, clock):
     api_404 = client.get("/api/nothing-here")
     assert api_404.status_code == 404 and api_404.json()["error"]["code"] == "NOT_FOUND"
     assert client.get("/api/health").json() == {"status": "ok"}
+    post_404 = client.post("/api/nothing-here", headers={"Origin": "https://testserver"})
+    assert post_404.status_code in {403, 404}  # never the SPA (CSRF refuses first without a session token)
+
+    # Routes registered after the SPA fallback still win: the fallback never matches /api paths.
+    @client.app.get("/api/test-only/late-route", include_in_schema=False)
+    def late_route() -> dict[str, str]:
+        return {"late": "yes"}
+
+    assert client.get("/api/test-only/late-route").json() == {"late": "yes"}

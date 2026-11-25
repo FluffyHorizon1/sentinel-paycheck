@@ -20,6 +20,7 @@ import type {
   ReasonView,
   RiskView,
   UserRef,
+  VisualCheck,
 } from '../api/types';
 import { bboxFor } from './pageImage';
 import type { FullBank } from './util';
@@ -36,6 +37,8 @@ export interface MockUser {
   roles: Role[];
   password: string;
   mfa_enrolled: boolean;
+  /** Administrator-set password that must be replaced at the next sign-in (stage password_change_required). */
+  must_change_password: boolean;
   is_active: boolean;
   locked_until: string | null;
   created_at: string;
@@ -61,6 +64,9 @@ export interface MockMandate {
   proposed_by_id: string | null;
   proposed_by: string | null;
   activated_at: string | null;
+  /** Display name of the approver who activated it (as paycheck/policy/views.py supplier_detail). */
+  activated_by?: string | null;
+  superseded_at?: string | null;
   bank: FullBank;
 }
 
@@ -86,6 +92,7 @@ export interface MockField {
   low_confidence: boolean;
   page: number | null;
   bbox: number[] | null;
+  visual_check: VisualCheck;
 }
 
 export interface MockInvoice {
@@ -141,6 +148,7 @@ export const IDS = {
     nia: '6f7a8b9c-0d1e-4f2a-9b4c-5d6e7f8091a2',
     lee: '7a8b9c0d-1e2f-4a3b-8c5d-6e7f8091a2b3',
     fay: '8b9c0d1e-2f3a-4b4c-9d6e-7f8091a2b3c4',
+    rita: '9c0d1e2f-3a4b-4c5d-8e7f-8091a2b3c4d5',
   },
   suppliers: {
     acme: 'a1000000-0000-4000-8000-000000000001',
@@ -178,6 +186,7 @@ function user(id: string, username: string, display: string, roles: Role[], now:
     roles,
     password: MOCK_PASSWORD,
     mfa_enrolled: true,
+    must_change_password: false,
     is_active: true,
     locked_until: null,
     created_at: isoDaysAgo(now, 400 - username.length * 9),
@@ -210,7 +219,7 @@ function bandOf(score: number): RiskView['band'] {
 }
 
 export function riskView(now: number, score: number, reasons: ReasonView[], extra: Partial<RiskView> = {}): RiskView {
-  return {
+  const merged = {
     score,
     band: bandOf(score),
     ml_probability: Math.min(0.999, Math.max(0.001, score / 100 - 0.02)),
@@ -221,13 +230,22 @@ export function riskView(now: number, score: number, reasons: ReasonView[], extr
     reasons,
     contributions: [],
     model_id: MODEL_ID,
-    scorer: 'native',
+    scorer: 'native' as RiskView['scorer'],
     assessed_at: isoMinutesAgo(now, 5),
     ...extra,
+  };
+  // As in paycheck/risk/engine.py: ml_score = round(100 * p) and the model's validated hold threshold,
+  // both null when no model scored the invoice (rules only).
+  const modelled = merged.ml_probability !== null && merged.scorer !== 'rules-only';
+  return {
+    ...merged,
+    ml_score: extra.ml_score !== undefined ? extra.ml_score : modelled ? Math.round(100 * (merged.ml_probability ?? 0)) : null,
+    hold_threshold_applied: extra.hold_threshold_applied !== undefined ? extra.hold_threshold_applied : modelled ? HOLD_THRESHOLD : null,
   };
 }
 
 const NO_EMAIL: EmailAuthView = {
+  boundary_trust: null,
   present: false,
   from_address: null,
   from_display_name: null,
@@ -244,9 +262,17 @@ const NO_EMAIL: EmailAuthView = {
   findings: ['EMAIL_MISSING'],
 };
 
-function genuineEmail(address: string, display: string, policy: EmailAuthView['dmarc_policy'] = 'reject', ageDays = 4200): EmailAuthView {
+/** Uploaded .eml files are the norm; `sealed` is for mail that arrived through the ARC-sealing gateway. */
+function genuineEmail(
+  address: string,
+  display: string,
+  policy: EmailAuthView['dmarc_policy'] = 'reject',
+  ageDays = 4200,
+  trust: EmailAuthView['boundary_trust'] = 'uploaded',
+): EmailAuthView {
   const domain = address.split('@')[1] ?? null;
   return {
+    boundary_trust: trust,
     present: true,
     from_address: address,
     from_display_name: display,
@@ -307,7 +333,12 @@ interface FieldSpec {
   source?: FieldSource;
   low?: Partial<Record<FieldName, number>>;
   invalid?: FieldName[];
+  /** Outcome of the page cross-check where it is not the default ("verified" for PDF money fields). */
+  visual?: Partial<Record<FieldName, VisualCheck>>;
 }
+
+/** Fields the server re-reads from the rendered page (VERIFIED_FIELDS in paycheck/document/visual.py). */
+const PAGE_CHECKED: ReadonlySet<FieldName> = new Set<FieldName>(['sort_code', 'account_number', 'iban', 'total_amount']);
 
 export function buildFields(spec: FieldSpec): MockField[] {
   const source = spec.source ?? 'text-layer';
@@ -330,17 +361,21 @@ export function buildFields(spec: FieldSpec): MockField[] {
   return values
     .filter(([, value]) => value !== null)
     .map(([name, value]) => {
-      const low = spec.low?.[name];
-      const confidence = low ?? (source === 'ocr' ? 0.9 : 0.97);
+      const visual = spec.visual?.[name] ?? (source === 'text-layer' && PAGE_CHECKED.has(name) ? 'verified' : 'not-applicable');
+      // "unconfirmed" caps confidence at 0.3 so OCR_LOW_CONFIDENCE forces an eyes-on check; "override"
+      // means the visible value replaced the text-layer one, so it now comes from OCR of the page.
+      const low = visual === 'unconfirmed' ? Math.min(0.3, spec.low?.[name] ?? 0.3) : spec.low?.[name];
+      const confidence = low ?? (source === 'ocr' ? 0.9 : visual === 'override' ? 0.78 : 0.97);
       return {
         name,
         value,
         confidence,
-        source,
+        source: visual === 'override' ? 'ocr' : source,
         validation: spec.invalid?.includes(name) ? 'invalid' : ['sort_code', 'account_number', 'iban', 'vat_number', 'invoice_date'].includes(name) ? 'valid' : 'unchecked',
         low_confidence: low !== undefined,
         page: 0,
         bbox: bboxFor(name),
+        visual_check: visual,
       };
     });
 }
@@ -425,9 +460,11 @@ export function createDatabase(now = Date.now()): MockDatabase {
     user(U.cara, 'approver.cara', 'Cara Singh', ['FINANCE_APPROVER'], now),
     user(U.sam, 'auditor.sam', 'Sam Auditor', ['SECURITY_AUDITOR'], now),
     user(U.eve, 'admin.eve', 'Eve Admin', ['SYSTEM_ADMIN'], now),
-    user(U.nia, 'new.starter', 'Nia Starter', ['FINANCE_CLERK'], now, { mfa_enrolled: false, created_at: isoDaysAgo(now, 1) }),
+    user(U.nia, 'new.starter', 'Nia Starter', ['FINANCE_CLERK'], now, { mfa_enrolled: false, must_change_password: true, created_at: isoDaysAgo(now, 1) }),
     user(U.lee, 'locked.lee', 'Lee Locked', ['FINANCE_CLERK'], now, { locked_until: isoMinutesAgo(now, -20), failed_logins: 5 }),
     user(U.fay, 'former.fay', 'Fay Former', ['FINANCE_CLERK'], now, { is_active: false }),
+    // An administrator reset her password but kept her authenticator: MFA first, then the forced change.
+    user(U.rita, 'reset.rita', 'Rita Reset', ['FINANCE_APPROVER'], now, { must_change_password: true }),
   ];
   const byId = (id: string): MockUser => {
     const found = users.find((u) => u.id === id);
@@ -533,7 +570,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reason('URGENCY_LANGUAGE', 'model', 0.05),
       reason('ML_HIGH_RISK', 'model', 0.31),
     ], {
-      ml_probability: 0.973, anomaly_score: 0.712, anomaly_flag: true, rule_floor: 85,
+      ml_probability: 0.958, anomaly_score: 0.712, anomaly_flag: true, rule_floor: 85,
       contributions: contributions([
         ['lookalike_score', 0.94, 1.82], ['bank_details_changed', 1, 1.41], ['domain_age_log', 2.303, 0.97], ['reply_to_mismatch', 1, 0.55],
         ['pdf_producer_changed', 1, 0.38], ['sender_domain_known', 0, 0.33], ['urgency_score', 0.62, 0.21], ['amount_robust_z', 3.1, 0.18],
@@ -546,6 +583,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reply_to_domain: 'acme-supplies-billing.com', return_path_domain: 'acrne-supplies.co.uk', spf: 'pass', dkim: 'pass', dkim_domain: 'acrne-supplies.co.uk',
       dmarc: 'pass', dmarc_policy: 'none', lookalike: { domain: 'acrne-supplies.co.uk', resembles: 'acme-supplies.co.uk', score: 0.94, techniques: ['homoglyph rn→m'] },
       domain_age_days: 9, findings: ['LOOKALIKE_DOMAIN', 'NEW_DOMAIN', 'REPLY_TO_MISMATCH', 'SENDER_DOMAIN_UNKNOWN', 'BANK_CHANGE_LANGUAGE', 'URGENCY_LANGUAGE', 'DMARC_WEAK_POLICY'],
+      boundary_trust: 'sealed',
     },
     fields: buildFields({
       supplierName: 'Acme Office Supplies Ltd', number: 'ACM-1047', date: dateDaysAgo(now, 3), due: dateDaysAgo(now, -4), amount: 1_248_000,
@@ -583,6 +621,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       present: true, from_address: 'accounts@northwind-logistics.co.uk', from_display_name: 'Northwind Logistics', from_domain: 'northwind-logistics.co.uk',
       reply_to_domain: null, return_path_domain: 'bulk-mailer-77.example', spf: 'fail', dkim: 'none', dkim_domain: null, dmarc: 'fail', dmarc_policy: 'none',
       lookalike: null, domain_age_days: 3650, findings: ['DMARC_FAIL', 'SPF_FAIL', 'DKIM_MISSING', 'RETURN_PATH_MISMATCH', 'HEADER_ANOMALY', 'DMARC_WEAK_POLICY'],
+      boundary_trust: 'sealed',
     },
     fields: buildFields({ supplierName: 'Northwind Logistics Ltd', number: 'NWL-2291', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 321_540, vat: 'GB314159260', bank: northwindBank, phone: '+441184960402', company: '09876543' }),
     incoming: northwindBank,
@@ -590,13 +629,15 @@ export function createDatabase(now = Date.now()): MockDatabase {
     approvals: [], required_acknowledgements: ['DMARC_FAIL'],
   });
 
-  // 3. Tampered PDF: printed account changed, IBAN left alone, account seen with another supplier (F4).
+  // 3. Tampered PDF: new sort code and account drawn over the genuine ones (the text layer still holds the
+  // genuine values), IBAN left alone, and the account is already used by another supplier (F4).
   const tamperedBank = bank('230580', '12121299', null, 'J RIVERS', brightNew.iban);
   add({
     id: I.tampered, supplierId: S.brightwater, invoice_number: 'BWC-0311', invoice_date: dateDaysAgo(now, 2), amount_pence: 198_000,
     state: 'HELD', state_version: 2, hold_required: true, uploaded_by: ref(amy), submitted_at: isoMinutesAgo(now, 50),
     risk: riskView(now, 91, [
-      reason('IBAN_INCONSISTENT', 'rule', 0.9, 'The IBAN embeds sort code 40-12-76, but 23-05-80 is printed.'),
+      reason('PDF_VISUAL_MISMATCH', 'rule', 0.85, 'The sort code and account number shown on the page differ from the PDF text layer.'),
+      reason('IBAN_INCONSISTENT', 'rule', 0.9, 'The IBAN embeds a different sort code from the one printed.'),
       reason('MULE_ACCOUNT_REUSE', 'rule', 0.9, 'The printed account is already linked to another supplier.'),
       reason('BANK_DETAILS_CHANGED', 'rule', 0.85),
       reason('PDF_INCREMENTAL_UPDATE', 'rule', 0.6, 'Two revisions after the original.'),
@@ -604,15 +645,18 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reason('RECENT_MANDATE_CHANGE', 'model', 0.1),
     ], {
       contributions: contributions([
-        ['iban_inconsistent', 1, 1.65], ['payee_seen_other_supplier', 1, 1.31], ['pdf_incremental_updates', 2, 0.88], ['bank_details_changed', 1, 0.79],
+        ['iban_inconsistent', 1, 1.65], ['pdf_visual_mismatch', 1, 1.44], ['payee_seen_other_supplier', 1, 1.31], ['pdf_incremental_updates', 2, 0.88], ['bank_details_changed', 1, 0.79],
         ['pdf_producer_changed', 1, 0.36], ['days_since_mandate_change_log', 3.71, 0.22], ['dkim_aligned_pass', 1, -0.31], ['dmarc_pass', 1, -0.29],
       ]),
     }),
-    document: pdf(random, 'iLovePDF', { incremental_updates: 2, risk_flags: ['incremental_update', 'font_subset_mismatch'] }),
+    document: pdf(random, 'iLovePDF', { incremental_updates: 2, risk_flags: ['incremental-update', 'xmp-producer-mismatch', 'overprinted-text', 'text-layer-visual-mismatch'] }),
     email: genuineEmail('jamie@brightwater-clean.co.uk', 'Jamie Rivers', 'quarantine', 2900),
-    fields: buildFields({ supplierName: 'Brightwater Cleaning Services', number: 'BWC-0311', date: dateDaysAgo(now, 2), due: dateDaysAgo(now, -12), amount: 198_000, bank: tamperedBank, phone: '+447700900123', email: 'jamie@brightwater-clean.co.uk' }),
+    fields: buildFields({
+      supplierName: 'Brightwater Cleaning Services', number: 'BWC-0311', date: dateDaysAgo(now, 2), due: dateDaysAgo(now, -12), amount: 198_000, bank: tamperedBank,
+      phone: '+447700900123', email: 'jamie@brightwater-clean.co.uk', visual: { sort_code: 'hidden-candidate', account_number: 'override' },
+    }),
     incoming: tamperedBank,
-    callbacks: [], approvals: [], required_acknowledgements: ['IBAN_INCONSISTENT', 'MULE_ACCOUNT_REUSE', 'BANK_DETAILS_CHANGED'],
+    callbacks: [], approvals: [], required_acknowledgements: ['PDF_VISUAL_MISMATCH', 'IBAN_INCONSISTENT', 'MULE_ACCOUNT_REUSE', 'BANK_DETAILS_CHANGED'],
   });
 
   // 4. Just under the approval threshold and a possible duplicate (F5) - READY, medium.
@@ -621,6 +665,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     state: 'READY', state_version: 1, hold_required: false, uploaded_by: ref(dan), submitted_at: isoMinutesAgo(now, 130),
     risk: riskView(now, 52, [
       reason('DUPLICATE_INVOICE', 'rule', 0.5, 'Same amount as KIT-7789, received four days earlier.'),
+      reason('OCR_LOW_CONFIDENCE', 'rule', 0.4, 'The total in the PDF text could not be seen on the rendered page.'),
       reason('THRESHOLD_AVOIDANCE', 'model', 0.3, '£9,950.00 is 0.5% below the £10,000 high-value threshold.'),
       reason('AMOUNT_ANOMALY', 'model', 0.15),
       reason('ROUND_AMOUNT', 'model', 0.02),
@@ -632,8 +677,11 @@ export function createDatabase(now = Date.now()): MockDatabase {
     }),
     document: pdf(random, 'QuickBooks Online'),
     email: genuineEmail('billing@kestrel-it.co.uk', 'Kestrel IT Billing'),
-    fields: buildFields({ supplierName: 'Kestrel IT Consulting Ltd', number: 'KIT-7790', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 995_000, vat: 'GB271828182', bank: kestrelBank, phone: '+441632960555', company: 'SC612345' }),
-    incoming: kestrelBank, callbacks: [], approvals: [], required_acknowledgements: [],
+    fields: buildFields({
+      supplierName: 'Kestrel IT Consulting Ltd', number: 'KIT-7790', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 995_000, vat: 'GB271828182',
+      bank: kestrelBank, phone: '+441632960555', company: 'SC612345', visual: { total_amount: 'unconfirmed' },
+    }),
+    incoming: kestrelBank, callbacks: [], approvals: [], required_acknowledgements: ['OCR_LOW_CONFIDENCE'],
   });
 
   // 5. Routine low-risk invoice - READY.

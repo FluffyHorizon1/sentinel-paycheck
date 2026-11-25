@@ -111,6 +111,7 @@ L = likelihood, I = impact (1–5); R = L×I before controls; *Res.* = residual 
 | T06 | P2 | Session hijack or fixation | 3 | 4 | 12 | C12 `__Host-` cookie, Secure/HttpOnly/SameSite=Strict, token rotation on stage change, hashed tokens, idle/absolute expiry | Low |
 | T07 | P6 | Callback to the fraudster's number printed on the invoice | 4 | 5 | 20 | C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 `PHONE_MISMATCH` warning | Low |
 | T08 | P6 | Approval forged in another approver's name | 2 | 5 | 10 | C15 per-user Ed25519 keys wrapped by Argon2id(password) + server pepper; C16 step-up password + fresh TOTP | Low |
+| T43 | P3 | Forged boundary `Received`/`Return-Path` in an uploaded .eml (insider, or a clerk tricked into uploading an attacker-supplied .eml) makes SPF — and SPF-aligned DMARC — pass | 3 | 3 | 9 | C57 `provenance_trust_mode=arc-required`: boundary headers trusted only under a valid ARC seal (RFC 8617) from our own MTA, otherwise SPF is reported unverifiable and DMARC needs aligned DKIM; `boundary_trust` shown to the operator; C06 is independent of email authentication | Low (arc-required) / Med (uploaded-headers mode) |
 
 ### Tampering
 | ID | Element | Threat | L | I | R | Controls | Res. |
@@ -215,3 +216,4 @@ The control → implementation → verification matrix is maintained in [`docs/T
 | Export crosses to the bank by hand (T14) | Reconcile bank-portal totals against the signed manifest; Open Banking payment initiation (out of scope) |
 | Key ring held by the application (TB5) | Cloud KMS/HSM envelope encryption; separate KMS keys per purpose |
 | Synthetic training data (T40/A6) | Re-train and re-evaluate on consented, real but de-identified client data before production use |
+| Uploaded email headers are forgeable (T43) | Seal inbound mail with ARC at the boundary MTA and run `arc-required`, or ingest directly from the mailbox (IMAP/JMAP) instead of user uploads |

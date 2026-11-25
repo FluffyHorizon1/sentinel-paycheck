@@ -11,17 +11,18 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { setCsrfToken, subscribeApiEvents } from '../api/client';
+import { serverInstantToLocal, setCsrfToken, subscribeApiEvents } from '../api/client';
 import { ROLES } from '../api/contracts';
 import type { Role } from '../api/contracts';
 import { api } from '../api/endpoints';
 import type { SessionInfo, SessionStage, UserInfo } from '../api/types';
+import { restorePreferences } from '../lib/preferences';
 
 export const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 export const IDLE_WARNING_SECONDS = 120;
 export const ABSOLUTE_WARNING_SECONDS = 10 * 60;
 
-export type EndReason = 'user' | 'idle' | 'expired' | 'absolute' | 'elsewhere';
+export type EndReason = 'user' | 'idle' | 'expired' | 'absolute' | 'elsewhere' | 'signin-timeout';
 
 const END_NOTICES: Readonly<Record<EndReason, string>> = {
   user: 'You have signed out.',
@@ -29,6 +30,7 @@ const END_NOTICES: Readonly<Record<EndReason, string>> = {
   expired: 'Your session has ended. Please sign in again.',
   absolute: 'Your session reached its 8-hour limit. Please sign in again.',
   elsewhere: 'You were signed out in another tab or window.',
+  'signin-timeout': 'Signing in took longer than the time allowed, so it was cancelled to protect your account. Please start again.',
 };
 
 export const ANONYMOUS: SessionInfo = {
@@ -39,7 +41,7 @@ export const ANONYMOUS: SessionInfo = {
   absolute_expires_at: null,
 };
 
-const STAGES: ReadonlySet<string> = new Set<SessionStage>(['anonymous', 'password_verified', 'mfa_enrolment', 'mfa_verified']);
+const STAGES: ReadonlySet<string> = new Set<SessionStage>(['anonymous', 'password_change_required', 'password_verified', 'mfa_enrolment', 'mfa_verified']);
 const ROLE_SET: ReadonlySet<string> = new Set(ROLES);
 
 function asString(value: unknown): string | null {
@@ -76,11 +78,6 @@ export function parseSession(value: unknown): SessionInfo {
   };
 }
 
-function parseInstant(value: string | null): number | null {
-  if (value === null) return null;
-  const ms = Date.parse(value);
-  return Number.isNaN(ms) ? null : ms;
-}
 
 type ChannelMessage = { type: 'activity'; at: number } | { type: 'ended' };
 
@@ -107,6 +104,11 @@ export interface SessionContextValue {
   verifyMfa: (code: string) => Promise<SessionInfo>;
   confirmEnrolment: (code: string) => Promise<SessionInfo>;
   logout: (reason?: EndReason) => Promise<void>;
+  /**
+   * Changes the password and then re-reads the session: the server rotates the session (and so the CSRF
+   * token) on a password change, so the old token must not be used for anything afterwards.
+   */
+  changePassword: (current: string, next: string) => Promise<SessionInfo>;
   /** Re-reads the session; also resets the server idle timer ("Stay signed in"). */
   refresh: () => Promise<void>;
 }
@@ -140,9 +142,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setIdleDeadline(null);
       setAbsoluteDeadline(null);
     } else {
-      // Relative to the local clock: immune to client/server clock skew.
-      setIdleDeadline(Date.now() + IDLE_TIMEOUT_MS);
-      setAbsoluteDeadline(parseInstant(parsed.absolute_expires_at));
+      const latest = Date.now() + IDLE_TIMEOUT_MS;
+      if (parsed.stage === 'mfa_verified') {
+        // Slides with activity, measured on the local clock from the moment the server last saw us.
+        setIdleDeadline(latest);
+      } else {
+        // Sign-in stages do not slide: the server caps idle_expires_at at its fixed pre-MFA limit from
+        // login (session_pre_mfa_minutes). Converted with the measured server clock offset.
+        setIdleDeadline(Math.min(serverInstantToLocal(parsed.idle_expires_at) ?? latest, latest));
+      }
+      setAbsoluteDeadline(serverInstantToLocal(parsed.absolute_expires_at));
     }
     return parsed;
   }, []);
@@ -152,9 +161,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (endingRef.current) return;
       endingRef.current = true;
       try {
-        if (reason === 'user' || reason === 'idle' || reason === 'absolute') {
+        if (reason === 'user' || reason === 'idle' || reason === 'absolute' || reason === 'signin-timeout') {
           // Revoke server-side too; failure (e.g. already expired) still ends the local session.
           await api.logout().catch(() => undefined);
+          // The logout response carries Clear-Site-Data: "storage", which also wipes the (non-sensitive)
+          // display preferences - a high-contrast user would lose their theme at every sign-out.
+          restorePreferences();
         }
       } finally {
         apply(ANONYMOUS);
@@ -249,6 +261,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const verifyMfa = useCallback(async (code: string) => apply(await api.verifyMfa({ code })), [apply]);
   const confirmEnrolment = useCallback(async (code: string) => apply(await api.confirmMfaEnrolment({ code })), [apply]);
   const logout = useCallback((reason: EndReason = 'user') => end(reason), [end]);
+  const changePassword = useCallback(
+    async (current: string, next: string) => {
+      await api.changePassword({ current_password: current, new_password: next });
+      return apply(await api.session());
+    },
+    [apply],
+  );
   const clearNotice = useCallback(() => {
     setNotice(null);
   }, []);
@@ -269,9 +288,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       verifyMfa,
       confirmEnrolment,
       logout,
+      changePassword,
       refresh,
     };
-  }, [ready, session, idleDeadline, absoluteDeadline, notice, clearNotice, login, verifyMfa, confirmEnrolment, logout, refresh]);
+  }, [ready, session, idleDeadline, absoluteDeadline, notice, clearNotice, login, verifyMfa, confirmEnrolment, logout, changePassword, refresh]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

@@ -1,8 +1,10 @@
 """ctypes binding for ``libpaycheck_scorer.so`` (the header-only C++17 PCTREE/1 scorer behind a C ABI).
 
-Library resolution: ``$PAYCHECK_NATIVE_LIB`` if set, else ``native/build/libpaycheck_scorer.so`` in the
-source tree. When the library is absent, unloadable, has an unexpected ABI version or fails the file
-permission check, :func:`load_library` returns ``None`` and callers fall back to the Python scorer.
+Library resolution: ``PAYCHECK_NATIVE_LIB`` (environment variable; absolute path to the shared library, e.g.
+``/opt/paycheck/lib/libpaycheck_scorer.so`` in the API image) if set, else ``native/build/libpaycheck_scorer.so``
+in the source tree. When the library is absent, unloadable, has an unexpected ABI version or fails the file
+permission check, :func:`load_library` returns ``None`` and callers fall back to the Python scorer. Whether
+serving tries the native scorer at all is ``Settings.prefer_native_scorer`` (``PAYCHECK_PREFER_NATIVE_SCORER``).
 
 Memory safety at the boundary
 -----------------------------

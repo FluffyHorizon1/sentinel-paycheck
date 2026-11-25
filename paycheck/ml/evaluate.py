@@ -505,6 +505,22 @@ def _curve_points(y: NDArray[Any], score: NDArray[np.float64], limit: int = 200)
 # ---------------------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class InMemoryManifest:
+    """Manifest-shaped provenance for :class:`InMemoryModel` (same fields as ``serving.Manifest``, no files).
+
+    ``created_at`` is ``None``: nothing in the evaluation reads the wall clock.
+    """
+
+    model_id: str
+    created_at: None
+    classifier_kind: str
+    anomaly_threshold: float | None
+    hold_threshold: int
+    metrics: Mapping[str, str]
+    training: Mapping[str, str]
+
+
 class InMemoryModel:
     """:class:`paycheck.interfaces.LoadedModel` adapter over the in-memory sklearn models.
 
@@ -516,13 +532,30 @@ class InMemoryModel:
 
     scorer_kind: Literal["native", "python"] = "python"
 
-    def __init__(self, fitted: Any, anomaly: Any, *, model_id: str = "evaluation-in-memory") -> None:
+    def __init__(
+        self,
+        fitted: Any,
+        anomaly: Any,
+        *,
+        model_id: str = "evaluation-in-memory",
+        metrics: Mapping[str, str] | None = None,
+        training: Mapping[str, str] | None = None,
+    ) -> None:
         self._fitted = fitted
         self._anomaly = anomaly
         self.model_id = model_id
         self.sha256 = "0" * 64
         self.hold_threshold = int(fitted.hold.threshold)
         self.anomaly_threshold: float | None = float(anomaly.threshold)
+        self.manifest = InMemoryManifest(
+            model_id=model_id,
+            created_at=None,
+            classifier_kind=str(fitted.family),
+            anomaly_threshold=self.anomaly_threshold,
+            hold_threshold=self.hold_threshold,
+            metrics=dict(metrics or {}),
+            training=dict(training or {}),
+        )
         self._cache: dict[tuple[float, ...], Any] = {}
 
     def prime(self, x: NDArray[np.float64]) -> None:
@@ -641,7 +674,9 @@ def build_system_scorers(result: Any, config: EvaluationConfig, workdir: Any) ->
         source = "signed PCTREE bundle (ephemeral key) loaded via paycheck.ml.serving"
     except Exception as exc:  # any exporter/loader failure degrades to the adapter, and is reported
         status["bundle_fallback_reason"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        model = InMemoryModel(result.model, result.anomaly)
+        model = InMemoryModel(
+            result.model, result.anomaly, metrics=result.manifest_metrics(), training=result.manifest_training()
+        )
     status["available"] = "true"
     status["model_source"] = source
     scorers = {
@@ -708,7 +743,7 @@ MOVES: tuple[Move, ...] = (
     ),
     Move(
         "clean_pdf",
-        "re-render the PDF with the supplier's usual producer, no edits or active content",
+        "re-render the PDF with the supplier's usual producer: no edits, active content or hidden text",
         (
             "pdf_active_content",
             "pdf_incremental_updates",
@@ -717,6 +752,7 @@ MOVES: tuple[Move, ...] = (
             "iban_inconsistent",
             "ocr_used",
             "extraction_min_conf",
+            "pdf_visual_mismatch",
         ),
     ),
     Move(
@@ -724,8 +760,9 @@ MOVES: tuple[Move, ...] = (
         "copy the genuine VAT number and phone numbers",
         ("vat_invalid", "vat_mismatch_ledger", "phone_mismatch"),
     ),
-    # A duplicate repeats a number (a sequence regression) or arrives within 7 days with the same amount
-    # (an abnormal cadence), so while duplicate_suspect is set the sequence cannot look normal.
+    # A duplicate repeats a number (a sequence regression) or recurs with the same amount inside the
+    # supplier's duplicate window (an abnormal cadence), so while duplicate_suspect is set the sequence
+    # cannot look normal.
     Move(
         "mimic_sequence",
         "continue the supplier's numbering and cadence",
@@ -734,21 +771,33 @@ MOVES: tuple[Move, ...] = (
     ),
     Move(
         "avoid_duplicate_window",
-        "renumber and wait more than 7 days",
+        "renumber and resubmit outside the duplicate window",
         ("duplicate_suspect",),
         forbidden_for=frozenset({"DUPLICATE_OR_INFLATED"}),
     ),
     Move("fresh_mule", "use a mule account not linked to another supplier", ("payee_seen_other_supplier",)),
 )
 
+#: Fraud classes whose payoff is a payment to the attacker's account (corpus F1-F4).
+REDIRECT_CLASSES = frozenset({"LOOKALIKE_DOMAIN", "SPOOFED_DOMAIN", "VENDOR_ACCOUNT_TAKEOVER", "DOCUMENT_TAMPERING"})
+
+
+def _non_controllable() -> str:
+    from paycheck.contracts import FEATURE_SPECS
+
+    return ", ".join(spec.name for spec in FEATURE_SPECS if not spec.attacker_controllable)
+
+
 IRREDUCIBLE = (
-    "bank_details_changed (a payment redirect needs new details)",
-    "every feature FEATURE_SPECS marks attacker_controllable=False (sender_domain_known, dmarc_policy_strength, "
-    "no_active_mandate, days_since_mandate_change_log, mandate_changes_180d, history_count_log)",
+    "bank_details_changed (a payment redirect needs new details; printing valid details to clear "
+    "bank_details_invalid makes a redirect show as a bank change)",
+    f"every feature FEATURE_SPECS marks attacker_controllable=False ({_non_controllable()})",
     "amount_log10 (order of magnitude of the supplier's billing)",
     "supplier_unmatched (changing it would also require forging the non-controllable history features)",
     "the defining artefact of DUPLICATE_OR_INFLATED (amount anomaly, duplicate window) and, for any duplicate, "
     "its broken numbering/cadence",
+    "the direction of risk: a move never pushes a feature in the risk-increasing direction of its "
+    "FeatureSpec.risk_polarity (targets are benign medians, snapped to 0/1 for binary features)",
 )
 
 
@@ -760,13 +809,28 @@ def _validate_moves() -> None:
     for move in MOVES:
         if not set(move.blocked_by) <= known:
             raise RuntimeError(f"evasion move {move.name} is blocked by unknown features")
+        if not set(move.fixed or {}) <= set(move.features):
+            raise RuntimeError(f"evasion move {move.name} fixes features it does not move")
         illegal = set(move.features) - controllable
         if illegal or "bank_details_changed" in move.features:
             raise RuntimeError(f"evasion move {move.name} touches non-controllable features {sorted(illegal)}")
 
 
+def _no_riskier(current: float, target: float, polarity: str) -> float:
+    """Move toward ``target`` but never in the risk-increasing direction given by ``risk_polarity``."""
+    if polarity == "high":
+        return min(current, target)
+    if polarity == "low":
+        return max(current, target)
+    return target
+
+
 def benign_targets(x_train: NDArray[np.float64], y_train: NDArray[Any]) -> dict[str, float]:
-    """Benign medians (email features: among benign rows that had an email), unit-norm median hour."""
+    """Benign medians (email features: among benign rows that had an email), unit-norm median hour.
+
+    Binary features (``FeatureSpec.binary``) are snapped to 0/1, so a target is always a value the
+    feature builder can actually produce.
+    """
     from paycheck.contracts import FEATURE_INDEX, FEATURE_SPECS
 
     benign = x_train[np.asarray(y_train) == 0]
@@ -776,7 +840,10 @@ def benign_targets(x_train: NDArray[np.float64], y_train: NDArray[Any]) -> dict[
     targets = {}
     for spec in FEATURE_SPECS:
         source = with_email if spec.group == "email" else benign
-        targets[spec.name] = float(np.median(source[:, FEATURE_INDEX[spec.name]]))
+        median = float(np.median(source[:, FEATURE_INDEX[spec.name]]))
+        if spec.binary:  # a binary feature can only take 0 or 1; an exact tie goes to the lower-risk value
+            median = 1.0 if median > 0.5 or (median == 0.5 and spec.risk_polarity == "low") else 0.0
+        targets[spec.name] = median
     s, c = targets["hour_sin"], targets["hour_cos"]
     norm = math.hypot(s, c) or 1.0
     targets["hour_sin"], targets["hour_cos"] = s / norm, c / norm
@@ -803,7 +870,8 @@ def apply_move(
         return None
     out = row.copy()
     for name in move.features:
-        out[FEATURE_INDEX[name]] = (move.fixed or {}).get(name, targets[name])
+        target = (move.fixed or {}).get(name, targets[name])
+        out[FEATURE_INDEX[name]] = _no_riskier(float(row[FEATURE_INDEX[name]]), target, _POLARITY[name])
     if not has_email:  # keep the "no email" pattern intact whatever else changes
         for name in EMAIL_FEATURES:
             out[FEATURE_INDEX[name]] = row[FEATURE_INDEX[name]]
@@ -811,6 +879,42 @@ def apply_move(
 
 
 DROP_EMAIL = Move("drop_email", "deliver the invoice without its email (post or portal upload)", ())
+VALID_BANK_DETAILS = Move(
+    "valid_bank_details",
+    "print valid bank details (for a redirect the new account then shows as a bank change)",
+    ("bank_details_invalid",),
+)
+SPECIAL_MOVES = (DROP_EMAIL, VALID_BANK_DETAILS)
+
+
+def _polarities() -> dict[str, str]:
+    from paycheck.contracts import FEATURE_SPECS
+
+    return {spec.name: spec.risk_polarity for spec in FEATURE_SPECS}
+
+
+_POLARITY = _polarities()
+
+
+def _valid_bank_details(row: NDArray[np.float64], fraud_class: str) -> NDArray[np.float64] | None:
+    """Clear ``bank_details_invalid``; a payment redirect against an existing mandate becomes a bank change.
+
+    This is the closure of the fs-1 evasion (unusable details hid the redirect): with valid details the
+    attacker's account is compared with the mandate, so ``bank_details_changed`` can only go *up*.
+    """
+    from paycheck.contracts import FEATURE_INDEX
+
+    if row[FEATURE_INDEX["bank_details_invalid"]] < 0.5:
+        return None
+    out = row.copy()
+    out[FEATURE_INDEX["bank_details_invalid"]] = 0.0
+    if fraud_class in REDIRECT_CLASSES and row[FEATURE_INDEX["no_active_mandate"]] == 0.0:
+        out[FEATURE_INDEX["bank_details_changed"]] = 1.0
+    return out
+
+
+def _special_move(move: Move, row: NDArray[np.float64], fraud_class: str) -> NDArray[np.float64] | None:
+    return _drop_email(row) if move is DROP_EMAIL else _valid_bank_details(row, fraud_class)
 
 
 def _drop_email(row: NDArray[np.float64]) -> NDArray[np.float64] | None:
@@ -842,7 +946,7 @@ def greedy_evasion(
     ``b`` moves; the attacker stops once undetected), and the moves used.
     """
     _validate_moves()
-    moves: list[Move] = [*MOVES, DROP_EMAIL]
+    moves: list[Move] = [*MOVES, *SPECIAL_MOVES]
     budget = len(moves) if max_budget is None else max_budget
     n = rows.shape[0]
     state = rows.copy()
@@ -855,7 +959,10 @@ def greedy_evasion(
             for move in moves:
                 if move.name in used[i]:
                     continue
-                candidate = _drop_email(state[i]) if move is DROP_EMAIL else apply_move(state[i], move, str(classes[i]), targets)
+                if move in SPECIAL_MOVES:
+                    candidate = _special_move(move, state[i], str(classes[i]))
+                else:
+                    candidate = apply_move(state[i], move, str(classes[i]), targets)
                 if candidate is not None and not np.array_equal(candidate, state[i]):
                     options.append((move.name, candidate))
             if not options:
@@ -921,7 +1028,7 @@ def evasion_study(result: Any, scorers: Mapping[str, SystemScorer]) -> dict[str,
 
     out: dict[str, Any] = {
         "n_fraud_test": int(fraud.sum()),
-        "moves": [{"name": m.name, "description": m.description, "features": list(m.features)} for m in (*MOVES, DROP_EMAIL)],
+        "moves": [{"name": m.name, "description": m.description, "features": list(m.features)} for m in (*MOVES, *SPECIAL_MOVES)],
         "irreducible": list(IRREDUCIBLE),
         "targets": "benign training medians (email features among benign invoices with an email)",
         "ml_only": summarise(curves["ml_only"]),

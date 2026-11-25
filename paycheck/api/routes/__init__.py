@@ -29,6 +29,10 @@ ROUTERS: tuple[str, ...] = (
     "paycheck.api.routes.auth",
     "paycheck.api.routes.admin",
     "paycheck.api.routes.audit",
+    "paycheck.api.routes.invoices",
+    "paycheck.api.routes.suppliers",
+    "paycheck.api.routes.exports",
+    "paycheck.api.routes.analytics",
 )
 
 

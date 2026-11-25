@@ -74,14 +74,19 @@ export default defineConfig(({ command, mode }) => {
       __PAYCHECK_MOCKS__: JSON.stringify(mocksEnabled),
     },
     server: {
-      host: '127.0.0.1',
+      // Loopback only. "localhost" (not 127.0.0.1) because the browser's Origin header must match the
+      // API's allow-list (Settings.allowed_origins defaults to http://localhost:5173 for development):
+      // the proxy keeps the browser's Origin, so unsafe requests from http://127.0.0.1:5173 would be
+      // refused with 403 CSRF_FAILED.
+      host: 'localhost',
       port: 5173,
       strictPort: true,
       proxy: API_PROXY,
       headers: SECURITY_HEADERS,
     },
     preview: {
-      host: '127.0.0.1',
+      // http://localhost:4173 is in the API's default allowed_origins too (see above).
+      host: 'localhost',
       port: 4173,
       strictPort: true,
       proxy: API_PROXY,
@@ -96,14 +101,15 @@ export default defineConfig(({ command, mode }) => {
       assetsInlineLimit: 0,
       target: 'es2022',
       reportCompressedSize: true,
-      rollupOptions: {
+      rolldownOptions: {
         output: {
           // Framework code changes rarely: separate chunks stay cached across console releases.
-          manualChunks(id: string) {
-            if (id.includes('/node_modules/react-router/')) return 'router';
-            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
-            if (id.includes('/node_modules/')) return 'vendor';
-            return undefined;
+          codeSplitting: {
+            groups: [
+              { name: 'router', test: /[\\/]node_modules[\\/]react-router[\\/]/, priority: 30 },
+              { name: 'react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
+              { name: 'vendor', test: /[\\/]node_modules[\\/]/, priority: 10 },
+            ],
           },
         },
       },

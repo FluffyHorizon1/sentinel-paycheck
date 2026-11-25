@@ -144,16 +144,13 @@ already allow-listed in `.gitleaks.toml`.
 
 ## Requested contract changes
 
-0. **Blocking for `make evaluate` / CI corpus-eval: `paycheck.ml.datasets.labels_from_manifest`.** It keys
-   labels by `document_sha256` and raises "conflicting labels for one document". The five
-   `duplicate_same_bytes` F5 rows are byte-identical to earlier BENIGN invoices *by specification* (F5 "same
-   PDF bytes later"): INV-0204/0168, INV-0267/0200, INV-0298/0266, INV-0319/0294 and INV-0505/0496. One
-   document legitimately carries two labels depending on its context. Please key labels by manifest `id`, or
-   by `(document_sha256, submitted_at)`, with the replay recording the manifest id of each upload. The same
-   rows need item 3.
-1. **FIXTURES.md.** Document the additive keys: the `truth` extras (`due_date`, `account_name`, `phone`,
-   `company_number`, `supplier_name`, `currency`), the `profile` extras, `dmarc: null`,
-   `data/corpus/expectations.jsonl`, and that the registry is keyed by registrable domain.
+0. **Resolved: labels keyed by manifest id.** The five `duplicate_same_bytes` F5 rows (INV-0204/0168,
+   INV-0267/0200, INV-0298/0266, INV-0319/0294, INV-0505/0496) share their document hash with BENIGN originals
+   by specification. ML now keys labels by manifest `id` (`labels_by_manifest_id` / `labels_for_invoices`).
+   Hash-keyed `labels_from_manifest` still rejects this manifest and must not be used for the corpus.
+1. **Done: FIXTURES.md.** It now documents the additive `truth` and `profile` keys, `dmarc: null`,
+   `expectations.jsonl`, the registrable-domain registry keys, the one-document-two-labels rule and the email
+   conventions.
 2. **Document parser (`paycheck.document.textlayer`).** Drop text occluded by later-drawn opaque fills (F4
    overlays), as described above.
 3. **Upload path.** Make it tolerate byte-identical documents (`stored_file.sha256` UNIQUE).

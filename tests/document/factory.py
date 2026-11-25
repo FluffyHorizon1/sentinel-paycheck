@@ -179,9 +179,15 @@ def _label_text(spec: InvoiceSpec, name: FieldName) -> str:
     return spec.labels[name] + (":" if spec.colon else "")
 
 
-def render_invoice(spec: InvoiceSpec, *, white_box_overlay: dict[FieldName, str] | None = None) -> bytes:
+def render_invoice(
+    spec: InvoiceSpec,
+    *,
+    white_box_overlay: dict[FieldName, str] | None = None,
+    positions_out: dict[FieldName, tuple[float, float, float, float]] | None = None,
+) -> bytes:
     """Render ``spec`` to PDF bytes. ``white_box_overlay`` paints a white box over the printed value of each
-    named field and prints the given replacement text on top (classic overlay tampering)."""
+    named field and prints the given replacement text on top (classic overlay tampering). ``positions_out``
+    receives (x, baseline_y, width, font_size) of every printed value."""
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
 
@@ -326,6 +332,8 @@ def render_invoice(spec: InvoiceSpec, *, white_box_overlay: dict[FieldName, str]
             c.rect(x - 1, by - 3, w + 2, size + 5, stroke=0, fill=1)
             c.setFillColorRGB(0, 0, 0)
             text(x, by, replacement)
+    if positions_out is not None:
+        positions_out.update({name: (x, by, w, float(size)) for name, (x, by, w) in positions.items()})
     c.showPage()
     for extra in range(1, spec.pages):
         text(50, height - 60, f"Terms and conditions - page {extra + 1}")
@@ -481,3 +489,39 @@ def png_header_only(width: int, height: int) -> bytes:
 
     ihdr = struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"\x00" * 64)) + chunk(b"IEND", b"")
+
+
+def incremental_overlay(
+    pdf: bytes, edits: list[tuple[float, float, float, float, str]], *, dx: float = 0.8, dy: float = -0.5
+) -> bytes:
+    """Append a pypdf incremental update that white-outs boxes and retypes text on top - the commonest real
+    invoice-tampering workflow (and the corpus F4 mechanism). ``edits`` are (x, baseline_y, width, size, new_text)
+    in PDF user space; the new text is slightly misregistered by (dx, dy) as hand-placed edits are."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, StreamObject
+
+    writer = PdfWriter(PdfReader(io.BytesIO(pdf)), incremental=True)
+    page = writer.pages[0]
+    resources = page["/Resources"].get_object()
+    fonts = resources["/Font"].get_object()
+    fonts[NameObject("/FEd1")] = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")}))
+    ops = [b"Q", b"q"]
+    for x, y, width, size, text in edits:
+        ops.append(f"1 1 1 rg {x - 1.5:.2f} {y - size * 0.28:.2f} {width + 3:.2f} {size * 1.22:.2f} re f".encode())
+        ops.append(f"0 0 0 rg BT /FEd1 {size:.2f} Tf {x + dx:.2f} {y + dy:.2f} Td ({text}) Tj ET".encode())
+    ops.append(b"Q")
+    save, restore = StreamObject(), StreamObject()
+    save.set_data(b"q\n")
+    restore.set_data(b"\n".join(ops) + b"\n")
+    contents = ArrayObject([writer._add_object(save)])
+    existing = page.raw_get("/Contents")
+    resolved = existing.get_object()
+    contents.extend(resolved if isinstance(resolved, ArrayObject) else [existing])
+    contents.append(writer._add_object(restore))
+    page[NameObject("/Contents")] = contents
+    writer.add_metadata({"/Producer": "PDF Editor 10"})
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()

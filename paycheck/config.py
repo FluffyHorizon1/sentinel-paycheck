@@ -46,6 +46,10 @@ class Settings(BaseModel):
     blind_index_key_id: str = "k1"
     model_public_key: bytes | None = None  # Ed25519 raw public key (32 bytes)
     model_dir: Path = Path("models")
+    # Rollback protection: if non-empty, only signed manifests with these SHA-256 digests may load (an attacker
+    # who can rewrite models/CURRENT could otherwise point it at an older, weaker - but validly signed - bundle).
+    model_allowed_sha256: tuple[str, ...] = ()
+    prefer_native_scorer: bool = True  # C++17 scorer via PAYCHECK_NATIVE_LIB / native/build, else pure Python
 
     # --- files and sandbox ---------------------------------------------------------------------
     data_dir: Path = Path("var")  # quarantine/, pages/, exports/, checkpoints/ live underneath
@@ -54,6 +58,8 @@ class Settings(BaseModel):
     max_pages: int = 20
     sandbox_mode: Literal["subprocess", "unix-socket"] = "subprocess"
     parser_socket: Path | None = None
+    parser_concurrency: int = Field(default=2, ge=1, le=16)  # simultaneous sandbox workers per process/service
+    parser_service_allowed_uids: tuple[int, ...] = ()  # peer uids allowed on the parser socket (SO_PEERCRED); () = own uid
     parser_timeout_s: float = 25.0
     parser_cpu_s: int = 25
     parser_memory_mb: int = 1024
@@ -62,9 +68,18 @@ class Settings(BaseModel):
     # --- email provenance ------------------------------------------------------------------------
     dns_mode: Literal["live", "fixture"] = "fixture"
     dns_fixture_path: Path | None = Path("data/fixtures/dns_zone.json")
+    dns_nameservers: tuple[str, ...] = ()  # live mode; () = system resolver configuration
+    dns_timeout_s: float = Field(default=2.0, gt=0, le=10)
+    dns_max_queries_per_message: int = Field(default=40, ge=10, le=200)  # SPF+DKIM+DMARC budget (RFC 7208 s4.6.4)
+    registry_mode: Literal["fixture", "rdap", "off"] | None = None  # None: fixture when dns_mode=fixture, else rdap
     domain_registry_path: Path | None = Path("data/fixtures/domain_registry.json")
     trusted_authserv_ids: tuple[str, ...] = ("mx.harbourside-accounts.example",)
     boundary_mta_hosts: tuple[str, ...] = ("mx.harbourside-accounts.example",)
+    # Threat T43: uploaded .eml files could carry a forged boundary Received header. "arc-required" trusts the
+    # boundary headers (and therefore SPF) only when an ARC set (RFC 8617) from a trusted sealer verifies;
+    # otherwise SPF is reported as unverifiable and DMARC can pass through aligned DKIM alone.
+    provenance_trust_mode: Literal["uploaded-headers", "arc-required"] = "uploaded-headers"
+    arc_trusted_sealers: tuple[str, ...] = ()  # ARC-Seal d= domains of our own boundary MTA
 
     # --- authentication ----------------------------------------------------------------------------
     password_hash: Argon2Params = Argon2Params()
@@ -75,8 +90,15 @@ class Settings(BaseModel):
     login_max_failures: int = 5
     lockout_minutes: int = 15
     login_rate_per_minute: int = 10  # per client address
+    session_pre_mfa_minutes: int = Field(default=15, ge=1, le=60)
     cookie_name: str = "__Host-paycheck_session"
-    allowed_origins: tuple[str, ...] = ("https://localhost:8443", "http://localhost:5173")
+    allowed_origins: tuple[str, ...] = ("https://localhost:8443", "http://localhost:5173", "http://localhost:4173")
+    trusted_proxies: tuple[str, ...] = ()  # IPs/CIDRs whose X-Forwarded-For is honoured; () = trust none
+
+    # --- confidential-data reveal (C32) ---------------------------------------------------------------
+    reveal_limit: int = Field(default=10, ge=1, le=100)  # audited reveals per user per window
+    reveal_window_minutes: int = Field(default=10, ge=1, le=120)
+    reveal_ttl_seconds: int = Field(default=120, ge=15, le=600)  # how long an unredacted view stays available
 
     # --- policy ----------------------------------------------------------------------------------------
     high_value_threshold_pence: int = 1_000_000
@@ -103,6 +125,12 @@ class Settings(BaseModel):
             raise ValueError("blind_index_key_id is not present in root_keys")
 
     # Directory helpers ---------------------------------------------------------------------------
+    @property
+    def effective_registry_mode(self) -> Literal["fixture", "rdap", "off"]:
+        if self.registry_mode is not None:
+            return self.registry_mode
+        return "fixture" if self.dns_mode == "fixture" else "rdap"
+
     @property
     def quarantine_dir(self) -> Path:
         return self.data_dir / "quarantine"
@@ -132,6 +160,8 @@ class Settings(BaseModel):
             problems.append("fixture DNS must not be used in production")
         if any(origin.startswith("http://") for origin in self.allowed_origins):
             problems.append("plain-HTTP origin allowed")
+        if any(proxy in ("0.0.0.0/0", "::/0") for proxy in self.trusted_proxies):
+            problems.append("every address is trusted as a proxy (X-Forwarded-For spoofing)")
         if problems:
             raise ConfigurationError(detail="; ".join(problems))
 
@@ -169,7 +199,12 @@ def settings_from_env() -> Settings:
         "PAYCHECK_DNS_MODE": "dns_mode",
         "PAYCHECK_DNS_FIXTURE_PATH": "dns_fixture_path",
         "PAYCHECK_DOMAIN_REGISTRY_PATH": "domain_registry_path",
+        "PAYCHECK_REGISTRY_MODE": "registry_mode",
+        "PAYCHECK_PROVENANCE_TRUST_MODE": "provenance_trust_mode",
         "PAYCHECK_TIMEZONE": "timezone",
+        "PAYCHECK_PARSER_CONCURRENCY": "parser_concurrency",
+        "PAYCHECK_HOLD_SCORE_THRESHOLD": "hold_score_threshold",
+        "PAYCHECK_PREFER_NATIVE_SCORER": "prefer_native_scorer",
     }
     for var, field in simple.items():
         if var in env:
@@ -185,7 +220,12 @@ def settings_from_env() -> Settings:
         values["model_public_key"] = base64.b64decode(model_pub, validate=True)
     for var, field in (("PAYCHECK_TRUSTED_AUTHSERV_IDS", "trusted_authserv_ids"),
                        ("PAYCHECK_BOUNDARY_MTA_HOSTS", "boundary_mta_hosts"),
-                       ("PAYCHECK_ALLOWED_ORIGINS", "allowed_origins")):
+                       ("PAYCHECK_ALLOWED_ORIGINS", "allowed_origins"),
+                       ("PAYCHECK_TRUSTED_PROXIES", "trusted_proxies"),
+                       ("PAYCHECK_DNS_NAMESERVERS", "dns_nameservers"),
+                       ("PAYCHECK_ARC_TRUSTED_SEALERS", "arc_trusted_sealers"),
+                       ("PAYCHECK_MODEL_ALLOWED_SHA256", "model_allowed_sha256"),
+                       ("PAYCHECK_PARSER_SERVICE_ALLOWED_UIDS", "parser_service_allowed_uids")):
         if var in env:
             values[field] = tuple(v.strip() for v in env[var].split(",") if v.strip())
     settings = Settings(**values)  # type: ignore[arg-type]

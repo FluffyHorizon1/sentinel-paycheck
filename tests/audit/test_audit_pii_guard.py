@@ -127,3 +127,15 @@ def test_append_with_personal_data_writes_nothing(db, settings, keyring):
 def test_hex_looking_ibans_are_still_rejected(iban):
     """Regression: an all-hex IBAN must not be mistaken for a hexadecimal digest."""
     assert personal_data_finding(iban) == "IBAN-like value"
+
+
+@pytest.mark.parametrize("value", ["203.0.113.7", "203.0.113.0/32", "from-198.51.100.23", "2001:db8::1", "::1",
+                                   "2001:db8::/128", "fe80::1%eth0"])
+def test_full_ip_addresses_are_rejected(value):
+    assert personal_data_finding(value) is not None
+
+
+@pytest.mark.parametrize("value", ["203.0.113.0/24", "10.0.0.0/8", "2001:db8:1234::/48", "2001:db8:1:2::/64",
+                                   "abcd:ef01:2345:6789", "13:00:00", "1.9.1"])
+def test_networks_fingerprints_and_versions_are_not_ip_addresses(value):
+    assert personal_data_finding(value) is None

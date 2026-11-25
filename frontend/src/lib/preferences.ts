@@ -37,22 +37,37 @@ function storage(): Storage | null {
   }
 }
 
+/** The last preferences read or written, so they can be put back after a Clear-Site-Data wipe. */
+let current: Preferences | null = null;
+
 export function loadPreferences(): Preferences {
   const raw = storage()?.getItem(STORAGE_KEY);
-  if (!raw || raw.length > 200) return { ...DEFAULT_PREFERENCES };
-  try {
-    return sanitise(JSON.parse(raw));
-  } catch {
-    return { ...DEFAULT_PREFERENCES };
+  let loaded: Preferences = { ...DEFAULT_PREFERENCES };
+  if (raw && raw.length <= 200) {
+    try {
+      loaded = sanitise(JSON.parse(raw));
+    } catch {
+      loaded = { ...DEFAULT_PREFERENCES };
+    }
   }
+  current = loaded;
+  return loaded;
 }
 
 export function savePreferences(preferences: Preferences): void {
   const clean = sanitise(preferences);
+  current = clean;
   try {
     storage()?.setItem(STORAGE_KEY, JSON.stringify({ theme: clean.theme, shortcuts: clean.shortcuts }));
   } catch {
     // Quota or policy errors are non-fatal: the in-memory preference still applies.
+  }
+}
+
+/** Re-write the in-memory preferences (only if the user ever chose any) after storage was cleared. */
+export function restorePreferences(): void {
+  if (current && (current.theme !== DEFAULT_PREFERENCES.theme || current.shortcuts !== DEFAULT_PREFERENCES.shortcuts)) {
+    savePreferences(current);
   }
 }
 

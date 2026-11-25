@@ -40,7 +40,7 @@ superset (no FIXTURES key is renamed or retyped). `data/corpus/` is git-ignored 
 | `data/corpus/CORPUS_CARD.md` | datasheet (Gebru et al. 2021) with counts computed from the files |
 | `data/corpus/SHA256SUMS` | every corpus file plus the three fixtures (`sha256sum -c SHA256SUMS`) |
 
-Additions to the FIXTURES shapes:
+Additions to the FIXTURES shapes (also documented in FIXTURES.md):
 
 * `truth` also carries `due_date`, `account_name`, `phone` (E.164, the number printed), `company_number`,
   `supplier_name` (legal name) and `currency`. `truth` is what is *visibly printed*. For an F4 overlay that means

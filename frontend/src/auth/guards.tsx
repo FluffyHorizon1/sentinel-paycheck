@@ -16,6 +16,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   if (!ready) return <Loading label="Checking your session…" />;
   const from = `${location.pathname}${location.search}`;
   if (session.stage === 'anonymous') return <Navigate to="/login" replace state={{ from }} />;
+  if (session.stage === 'password_change_required') return <Navigate to="/change-password" replace state={{ from }} />;
   if (session.stage !== 'mfa_verified') return <Navigate to="/mfa" replace state={{ from }} />;
   return children;
 }

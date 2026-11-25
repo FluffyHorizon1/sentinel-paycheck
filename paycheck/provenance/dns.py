@@ -8,9 +8,13 @@ Three implementations:
   search lists disabled, CNAME chains limited to 8 links, bounded record counts and sizes. Every failure
   mode collapses to ``servfail`` so that callers map it to ``temperror`` (fail closed).
 * :class:`CountingResolver` - wraps any resolver for the duration of *one message*: memoises answers,
-  enforces a query budget and an optional elapsed-time budget (RFC 7208 s4.6.4 asks for an overall time
-  limit on SPF evaluation; we apply one to the whole message), and converts any exception or malformed
-  answer from the wrapped resolver into ``servfail``.
+  enforces the per-message query budget (``settings.dns_max_queries_per_message``) and an optional
+  elapsed-time budget, and converts any exception or malformed answer from the wrapped resolver into
+  ``servfail``. :meth:`CountingResolver.stage` hands each analysis stage (ARC, SPF, DKIM, DMARC) a view
+  with its own time budget (RFC 7208 s4.6.4 asks for an elapsed-time limit on SPF evaluation) and a
+  *reservation*: a stage may only spend the budget down to what the later stages need, so a sender whose
+  SPF record is expensive (attacker-controlled: up to 111 lookups within RFC 7208's limits) cannot starve
+  the DMARC lookup for a spoofed From domain and turn its ``fail`` into an inconclusive ``temperror``.
 
 Resolvers never raise to their caller: an exception escaping a resolver would let a hostile domain abort
 analysis of a message, so every error is an answer.
@@ -251,7 +255,8 @@ class CountingResolver:
     elapsed, every further *uncached* query returns ``servfail`` and ``exhausted`` is set; callers map that
     to ``temperror``, so exhausting the budget can never make a message look *more* authentic.
     The default of 128 covers RFC 7208's worst legitimate case (10 DNS terms, each "mx" expanding to 10
-    address lookups, plus the initial TXT) together with 5 DKIM key and 2 DMARC lookups.
+    address lookups, plus the initial TXT) together with 5 DKIM key and 2 DMARC lookups; the analyser
+    uses ``settings.dns_max_queries_per_message`` instead and protects later stages with :meth:`stage`.
     """
 
     def __init__(
@@ -277,13 +282,18 @@ class CountingResolver:
             return True
         return self.time_budget_s is not None and (self._clock() - self._started) > self.time_budget_s
 
-    def query(self, name: str, rdtype: RecordType) -> DnsAnswer:
+    def lookup(self, name: str, rdtype: RecordType, *, limit: int | None = None, deadline: float | None = None) -> DnsAnswer:
+        """Query with an optional absolute cap on ``queries`` and a ``clock()`` deadline (used by stages)."""
         key = (_fixture_key(name) if isinstance(name, str) else "", str(rdtype).upper())
         cached = self._cache.get(key)
         if cached is not None:
             self.cache_hits += 1
             return cached
-        if self._over_budget():
+        if (
+            self._over_budget()
+            or (limit is not None and self.queries >= limit)
+            or (deadline is not None and self._clock() > deadline)
+        ):
             self.exhausted = True
             return SERVFAIL
         self.queries += 1
@@ -294,6 +304,42 @@ class CountingResolver:
         answer = _sanitise_answer(answer)
         self._cache[key] = answer
         return answer
+
+    def query(self, name: str, rdtype: RecordType) -> DnsAnswer:
+        return self.lookup(name, rdtype)
+
+    def stage(self, *, reserve: int = 0, max_queries: int | None = None, time_budget_s: float | None = None) -> StageResolver:
+        """A view for one analysis stage, sharing this message's cache and query budget.
+
+        The stage may spend upstream queries only while at least ``reserve`` of the message budget remain
+        for later stages, and at most ``max_queries`` of its own; its ``time_budget_s`` clock starts now.
+        """
+        return StageResolver(self, reserve=reserve, max_queries=max_queries, time_budget_s=time_budget_s)
+
+
+class StageResolver:
+    """One analysis stage's share of a message's :class:`CountingResolver` (see :meth:`CountingResolver.stage`)."""
+
+    def __init__(self, parent: CountingResolver, *, reserve: int, max_queries: int | None, time_budget_s: float | None) -> None:
+        self._parent = parent
+        self._start = parent.queries
+        limit = parent.max_queries - max(0, reserve)
+        if max_queries is not None:
+            limit = min(limit, parent.queries + max(0, max_queries))
+        self.limit = limit  # absolute cap on parent.queries while this stage runs
+        self._deadline = parent._clock() + time_budget_s if time_budget_s is not None else None
+
+    @property
+    def queries(self) -> int:
+        """Upstream queries spent so far by this message since the stage began."""
+        return self._parent.queries - self._start
+
+    @property
+    def exhausted(self) -> bool:
+        return self._parent.exhausted
+
+    def query(self, name: str, rdtype: RecordType) -> DnsAnswer:
+        return self._parent.lookup(name, rdtype, limit=self.limit, deadline=self._deadline)
 
 
 def _sanitise_answer(answer: object) -> DnsAnswer:
@@ -313,11 +359,27 @@ def _sanitise_answer(answer: object) -> DnsAnswer:
 
 
 def resolver_from_settings(settings: Settings) -> DnsResolver:
-    """Build the process-wide resolver selected by ``settings.dns_mode``."""
+    """Build the process-wide resolver selected by ``settings.dns_mode``.
+
+    Live mode uses ``settings.dns_nameservers`` (``()`` = the system configuration) - in production a local
+    DNSSEC-validating recursive resolver, see :class:`LiveResolver` - and ``settings.dns_timeout_s`` per
+    attempt. The per-message query budget is applied by the analyser, not here: this resolver is shared.
+    """
     if settings.dns_mode == "fixture":
         if settings.dns_fixture_path is None:
             raise ConfigurationError(detail="dns_mode=fixture requires dns_fixture_path")
         return FixtureResolver.from_path(settings.dns_fixture_path)
     if settings.dns_mode == "live":
-        return LiveResolver()
+        return LiveResolver(nameservers=settings.dns_nameservers or None, timeout_s=settings.dns_timeout_s)
     raise ConfigurationError(detail="unknown dns_mode")
+
+
+# Per-stage reservations and time budgets used by the analyser (paycheck.provenance.analyse_message).
+DMARC_QUERIES = 2  # RFC 7489 s6.6.3: the From domain, then its Organizational Domain
+SPF_TIME_BUDGET_S = 20.0  # RFC 7208 s4.6.4: the elapsed-time limit "SHOULD allow at least 20 seconds"
+
+
+def stage_time_budget(settings: Settings, *, spf: bool = False) -> float:
+    """Elapsed-time budget of one stage: room for two worst-case queries (one retry each), 10 s minimum."""
+    per_query = 2 * settings.dns_timeout_s  # LiveResolver: one attempt plus one retry
+    return max(SPF_TIME_BUDGET_S if spf else 10.0, 2 * per_query)

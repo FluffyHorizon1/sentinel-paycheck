@@ -43,8 +43,10 @@ MAD_FLOOR_FRACTION = 0.05
 MAD_FLOOR_PENCE = 100.0
 #: Robust z-scores are clipped to this magnitude (tree models only need the ordering beyond it).
 AMOUNT_Z_CLIP = 10.0
-#: Window for "same amount already invoiced recently" duplicate detection.
-DUPLICATE_WINDOW = timedelta(days=7)
+#: Same-amount duplicate window: ``min(7 days, 0.5 x median billing interval)`` with >= 3 priors, else 3 days.
+DUPLICATE_WINDOW_MAX = timedelta(days=7)
+DUPLICATE_INTERVAL_FRACTION = 0.5
+DUPLICATE_WINDOW_SHORT_HISTORY = timedelta(days=3)
 #: Invoice-number jump rule: a forward jump larger than ``max(JUMP_FLOOR, JUMP_MULTIPLIER * median step)``.
 JUMP_FLOOR = 100
 JUMP_MULTIPLIER = 20
@@ -149,19 +151,29 @@ def amount_robust_z(amount_pence: int | None, prior_amounts: Sequence[int]) -> f
 # ---------------------------------------------------------------------------------------------------
 
 
+def median_interval_days(prior_times: Sequence[datetime]) -> float | None:
+    """Median gap in days between consecutive prior submissions (after sorting); ``None`` with < 3 priors.
+
+    Sorting makes the statistic independent of the order in which the repository returns rows. Gaps are
+    clamped to ``[0, 36500]``.
+    """
+    if len(prior_times) < MIN_PRIORS:
+        return None
+    times = sorted(as_utc(t) for t in prior_times)
+    return float(statistics.median(clamp(days_between(b, a), 0.0, MAX_DAYS) for a, b in pairwise(times)))
+
+
 def interval_ratio_log(submitted_at: datetime, prior_times: Sequence[datetime]) -> float:
     """``log((days since last prior + 1) / (median inter-invoice interval + 1))``; 0 with < 3 priors.
 
-    Intervals are measured between consecutive prior submissions after sorting, so the statistic does
-    not depend on the order in which the repository returns rows. Day counts are clamped to
-    ``[0, 36500]`` (a prior "after" the current submission can only be a data error and counts as 0).
+    Day counts are clamped to ``[0, 36500]`` (a prior "after" the current submission can only be a data
+    error and counts as 0).
     """
-    if len(prior_times) < MIN_PRIORS:
+    median_interval = median_interval_days(prior_times)
+    if median_interval is None:
         return 0.0
-    times = sorted(as_utc(t) for t in prior_times)
-    intervals = [clamp(days_between(b, a), 0.0, MAX_DAYS) for a, b in pairwise(times)]
-    median_interval = float(statistics.median(intervals))
-    since_last = clamp(days_between(submitted_at, times[-1]), 0.0, MAX_DAYS)
+    latest = max(as_utc(t) for t in prior_times)
+    since_last = clamp(days_between(submitted_at, latest), 0.0, MAX_DAYS)
     return math.log((since_last + 1.0) / (median_interval + 1.0))
 
 
@@ -261,21 +273,33 @@ def duplicate_suspect(
     submitted_at: datetime,
     priors: Sequence[PriorInvoice],
 ) -> bool:
-    """Same invoice number (case/space-insensitive) as a prior, or same amount within 7 days before.
+    """Same invoice number (case/space-insensitive) as a prior, or the same amount recurring too soon.
 
-    The amount window is measured on submission timestamps (recorded by PayCheck, not printed by the
-    sender) and is inclusive: ``0 <= submitted_at - prior.submitted_at <= 7 days``.
+    "Too soon" is :func:`duplicate_window`: ``min(7 days, 0.5 x median billing interval)`` once the
+    supplier has >= 3 priors, otherwise 3 days. Scaling by the supplier's own cadence keeps a weekly
+    fixed-fee supplier (same amount every 7 days, window 3.5 days) from being flagged every week, while a
+    resubmission days after the original still is. The window is measured on submission timestamps
+    (recorded by PayCheck, not printed by the sender) and is inclusive:
+    ``0 <= submitted_at - prior.submitted_at <= window``.
     """
     canonical = canonical_invoice_number(invoice_number)
     if canonical and any(canonical_invoice_number(p.invoice_number) == canonical for p in priors):
         return True
     if amount_pence is None:
         return False
+    window = duplicate_window([p.submitted_at for p in priors])
     now = as_utc(submitted_at)
-    for prior in priors:
-        if prior.amount_pence == amount_pence and timedelta(0) <= now - as_utc(prior.submitted_at) <= DUPLICATE_WINDOW:
-            return True
-    return False
+    return any(
+        prior.amount_pence == amount_pence and timedelta(0) <= now - as_utc(prior.submitted_at) <= window for prior in priors
+    )
+
+
+def duplicate_window(prior_times: Sequence[datetime]) -> timedelta:
+    """``min(7 days, 0.5 x median interval)`` with >= 3 priors (0 for same-day batch billers), else 3 days."""
+    median_interval = median_interval_days(prior_times)
+    if median_interval is None:
+        return DUPLICATE_WINDOW_SHORT_HISTORY
+    return min(DUPLICATE_WINDOW_MAX, timedelta(days=DUPLICATE_INTERVAL_FRACTION * median_interval))
 
 
 # ---------------------------------------------------------------------------------------------------

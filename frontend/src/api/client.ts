@@ -69,11 +69,13 @@ export function isAbortError(value: unknown): boolean {
   return value instanceof DOMException && value.name === 'AbortError';
 }
 
-const DEFAULT_ERRORS: Readonly<Record<number, readonly [string, string]>> = {
+/** Mirrors `_HTTP_CODES` in paycheck/api/errors.py (checked by tests/contract/errors-drift.test.ts). */
+export const DEFAULT_ERRORS: Readonly<Record<number, readonly [string, string]>> = {
   400: ['VALIDATION_ERROR', 'The request was not valid.'],
   401: ['UNAUTHENTICATED', 'Authentication is required.'],
   403: ['FORBIDDEN', 'You do not have permission to perform this action.'],
   404: ['NOT_FOUND', 'The requested resource was not found.'],
+  405: ['METHOD_NOT_ALLOWED', 'This operation is not supported.'],
   409: ['STATE_CONFLICT', 'The invoice is no longer in a state that allows this action.'],
   413: ['PAYLOAD_TOO_LARGE', 'The uploaded file is too large.'],
   415: ['UNSUPPORTED_MEDIA_TYPE', 'The uploaded file type is not supported.'],
@@ -154,6 +156,36 @@ let csrfToken: string | null = null;
 
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Server clock
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * Estimated server clock minus local clock (ms), from the `Date` header of the latest API response.
+ * Server deadlines (session expiry) are converted with it, so a wrong device clock can neither hide a
+ * time limit nor make one look longer than it is. The header has one-second resolution and the response
+ * took time to arrive, so the estimate leans towards a *later* server time (+999 ms): converted deadlines
+ * err on the side of warning slightly early.
+ */
+let clockOffsetMs = 0;
+
+function noteServerClock(response: Response): void {
+  const header = response.headers.get('Date');
+  const server = header === null ? Number.NaN : Date.parse(header);
+  if (Number.isFinite(server)) clockOffsetMs = server + 999 - Date.now();
+}
+
+export function serverClockOffset(): number {
+  return clockOffsetMs;
+}
+
+/** A server instant (ISO 8601) on the local clock, or null when absent or unparseable. */
+export function serverInstantToLocal(value: string | null): number | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms - clockOffsetMs;
 }
 
 export function hasCsrfToken(): boolean {
@@ -270,7 +302,7 @@ export function apiPath(...segments: readonly (string | number)[]): string {
   return `${API_BASE}/${segments.map((segment) => encodeURIComponent(String(segment))).join('/')}`;
 }
 
-function withQuery(path: string, query: Query | undefined): string {
+export function withQuery(path: string, query: Query | undefined): string {
   if (!query) return path;
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
@@ -304,6 +336,7 @@ function buildHeaders(method: HttpMethod, accept: string, jsonBody: boolean): Re
 }
 
 async function settle(response: Response, quiet: boolean): Promise<Response> {
+  noteServerClock(response);
   if (response.ok) {
     if (!quiet) emit({ type: 'activity', at: Date.now() });
     return response;
@@ -312,7 +345,9 @@ async function settle(response: Response, quiet: boolean): Promise<Response> {
   if (!quiet) {
     // INVALID_CREDENTIALS (wrong step-up password) is a form error, not the end of the session.
     if (error.status === 401 && error.code !== 'INVALID_CREDENTIALS') emit({ type: 'unauthenticated' });
-    else if (error.code === 'MFA_REQUIRED') emit({ type: 'mfa-required' });
+    // PASSWORD_CHANGE_REQUIRED is a 403 subtype of MFA_REQUIRED on the server: both mean "this session is
+    // at an earlier sign-in stage", so the session is re-read and the guards route to the right step.
+    else if (error.code === 'MFA_REQUIRED' || error.code === 'PASSWORD_CHANGE_REQUIRED') emit({ type: 'mfa-required' });
   }
   throw error;
 }

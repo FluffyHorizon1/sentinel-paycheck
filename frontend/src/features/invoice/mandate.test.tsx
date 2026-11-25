@@ -84,7 +84,7 @@ describe('bank mandate diff inspector', () => {
     await screen.findByRole('table', { name: /Ledger mandate/ });
     await user.click(screen.getAllByRole('button', { name: 'Reveal for verification' })[0]!);
     const dialog = within(await findDialog('Reveal bank details for verification'));
-    await user.click(dialog.getByRole('radio', { name: /Reading details to the supplier/ }));
+    await user.click(dialog.getByRole('radio', { name: /Calling the supplier back/ }));
     await user.click(dialog.getByRole('button', { name: 'Reveal and record access' }));
     await screen.findByText('Full bank details are visible');
     await user.click(screen.getByRole('button', { name: 'Mask now' }));

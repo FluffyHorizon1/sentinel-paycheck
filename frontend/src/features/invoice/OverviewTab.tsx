@@ -1,5 +1,5 @@
 import { reasonTitle, SEVERITY_RANK } from '../../api/contracts';
-import type { ExtractedFieldView, InvoiceDetail, ReasonView } from '../../api/types';
+import type { ExtractedFieldView, InvoiceDetail, ReasonView, RiskView } from '../../api/types';
 import { BandBadge, FlagBadge, SeverityBadge, SignatureBadge } from '../../components/Badges';
 import { ContributionChart } from '../../components/charts/ContributionChart';
 import { ScoreGauge } from '../../components/charts/ScoreGauge';
@@ -8,12 +8,39 @@ import { DefinitionList, Hash, Section, TableRegion } from '../../components/Mis
 import { formatDateTime, formatPercent } from '../../lib/format';
 import { CALLBACK_OUTCOME_LABELS, DECISION_LABELS, FIELD_LABELS, SCORER_LABELS } from '../../lib/labels';
 import { displayFieldValue } from './fieldValues';
+import { VisualCheckAlerts, VisualCheckBadge } from './VisualCheck';
 
 const SOURCE_LABELS: Readonly<Record<ReasonView['source'], string>> = {
   rule: 'Rule',
   model: 'Model',
   anomaly: 'Anomaly detector',
 };
+
+/**
+ * "Model score 72 / hold threshold 55": the hold decision is `any rule hold OR ml_score >= threshold`,
+ * with the threshold the model was validated at, so an approver (and an auditor) can see exactly why the
+ * model did or did not hold the payment on its own.
+ */
+function ModelScore({ risk }: { risk: RiskView }) {
+  if (risk.ml_score === null) return <>Not available (rules only)</>;
+  const threshold = risk.hold_threshold_applied;
+  const verdict =
+    threshold === null ? null : risk.ml_score >= threshold ? 'at or above the threshold, so the model alone requires a hold' : 'below the hold threshold';
+  return (
+    <span className="model-score">
+      <span className="model-score__figures">
+        Model score <strong>{risk.ml_score}</strong>
+        {threshold === null ? null : (
+          <>
+            {' '}/ hold threshold <strong>{threshold}</strong>
+          </>
+        )}
+      </span>
+      {verdict ? <span className="model-score__verdict"> – {verdict}</span> : null}
+      {risk.ml_probability === null ? null : <span className="text-muted"> (calibrated probability {formatPercent(risk.ml_probability, 1)})</span>}
+    </span>
+  );
+}
 
 function ReasonList({ reasons }: { reasons: readonly ReasonView[] }) {
   if (reasons.length === 0) return <p className="text-muted">No risk indicators were found.</p>;
@@ -47,6 +74,7 @@ function FieldsTable({ fields }: { fields: readonly ExtractedFieldView[] }) {
             <th scope="col">Value</th>
             <th scope="col">Confidence</th>
             <th scope="col">Check</th>
+            <th scope="col">Page check</th>
           </tr>
         </thead>
         <tbody>
@@ -64,6 +92,16 @@ function FieldsTable({ fields }: { fields: readonly ExtractedFieldView[] }) {
                 ) : null}
               </td>
               <td>{field.validation === 'valid' ? 'Valid' : field.validation === 'invalid' ? 'Invalid' : 'Not checked'}</td>
+              <td>
+                {field.visual_check === 'not-applicable' ? (
+                  <span className="text-muted">
+                    <span aria-hidden="true">–</span>
+                    <span className="visually-hidden">Not cross-checked</span>
+                  </span>
+                ) : (
+                  <VisualCheckBadge check={field.visual_check} />
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -76,6 +114,8 @@ export function OverviewTab({ invoice, fields }: { invoice: InvoiceDetail; field
   const risk = invoice.risk;
   return (
     <div className="overview">
+      {/* First, because it changes how everything else on the page must be read. */}
+      <VisualCheckAlerts fields={fields} />
       {risk ? (
         <div className="overview__risk">
           <div className="overview__gauge">
@@ -85,9 +125,10 @@ export function OverviewTab({ invoice, fields }: { invoice: InvoiceDetail; field
           <DefinitionList
             items={[
               ['Payment hold', risk.hold_required ? <FlagBadge icon="pause" label="Hold until callback verified" tone="danger" /> : 'No hold required'],
-              ['Model probability', risk.ml_probability === null ? 'Not available (rules only)' : formatPercent(risk.ml_probability, 1)],
+              ['Model', <ModelScore key="model" risk={risk} />],
               ['Anomaly score', risk.anomaly_score === null ? 'Not available' : `${risk.anomaly_score.toFixed(3)}${risk.anomaly_flag ? ' – flagged as an outlier' : ''}`],
               ['Rule floor', `${risk.rule_floor} (the lowest score the rules allow)`],
+              ['How the score is set', 'The highest of the rule floor, the model score and the anomaly floor - a low model score never lowers a rule.'],
               ['Scored by', `${SCORER_LABELS[risk.scorer]}${risk.model_id ? ` · model ${risk.model_id}` : ''}`],
               ['Assessed', formatDateTime(risk.assessed_at)],
             ]}

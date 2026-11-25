@@ -161,6 +161,43 @@ class TestCountingResolver:
     def test_inner_exception_becomes_servfail(self) -> None:
         assert CountingResolver(_Raising()).query("x.example", "TXT").status == "servfail"
 
+
+class TestStageResolver:
+    """Per-stage views: shared cache and message budget, a reservation for later stages, own time budget."""
+
+    def test_reservation_keeps_queries_for_later_stages(self) -> None:
+        c = CountingResolver(FixtureResolver.from_dict(DOC), max_queries=10, time_budget_s=None)
+        spf = c.stage(reserve=7)
+        answers = [spf.query(f"h{i}.example", "A").status for i in range(5)]
+        assert answers == ["nxdomain", "nxdomain", "nxdomain", "servfail", "servfail"]
+        assert (spf.queries, c.queries, c.exhausted) == (3, 3, True)
+        dmarc = c.stage()  # the reserved 7 lookups are still there
+        assert [dmarc.query(f"_dmarc{i}.example", "TXT").status for i in range(7)] == ["nxdomain"] * 7
+        assert dmarc.query("one-too-many.example", "TXT").status == "servfail"
+        assert c.queries == 10
+
+    def test_stage_cap_and_shared_cache(self) -> None:
+        c = CountingResolver(FixtureResolver.from_dict(DOC), max_queries=40, time_budget_s=None)
+        c.query("acme-supplies.co.uk", "TXT")
+        arc = c.stage(max_queries=1)
+        assert arc.query("acme-supplies.co.uk", "TXT").status == "ok"  # cached: free
+        assert arc.query("a.example", "A").status == "nxdomain"
+        assert arc.query("b.example", "A").status == "servfail"  # its own cap of one upstream query
+        assert c.stage().query("b.example", "A").status == "nxdomain"  # not cached as servfail
+
+    def test_stage_time_budget_starts_with_the_stage(self) -> None:
+        ticks = iter([0.0, 100.0, 100.0, 100.0, 125.0])
+        c = CountingResolver(FixtureResolver.from_dict(DOC), time_budget_s=None, clock=lambda: next(ticks))
+        stage = c.stage(time_budget_s=20.0)  # created at t=100
+        assert stage.query("a.example", "A").status == "nxdomain"  # t=100
+        assert stage.query("b.example", "A").status == "nxdomain"  # t=100
+        assert stage.query("c.example", "A").status == "servfail"  # t=125 > 120
+
+    def test_stage_time_budgets_follow_the_dns_timeout(self) -> None:
+        assert pdns.stage_time_budget(settings_for_tests(), spf=True) == 20.0  # RFC 7208 s4.6.4 minimum
+        assert pdns.stage_time_budget(settings_for_tests()) == 10.0
+        assert pdns.stage_time_budget(settings_for_tests(dns_timeout_s=10.0)) == 40.0  # two queries, one retry each
+
     @pytest.mark.parametrize(
         ("answer", "expected"),
         [
@@ -295,7 +332,18 @@ class TestResolverFromSettings:
             resolver_from_settings(settings_for_tests(dns_mode="fixture", dns_fixture_path=None))
 
     def test_live_mode_builds_live_resolver(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        built: list[object] = []
-        monkeypatch.setattr(pdns, "LiveResolver", lambda: built.append("live") or "live-resolver")
+        built: list[dict[str, object]] = []
+        monkeypatch.setattr(pdns, "LiveResolver", lambda **kwargs: built.append(kwargs) or "live-resolver")
         assert resolver_from_settings(settings_for_tests(dns_mode="live")) == "live-resolver"
-        assert built == ["live"]
+        assert built == [{"nameservers": None, "timeout_s": 2.0}]  # () = system configuration
+
+    def test_live_mode_uses_configured_nameservers_and_timeout(self) -> None:
+        settings = settings_for_tests(dns_mode="live", dns_nameservers=("127.0.0.53", "::1"), dns_timeout_s=1.5)
+        live = resolver_from_settings(settings)
+        assert isinstance(live, LiveResolver)
+        assert live._resolver.nameservers == ["127.0.0.53", "::1"]
+        assert (live.timeout_s, live._resolver.timeout, live._resolver.lifetime) == (1.5, 1.5, 1.5)
+
+    def test_invalid_nameserver_is_a_configuration_error(self) -> None:
+        with pytest.raises(ConfigurationError):
+            resolver_from_settings(settings_for_tests(dns_mode="live", dns_nameservers=("resolver.example",)))

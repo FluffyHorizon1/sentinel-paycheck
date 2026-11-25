@@ -12,6 +12,7 @@ import type {
 } from '../api/contracts';
 import type {
   AllowedAction,
+  BoundaryTrust,
   CallbackChecklist,
   ChainProblemKind,
   FieldSource,
@@ -19,7 +20,17 @@ import type {
   RevealPurpose,
   Scorer,
   SupplierStatus,
+  VisualCheck,
 } from '../api/types';
+
+/**
+ * Safe lookup for values that arrive from the server. The server's vocabularies (reason codes, flags,
+ * enum members) can grow before the console is updated, so a value the console does not know must fall
+ * back (usually to the raw value, rendered as text) instead of rendering `undefined` or throwing.
+ */
+export function lookup<V>(map: Readonly<Record<string, V>>, key: string): V | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
 
 export const ROLE_LABELS: Readonly<Record<Role, string>> = {
   FINANCE_CLERK: 'Finance clerk',
@@ -104,6 +115,86 @@ export const FIELD_SOURCE_LABELS: Readonly<Record<FieldSource, string>> = {
   operator: 'Corrected by an operator',
 };
 
+/**
+ * Outcome of the server's text-layer vs rendered-page cross-check (paycheck/document/visual.py), which
+ * runs for the money-moving fields of a PDF: sort code, account number, IBAN and total.
+ */
+export const VISUAL_CHECK_LABELS: Readonly<Record<VisualCheck, string>> = {
+  verified: 'Matches the page',
+  override: 'Page shows a different value',
+  'hidden-candidate': 'Hidden value in the PDF',
+  unconfirmed: 'Not visible on the page',
+  skipped: 'Page check unavailable',
+  'not-applicable': 'Not cross-checked',
+};
+
+export const VISUAL_CHECK_DESCRIPTIONS: Readonly<Record<VisualCheck, string>> = {
+  verified: 'Read again from the rendered page and it matched the text in the PDF.',
+  override:
+    'The PDF\'s hidden text layer contained a different value from the one the page displays. The value you can see on the page is used. ' +
+    'This is a sign the document was altered.',
+  'hidden-candidate':
+    'The PDF contained an invisible value for this field as well as the visible one. The visible value is used. ' +
+    'This is a sign the document was altered.',
+  unconfirmed:
+    'The value is in the PDF\'s text but could not be read from the rendered page. Compare it with the page image yourself before relying on it.',
+  skipped: 'The page could not be cross-checked automatically, so the confidence was lowered.',
+  'not-applicable': 'This field is not cross-checked against the rendered page.',
+};
+
+/** Trust in the boundary mail server's headers that SPF was evaluated from (threat T43). */
+export const BOUNDARY_TRUST_LABELS: Readonly<Record<BoundaryTrust, string>> = {
+  sealed: 'SPF verified from sealed headers',
+  uploaded: 'SPF evaluated from uploaded headers (unverifiable)',
+  absent: 'SPF could not be evaluated (no boundary headers)',
+};
+
+export const BOUNDARY_TRUST_DESCRIPTIONS: Readonly<Record<BoundaryTrust, string>> = {
+  sealed:
+    'The headers recording how the email reached us are covered by a valid ARC seal from our own mail gateway, so they could not have been edited after delivery.',
+  uploaded:
+    'The .eml file was uploaded by a user, so the headers recording how it reached us could have been edited by whoever saved or uploaded it. ' +
+    'Treat a pass as supporting evidence only and rely on the callback.',
+  absent: 'The email has no headers from our mail gateway, so whether the sending server was authorised could not be checked.',
+};
+
+/** Structural flags raised by the document sandbox (DOCUMENT_RISK_FLAGS in paycheck/contracts.py). */
+export const DOCUMENT_FLAG_LABELS: Readonly<Record<string, string>> = {
+  javascript: 'Contains JavaScript',
+  'open-action': 'Runs an action when opened',
+  'additional-actions': 'Runs actions on page or form events',
+  'launch-action': 'Can launch a program or file',
+  'embedded-file': 'Contains an embedded file',
+  'xfa-form': 'Scriptable XFA form',
+  acroform: 'Interactive form fields',
+  'rich-media': 'Embedded rich media',
+  'submit-form': 'Form that sends data to a server',
+  'remote-goto': 'Link that opens a remote document',
+  'import-data': 'Imports form data from another file',
+  jbig2: 'JBIG2 images (a format with a history of exploits)',
+  'uri-actions': 'Web links',
+  'incremental-update': 'Edited after it was created',
+  encrypted: 'Encrypted',
+  'name-obfuscation': 'Obfuscated internal names',
+  'trailing-data-after-eof': 'Data after the end of the file',
+  'zip-signature': 'Also looks like a ZIP archive',
+  'html-markup': 'Contains HTML markup',
+  'markup-annotations': 'Annotations drawn over the page',
+  'object-walk-incomplete': 'Structure could not be fully inspected',
+  'deep-nesting': 'Unusually deep nesting',
+  'object-limit-reached': 'Too many objects to inspect fully',
+  'unparseable-date': 'Unreadable creation or modification date',
+  'moddate-before-creationdate': 'Modified before it was created',
+  'xmp-producer-mismatch': 'Producer software recorded inconsistently',
+  'page-count-differential': 'Page count differs between readers',
+  'hidden-text': 'Hidden (invisible) text',
+  'overprinted-text': 'Text drawn over other text',
+  'text-layer-visual-mismatch': 'Text differs from what the page shows',
+};
+
+/** Flags meaning "what the text layer says is not what a person sees" (VISUAL_MISMATCH_FLAGS). */
+export const VISUAL_MISMATCH_FLAGS: ReadonlySet<string> = new Set(['hidden-text', 'overprinted-text', 'text-layer-visual-mismatch']);
+
 export const AUTH_RESULT_LABELS: Readonly<Record<AuthResult, string>> = {
   pass: 'Pass',
   fail: 'Fail',
@@ -158,7 +249,7 @@ export const DECISION_LABELS: Readonly<Record<ApprovalDecision, string>> = {
 
 export const REVEAL_PURPOSE_LABELS: Readonly<Record<RevealPurpose, string>> = {
   payment_verification: 'Verifying the payment details against the document',
-  callback: 'Reading details to the supplier during a callback',
+  callback: 'Calling the supplier back on a number on file',
   audit_investigation: 'Audit or fraud investigation',
   data_subject_request: 'Responding to a data subject request',
 };
@@ -208,7 +299,7 @@ export const MANDATE_SOURCE_LABELS: Readonly<Record<string, string>> = {
   MANUAL: 'Manual entry',
 };
 
-/** Audit actions from API.md, in plain English. Unknown actions are shown verbatim. */
+/** Audit actions (API.md and the security core), in plain English. Unknown actions are shown verbatim. */
 export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'auth.login.succeeded': 'Signed in (password)',
   'auth.login.failed': 'Sign-in failed',
@@ -218,34 +309,55 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'auth.mfa.failed': 'Two-step verification failed',
   'auth.logout': 'Signed out',
   'auth.password.changed': 'Changed password',
+  'auth.password.change_failed': 'Password change failed',
+  'auth.mfa.enrolment_started': 'Started authenticator set-up',
+  'auth.stepup.succeeded': 'Re-authenticated to sign or reveal',
+  'auth.stepup.failed': 'Re-authentication failed',
+  'auth.signing_key.created': 'Signing key created',
+  'auth.signing_key.rewrapped': 'Signing key re-protected (password changed)',
+  'auth.signing_key.revoked': 'Signing key revoked',
+  'access.denied': 'Access denied',
   'admin.user.created': 'User created',
   'admin.role.granted': 'Role granted',
   'admin.role.revoked': 'Role revoked',
   'admin.user.deactivated': 'User deactivated',
   'admin.mfa.reset': 'Authenticator reset',
+  'admin.user.unlocked': 'User unlocked',
+  'admin.password.reset': 'Password reset by an administrator',
+  'admin.sod.denied': 'Blocked: separation of duties',
   'invoice.uploaded': 'Invoice uploaded',
   'invoice.analysed': 'Invoice analysed',
   'invoice.analysis_failed': 'Invoice analysis failed',
   'invoice.field.corrected': 'Extracted field corrected',
+  'invoice.reanalysis_requested': 'Re-analysis requested',
   'invoice.state.changed': 'Invoice state changed',
   'bank_details.revealed': 'Bank details revealed',
+  'bank_details.reveal_refused': 'Bank details reveal refused',
+  'bank_details.page_revealed': 'Unredacted page preview viewed',
+  'bank_details.page_reveal_refused': 'Unredacted page preview refused',
   'callback.recorded': 'Callback recorded',
   'approval.signed': 'Approval signed',
   'approval.invalidated': 'Approval invalidated',
+  'approval.denied': 'Approval blocked: separation of duties',
   'invoice.rejected': 'Invoice rejected',
   'mandate.proposed': 'Mandate proposed',
   'mandate.activated': 'Mandate activated',
   'mandate.superseded': 'Mandate superseded',
   'mandate.rejected': 'Mandate rejected',
+  'mandate.activation_denied': 'Mandate activation blocked: separation of duties',
+  'supplier.created': 'Supplier created',
   'export.created': 'Payment batch created',
   'export.downloaded': 'Payment batch downloaded',
   'audit.checkpoint.created': 'Audit checkpoint signed',
   'audit.verified': 'Audit chain verified',
   'retention.purged': 'Retention purge',
+  'ledger.seeded': 'Supplier ledger seeded',
+  'ledger.historical_import': 'Historical invoices imported',
   'security.callback_denied': 'Security: supplier denied the change',
   'security.signature_invalid': 'Security: signature failed verification',
+  'security.model_rejected': 'Security: model failed verification (rules only)',
 };
 
 export function auditActionLabel(action: string): string {
-  return AUDIT_ACTION_LABELS[action] ?? action;
+  return lookup(AUDIT_ACTION_LABELS, action) ?? action;
 }

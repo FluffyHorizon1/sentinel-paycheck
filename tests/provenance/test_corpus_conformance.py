@@ -106,3 +106,5 @@ def test_reports_are_fail_closed_and_bounded(corpus_results) -> None:
         if row["label"] == "BENIGN":
             assert ReasonCode.DISPLAY_NAME_SPOOF not in report.reason_codes, row["id"]
         assert len(report.dkim) <= 5
+        # every corpus email has a boundary Received field and none is ARC-sealed (threat T43: unverifiable upload)
+        assert report.headers.boundary_trust == "uploaded", row["id"]

@@ -3,15 +3,28 @@
  * exactly the conventions used in paycheck/contracts.py and paycheck/api/schemas.py (one field per
  * line, 4-space indentation, double-quoted string literals) and fail loudly on anything else.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 export function readPython(relative: string): string | null {
   const path = join(REPO_ROOT, relative);
   return existsSync(path) ? readFileSync(path, 'utf8') : null;
+}
+
+/** Repository-relative paths of every .py file under `directory` (relative to the repository root). */
+export function pythonFiles(directory = 'paycheck'): string[] {
+  const root = join(REPO_ROOT, directory);
+  if (!existsSync(root)) return [];
+  const walk = (path: string): string[] =>
+    readdirSync(path, { withFileTypes: true }).flatMap((entry) => {
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) return entry.name === '__pycache__' ? [] : walk(child);
+      return entry.name.endsWith('.py') ? [relative(REPO_ROOT, child)] : [];
+    });
+  return walk(root);
 }
 
 export interface PyClass {

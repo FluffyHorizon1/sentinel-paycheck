@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from paycheck.contracts import FEATURE_NAMES, FEATURE_SCHEMA_HASH, FeatureVector, FraudClass
+from paycheck.contracts import FEATURE_NAMES, FEATURE_SCHEMA_HASH, FEATURE_SPECS, FeatureVector, FraudClass
 from paycheck.ml.datasets import CSV_HEADER, DatasetRecord, FeatureDataset, labels_from_manifest, synthetic_feature_dataset
 
 T0 = datetime(2025, 3, 1, 9, 0, tzinfo=UTC)
@@ -45,9 +45,10 @@ def test_synthetic_dataset_shape_and_classes():
     assert 0.08 < ds.y.mean() < 0.25
     assert np.isfinite(ds.X).all()
     assert ds.meta["synthetic"] == "true"
-    # binary features stay binary; the cyclical hour stays on the unit circle
-    for name in ("spf_pass", "bank_details_changed", "weekend", "off_hours", "email_missing"):
-        assert set(np.unique(ds.column(name))) <= {0.0, 1.0}
+    # binary features (FeatureSpec.binary) stay binary; the cyclical hour stays on the unit circle
+    for spec in FEATURE_SPECS:
+        if spec.binary:
+            assert set(np.unique(ds.column(spec.name))) <= {0.0, 1.0}, spec.name
     assert np.allclose(ds.column("hour_sin") ** 2 + ds.column("hour_cos") ** 2, 1.0)
 
 
@@ -56,6 +57,13 @@ def test_synthetic_dataset_is_deterministic():
     assert np.array_equal(a.X, b.X) and np.array_equal(a.ids, b.ids)
     assert a.sha256() == b.sha256()
     assert synthetic_feature_dataset(200, seed=10).sha256() != a.sha256()
+
+
+def test_synthetic_unusable_payee_is_rarely_also_changed():
+    ds = synthetic_feature_dataset(3000, seed=3)
+    invalid = ds.column("bank_details_invalid") == 1.0
+    assert invalid.any()
+    assert ds.column("bank_details_changed")[invalid].mean() < ds.column("bank_details_changed")[ds.y == 1].mean()
 
 
 def test_synthetic_missing_email_pattern_is_consistent():

@@ -2,22 +2,35 @@
 
 Owner: serving workstream. Scope: the signed PCTREE/1 format, the scikit-learn exporter, the pure-Python
 scorer, the header-only C++17 scorer (CITY2160 hot path), bundle loading, explanations and the risk engine
-(hard rules + ML). Normative format spec: `docs/specs/MODEL_FORMAT.md`. This document records what was
-built, every decision taken *beyond* the spec, what was verified empirically, and what other owners need
-to change.
+(hard rules + ML). Normative format spec: `docs/specs/MODEL_FORMAT.md`, which now includes the stricter rules,
+the loading order and the full C ABI. This document records what was built, what was verified
+empirically, and what other owners need to change.
+
+**Update for contract batch fs-2.** The schema now has 49 features, including `pdf_visual_mismatch` and
+`bank_details_invalid`. Changes in my files:
+* `explain.py` derives `POLARITY` and `BINARY_FEATURES` from `FeatureSpec.risk_polarity` and `.binary`.
+* New rules R12_BANK_DETAILS_INVALID and R13_PDF_VISUAL_MISMATCH.
+* `RiskAssessment.ml_score` and `.hold_threshold_applied` are populated.
+* Rollback protection: `load_current_model` refuses manifests outside `settings.model_allowed_sha256`.
+* `settings.prefer_native_scorer` is honoured, and `PAYCHECK_NATIVE_LIB` is documented.
+* `MODEL_FORMAT.md` is now normative.
+
+The native corpus uses its own three-feature schema, so it is independent of the feature count; it was
+regenerated anyway and is unchanged. Both native builds were rebuilt and re-tested, and the benchmark was
+re-run on 49-feature bundles.
 
 ## 0. Status at a glance
 
 | Item | State |
 |---|---|
-| Python tests (`tests/ml_serving`, `tests/native`, `tests/risk`) | 309 pass (`python -m pytest tests/ml_serving tests/native tests/risk`, ~90 s on 2 shared vCPUs) |
+| Python tests (`tests/ml_serving`, `tests/native`, `tests/risk`) | 322 pass (`python -m pytest tests/ml_serving tests/risk tests/native -q`, ~45 s on 2 shared vCPUs) |
 | C++ tests (ctest: unit, unit with strtod fallback, C ABI, fuzz replay) | 4/4 pass with GCC 13, with GCC 13 + ASan/UBSan, and with clang 18 |
 | Shared malformed corpus | 117 malformed + 11 valid inputs, rejected/accepted identically by both parsers |
 | Differential parser fuzzing (Python vs C++) | 6,000 mutants: 553 accepted, 5,447 rejected, **0 disagreements**, accepted ones bit-identical |
 | Fuzz replay under ASan/UBSan (+ float-cast-overflow, float-divide-by-zero) | 512,128 executions, no finding |
 | sklearn ↔ Python ↔ native parity | RF and GB **bit-exact**; IsolationForest ≤ 1.1e-16 (one ulp; cause in §3); Python ↔ native bit-exact everywhere |
 | Static analysis | `ruff check`, `bandit -q -r`, `mypy` clean on all owned Python; C++ warning-free under `-Werror` (GCC and clang) |
-| Integration | `paycheck.ml.train.export_model_bundle` / `evaluate.build_system_scorers` export and load real bundles through this code (parity 0.0 vs. their in-memory model) |
+| Integration | `paycheck.ml.train.export_model_bundle` / `evaluate.build_system_scorers` export and load real bundles through this code: parity 0.0 vs. their in-memory model, re-checked under fs-2 |
 
 Run tests with `python -m pytest ...` (the package is not installed and `pyproject.toml` sets no
 `pythonpath`, so bare `pytest` cannot import `paycheck`; see §10).
@@ -32,8 +45,8 @@ Run tests with `python -m pytest ...` (the package is not installed and `pyproje
 | `export` | `export_bundle(models_root, *, classifier, calibration, anomaly, anomaly_threshold, hold_threshold, metrics, training, signing_key, model_id=None, created_at=None, make_current=True) -> Path` (exact agreed signature); `write_bundle(...)` (same, from `TreeModel`s); `export_random_forest`, `export_gradient_boosting`, `export_isolation_forest`, `export_classifier`; `calibration_from_isotonic(iso)`, `with_calibration(model, (xs, ys))`; `verify_export_parity(estimator, model, x=None)`; keys: `generate_model_signing_key()`, `save_signing_key(key, path, *, passphrase=None)` (0600, never overwrites), `load_signing_key(path, *, passphrase=None)`, `public_key_b64(key)`; CLI `python -m paycheck.ml.export keygen --out KEY` / `pubkey --key KEY` (prints `PAYCHECK_MODEL_PUBLIC_KEY=...`) |
 | `pyscorer` | `PyScorer(model)`: `.predict(x) -> (raw, final)`, `.contributions(x) -> (contrib[n], bias)`, `.predict_batch(X)`, `.raw_batch(X)`; helpers `round_to_float32`, `sigmoid`, `interp_breakpoints`, `float32_neighbours`, `adversarial_values`, `adversarial_probes(model, ...)` |
 | `native` | `load_library(path=None) -> NativeLibrary \| None` (`$PAYCHECK_NATIVE_LIB` or `native/build/libpaycheck_scorer.so`), `NativeLibrary.load_model(bytes, *, feature_names=... \| n_features=...) -> NativeModel` (same methods as `PyScorer`, plus `close()`), `NativeError` |
-| `serving` | `load_model_bundle(bundle_dir, *, public_key, prefer_native=True) -> BundleModel`, `load_current_model(settings) -> BundleModel \| None`; `BundleModel` implements `LoadedModel` (`model_id`, `sha256`, `hold_threshold`, `anomaly_threshold`, `scorer_kind`, `predict(FeatureVector) -> ModelOutput`) and adds `predict_batch(X)`, `manifest` (validated `Manifest`: metrics, training, created_at, ...), `classifier_model`, `anomaly_model`; `parse_manifest`, `read_current_model_id` |
-| `explain` | `model_reasons(contributions, features, *, top_k=5, exclude=()) -> tuple[ReasonDetail, ...]`, `POLARITY`, `BINARY_FEATURES`, `format_value` |
+| `serving` | `load_model_bundle(bundle_dir, *, public_key, prefer_native=True, allowed_sha256=()) -> BundleModel`, `load_current_model(settings) -> BundleModel \| None` (honours `model_allowed_sha256` and `prefer_native_scorer`), `normalise_allowed_sha256(entries)`; `BundleModel` implements `LoadedModel` (`model_id`, `sha256`, `hold_threshold`, `anomaly_threshold`, `scorer_kind`, `predict(FeatureVector) -> ModelOutput`) and adds `predict_batch(X)`, `manifest` (validated `Manifest`: metrics, training, created_at, ...), `classifier_model`, `anomaly_model`; `parse_manifest`, `read_current_model_id` |
+| `explain` | `model_reasons(contributions, features, *, top_k=5, exclude=()) -> tuple[ReasonDetail, ...]`; `POLARITY` and `BINARY_FEATURES`, derived from `FeatureSpec.risk_polarity` and `.binary`; `format_value` |
 | `bench` | `python -m paycheck.ml.bench --bundle DIR [--public-key B64] [--reps 30] [--json]`; `run_benchmark`, `bootstrap_median_ci` |
 | `paycheck.risk` | `assess(features, model, *, default_hold_threshold) -> RiskAssessment`; `HARD_RULES`, `HardRule`, `evaluate_rules`; constants `ANOMALY_FLOOR`, `ML_ACKNOWLEDGEMENT_SCORE`, `MODEL_REASON_TOP_K` |
 
@@ -60,9 +73,10 @@ rules-only explicitly).
 * `tests/` (harness, `test_pctree.cpp`, `test_capi.cpp`, `corpus/`), `fuzz/pctree_fuzz.cpp` (libFuzzer
   entry point plus a standalone replay/mutation driver used by ctest).
 
-## 2. Format and bundle decisions beyond MODEL_FORMAT.md
+## 2. Format and bundle decisions (now normative in MODEL_FORMAT.md)
 
-Both parsers implement exactly the same language; anything below is enforced by Python, C++ and the writer.
+Both parsers implement exactly the same language; everything below is enforced by Python, C++ and the
+writer. It is summarised here; `docs/specs/MODEL_FORMAT.md` is authoritative.
 
 **Lexical.** ASCII only; every record ends in `\n` and nothing follows `end\n`; no `\r`, tabs, empty
 records, or leading, trailing or repeated spaces. Integers are `0|[1-9][0-9]*` (`-1` only where a leaf
@@ -186,7 +200,7 @@ and serving needs only the public key.
 | TOCTOU (file swapped between hash check and parse) | Each file is read once into memory; the very bytes that were hashed are parsed by both parsers. |
 | Symlink, FIFO and oversize tricks; CWE-59; DoS | `O_NOFOLLOW\|O_NONBLOCK` opens, `fstat` S_ISREG, size checked before reading and on reading; the bundle directory is `lstat`-checked; `CURRENT` must not be a symlink. FIFOs are refused without blocking. |
 | `CURRENT` path traversal (CWE-22) | Content must match `^[a-z0-9][a-z0-9-]{2,63}$` after removing one trailing `\n`; 14 hostile variants tested. |
-| Rollback (pointing `CURRENT` at an older, validly signed bundle) | **Not prevented** (`CURRENT` is unsigned by design). Mitigations: every `RiskAssessment` records `model_id` and `model_sha256` in the audit trail; see §10 for a proposed allow-list or minimum-version setting. |
+| Rollback (pointing `CURRENT` at an older, validly signed bundle) | **Prevented when `PAYCHECK_MODEL_ALLOWED_SHA256` is set.** The digest of the signed manifest must be listed, and the check runs right after signature verification, before any parsing. Malformed entries are a `ConfigurationError`, validated even when no model is deployed. Without an allow-list, `CURRENT` (unsigned by design) can select any signed bundle; every `RiskAssessment` still records `model_id` and `model_sha256`. Production should pin the deployed digest. |
 | Pickle / joblib deserialisation (CWE-502) | Serving never imports scikit-learn, pickle or joblib. The export side is the only scikit-learn consumer and only reads fitted attributes. |
 | Signing-key theft | Key files are created 0600 with `O_EXCL`; the loader refuses group/other access, symlinks and non-regular files; optional PKCS#8 encryption; the CLI never prints private material. |
 | Malicious native library (CWE-426/427) | The library must be a regular file owned by root or the current user, not group/world-writable, in a directory that is not world-writable without the sticky bit. Version prefix `pctree/1 ` is checked. Otherwise the loader falls back to Python. Only `pc_*` symbols are exported (no interposition). |
@@ -246,8 +260,11 @@ encodings. Floors are mapped onto the bands: CRITICAL ≥ 85, HIGH 60–84, MEDI
 | R9_LOW_CONFIDENCE | 0 < extraction_min_conf < 0.80 | 40 | | ✓ | OCR error or adversarial-document risk in bank fields. A data-quality issue, so no hold, but the approver must check by eye. 0 means no bank fields were extracted. |
 | R10_SUPPLIER_UNMATCHED | supplier_unmatched | 80 | ✓ | | No ledger baseline (domains, mandate, call-back number): the start of fake-supplier fraud. |
 | R11_VAT_INVALID | vat_invalid | 60 | ✓ | | Fails HMRC check digits: a fabricated or altered invoice. |
+| R12_BANK_DETAILS_INVALID | bank_details_invalid | 70 | ✓ | ✓ | Printed but invalid payee details (bad sort code/account, IBAN failing ISO 7064 MOD 97-10) cannot be compared with the mandate, so R1 cannot fire. This closes the gap where an unusable payee evades R1 and a clerk keys "corrected" details from the page. |
+| R13_PDF_VISUAL_MISMATCH | pdf_visual_mismatch | 85 | ✓ | ✓ | The text layer contradicts the rendered page: invisible text (rendering mode 3), white-box overlays, substituted glyphs. The machine reads one payee and the approver sees another, the human/machine variant of PDF "shadow attacks" (Mainka, Mladenov, Rohlmann, Schwenk, NDSS 2021). CRITICAL. |
 
-Guidance cited (verified while writing):
+Both new rules trigger at ≥ 0.5, so they are monotone like the rest. Ties at floor 85 keep the table order
+(R3, R6, R13). Guidance cited (verified while writing):
 * Take Five to Stop Fraud, *Invoice and mandate scams*: "always confirm … bank details directly with the company"; "companies rarely change their bank details".
 * UK Finance blog *Invoice and mandate fraud*: never reply to the contact details in an email; use official details.
 * NCSC (UK), *Business email compromise* (2024): "Ensure that all important email requests are verified using another method".
@@ -260,28 +277,39 @@ Guidance cited (verified while writing):
 * `hold = any rule hold ∨ ml_score ≥ hold_threshold`, using the model's threshold, or `default_hold_threshold` when the model's is `None`.
 * Acknowledgements: the codes of acknowledgement rules, plus ML_HIGH_RISK when `ml_score ≥ 85`.
 * Reasons are ordered rules first (by floor, then R1..R11 order), then model reasons, then anomaly. Model reasons start with ML_HIGH_RISK when `ml_score ≥ min(hold_threshold, 85)`, followed by the top-5 Saabas reasons, skipping codes a rule already explains.
-* With no model, the scorer is `rules-only` and `ml_probability` is `None`.
+* With no model, the scorer is `rules-only`, and `ml_probability`, `ml_score` and `hold_threshold_applied` are `None`.
+* `RiskAssessment.ml_score` and `.hold_threshold_applied` are always recorded with a model, so
+  `hold_required` can be re-derived from the stored assessment alone. A property test checks this.
+* `ReasonDetail.contribution` means floor/100 for rules; the summed Saabas contribution for model reasons
+  (probability space for rf, log-odds for gb); the calibrated probability for ML_HIGH_RISK; and the anomaly
+  score for ANOMALY_OUTLIER.
+* `(code, source)` pairs are unique within an assessment (property-tested), because the reasons table's
+  primary key requires it.
 * `assess` is pure and deterministic. Invalid inputs raise rather than weaken the assessment: an invalid threshold, a foreign schema hash, or a probability or anomaly score outside [0, 1] or NaN.
 
 ## 6. Benchmarks (`python -m paycheck.ml.bench`)
 
-Environment: 2 vCPU Intel Xeon @ 2.1 GHz, **shared with other agents (load average ≈ 4.0 during the
-run)**; Python 3.13.18, numpy 2.5.3, GCC 13.3 `-O2`, glibc 2.39. Synthetic rows over the 47-feature schema.
+Environment: 2 vCPU Intel Xeon @ 2.1 GHz, **shared with other agents (load average ≈ 4.4 during this run)**;
+Python 3.13.18, numpy 2.5.3, GCC 13.3 `-O2`, glibc 2.39. Synthetic rows over the fs-2 schema (49 features).
 Each cell is the median of 30 repetitions (after 5 warm-up runs), with a percentile-bootstrap 95% CI (5,000
 resamples). A repetition is the mean of 200 calls, or one batch of 2,000 rows.
 
-| Bundle | Scorer | classifier predict (µs/call) | full invoice predict¹ (µs/call) | batch (rows/s) |
+| Bundle (fs-2) | Scorer | classifier predict (µs/call) | full invoice predict¹ (µs/call) | batch (rows/s) |
 |---|---|---|---|---|
-| GB 300 trees d3 (4,380 nodes) + IF 100 trees ψ=256 | Python | 87.3 [87.0, 90.6] | 342 [320, 365] | 59,030 [53,510, 62,020] |
-| | native | **9.26** [9.00, 11.0] | **53.2** [45.2, 56.7] | **121,600** [108,000, 123,800] |
-| RF 300 trees d≤10 (82,786 nodes) + same IF | Python | 355 [343, 365] | 1,020 [963, 1,092] | 28,110 [26,980, 29,120] |
-| | native | **35.3** [34.5, 36.4] | **90.3** [89.3, 92.3] | **37,430** [36,870, 37,810] |
+| GB 300 trees d3 (4,384 nodes) + IF 100 trees ψ=256 (18,058 nodes) | Python | 199 [182, 224] | 937 [841, 1,015] | 35,260 [31,590, 39,410] |
+| | native | **10.9** [9.9, 17.1] | **79.0** [58.9, 96.3] | **77,970** [69,050, 81,830] |
+| RF 300 trees d≤10 (85,876 nodes) + same IF | Python | 895 [784, 979] | 2,394 [2,201, 2,645] | 12,700 [11,240, 13,610] |
+| | native | **84.6** [82.7, 87.4] | **230** [218, 245] | **16,520** [15,860, 17,500] |
 
 ¹ `LoadedModel.predict(FeatureVector)`: classifier, Saabas contributions and anomaly score.
 
-Native is about 9–10× faster per classifier call and 6–11× faster per invoice. A single native GB call is
-≈ 6.5 µs of C++ plus ≈ 3 µs of ctypes/binding overhead (measured in isolation). Min-of-N in-process timing
-gives 168k rows/s for the GB batch.
+Absolute numbers depend on host contention. The previous fs-1 run, at a lower and steadier load, measured
+roughly half these latencies for *both* scorers: GB native 9.3 µs/call and RF native 35 µs/call. The robust
+quantities are the ratios:
+* native is 10–18× faster per classifier call and about 10–12× faster per invoice;
+* batch throughput is 1.3–2.2× higher.
+
+A single native GB call is ≈ 6.5 µs of C++ plus ≈ 3 µs of ctypes/binding overhead (measured in isolation).
 
 Two optimisations were found by profiling and kept; both are proven bit-identical by the tests:
 1. Size-checked `from_buffer_copy` buffer passing in the binding, instead of `ndarray.ctypes.data_as`
@@ -309,26 +337,33 @@ python -m pytest tests/ml_serving tests/native tests/risk              # -m "not
 * `-U` before `-D_FORTIFY_SOURCE=3` is required on Ubuntu, whose GCC predefines it; otherwise `-Werror` fails on the redefinition.
 * Sanitizer builds drop FORTIFY, because ASan's interceptors supersede it.
 * The libFuzzer target `pctree_fuzz` builds only when the compiler is clang **and** `-fsanitize=fuzzer` links. On this machine clang 18 lacks the `libclang_rt.fuzzer` runtime, so it is skipped and the same harness runs through the `pctree_fuzz_replay` driver: corpus plus 4,000 deterministic mutations per input under ASan/UBSan, as a ctest. With a full LLVM install: `./pctree_fuzz -max_len=262144 native/tests/corpus/valid`.
+* The ops-owned wrapper `scripts/build-native.sh release|sanitize --test` builds this project with its extra
+  flags (`-ftrivial-auto-var-init=zero`, `-fstrict-flex-arrays=3`, ...). Both modes pass ctest, the
+  sanitize mode with its stricter `ASAN_OPTIONS` (stack-use-after-return, strict string checks), and
+  `scripts/check-elf-hardening.sh` reports every check ok, CET included.
 * Native-dependent Python tests carry `@pytest.mark.native` and skip cleanly when the library is absent. `tests/native/test_native_parity.py::test_ctest_suites_pass` (`slow`) runs both configured ctest builds.
 
 ## 8. Test inventory
 
-* `tests/ml_serving` (256):
+* `tests/ml_serving` (265):
   * format round trips, including hypothesis properties;
   * the shared malformed corpus through the Python parser, and limits (64 MiB, 2,000/2,001 trees, a 65,535-node chain and 65,536 nodes, declared-count allocation);
   * scorer semantics (hand-computed models, float32 rule, saturation, `interp` vs `numpy.interp` property, batch ≡ scalar, Saabas identity property);
   * sklearn parity across 4 RF, 5 GB and 5 IF configurations (subsample, sample weights, best-first, zero init, feature subsampling, bootstrap, ψ=2);
   * a test showing the probes defeat a naive float64 scorer, the remap necessity, calibration parity, and exporter refusals;
-  * sklearn-internals assertions; 55 bundle/tampering tests; explanations; benchmark statistics.
+  * sklearn-internals assertions; 63 bundle/tampering tests (allow-list rollback protection and the
+    native-preference setting included); explanations (contract-derived polarity, the new document
+    features); benchmark statistics.
 * `tests/native` (10): corpus sync, corpus verdict agreement, differential mutation fuzzing, three-way parity, calibrated parity, binding misuse, library permission checks, fallback when the library is absent, native preference with fallback on an injected parity failure, and the ctest wrapper.
-* `tests/risk` (43): the rule table against the design, each rule alone, boundaries (0.75, 0.8, 0, 0.5, 2.0), ordering, and PII-free details. Hypothesis properties:
-  * invariants: band consistency, score ≥ floor, hold logic, acknowledgements, reason ordering, determinism, rules-only mode;
+* `tests/risk` (47): the rule table against the design (R1–R13), each rule alone, boundaries (0.75, 0.8, 0, 0.5, 2.0), ordering (including the floor-85 tie), the R12 evasion gap, and PII-free details. Hypothesis properties:
+  * invariants: band consistency, score ≥ floor, hold logic, `hold_required` re-derivable from `ml_score` and `hold_threshold_applied`, acknowledgements, reason ordering, unique `(code, source)`, determinism, rules-only mode;
   * monotonicity in every rule flag, in lookalike score, in decreasing extraction confidence and in probability;
   * fail-closed handling of invalid outputs and arguments, and integration with a real signed model.
 
 ## 9. Limitations
 
-* **Rollback** to an older signed bundle via `CURRENT` is not prevented (see §10).
+* **Rollback** to an older signed bundle via `CURRENT` is prevented only when `PAYCHECK_MODEL_ALLOWED_SHA256`
+  is configured. Deployment must set it, and update it in the same change that switches `CURRENT`.
 * **Floating-point cancellation:** the Saabas identity holds only up to rounding relative to the
   magnitudes of node values. A (signed) model with absurd internal values (e.g. 4e9) yields meaningless but
   finite contributions, found by fuzzing. Exported models use weighted means, so this does not arise in
@@ -348,32 +383,33 @@ python -m pytest tests/ml_serving tests/native tests/risk              # -m "not
 * **libFuzzer coverage:** the coverage-guided fuzzer was not run (runtime absent). Mutation-based replay
   under sanitizers was run instead.
 
-## 10. Requested changes to shared files (not edited by me)
+## 10. Shared-file changes
 
-1. **`docs/specs/MODEL_FORMAT.md`**: adopt the §2 rules as normative. They cover the lexical grammar, the
-   underflow rule, the single-parent rule, leaf threshold 0, monotone calibration with finite slopes,
-   value ranges per kind, iforest `max_samples ≥ 2`, `exp2` and `Σ/(T·c)`, gb bias including
-   `base_score`, iforest contributions in path-length space, the final clamp, and the manifest details
-   (`anomaly: null`, the threshold string grammar, the `created_at` form, limits). Also document the extra
-   C ABI functions.
-2. **`paycheck/contracts.py`**:
-   * Add `FeatureSpec.risk_polarity: Literal["high","low","both"]` and `binary: bool`. `paycheck/ml/explain.py` then derives `POLARITY` and `BINARY_FEATURES` from the contract instead of a local table; a test already asserts full coverage.
-   * Add `RiskAssessment.ml_score: int | None` and `hold_threshold_applied: int | None`, so the audit trail records exactly which threshold decided the hold.
-   * Document that `ReasonDetail.contribution` is the probability for ML_HIGH_RISK and the anomaly score for ANOMALY_OUTLIER.
-3. **`paycheck/interfaces.py`**: optionally add `predict_batch` and model metadata (`manifest`) to `LoadedModel` for the model-card route (`/api/analytics/model`). `BundleModel` already provides both.
-4. **`paycheck/config.py`**:
-   * `model_allowed_sha256: tuple[str, ...]` or `model_min_created_at` for rollback protection, with `load_current_model` enforcing it.
-   * `prefer_native_scorer: bool = True`.
-   * Document `PAYCHECK_NATIVE_LIB`.
-5. **`pyproject.toml`**: `[tool.pytest.ini_options] pythonpath = ["."]`, so plain `pytest` works.
-6. **CI (`.github/workflows`, currently empty)**:
-   * Configure, build and run ctest for `native/build` and `native/build-sanitize`.
+Applied by the lead in the fs-2 contract batch and adopted in my code:
+* `FeatureSpec.risk_polarity` and `.binary`;
+* `RiskAssessment.ml_score` and `.hold_threshold_applied`;
+* `ReasonDetail.contribution` semantics;
+* `LoadedModel.manifest`, which `BundleModel` provides as the validated `Manifest`;
+* `Settings.model_allowed_sha256` and `.prefer_native_scorer`.
+
+I made `docs/specs/MODEL_FORMAT.md` normative with the lead's permission.
+
+Still requested:
+1. **`pyproject.toml`**: `[tool.pytest.ini_options] pythonpath = ["."]`, so plain `pytest` works.
+2. **CI (`.github/workflows`)**:
+   * Run `scripts/build-native.sh release --test` and `scripts/build-native.sh sanitize --test`.
    * Run `python -m pytest -m native`.
+   * Run `python tests/native/pctree_corpus.py`, then fail if `native/tests/corpus` changed.
    * Optionally run a clang job with libFuzzer for 10 minutes on the corpus.
-   * `python tests/native/pctree_corpus.py && git diff --exit-code native/tests/corpus`.
-7. **API owner**: the server should load the model once at start-up via `load_current_model`, refuse to
-   start (or start in explicit rules-only mode with a security alert) on `IntegrityFailure`, and pass
-   `settings.hold_score_threshold` as `default_hold_threshold`.
+3. **Deployment**: set `PAYCHECK_MODEL_ALLOWED_SHA256` to the deployed manifest digest. The load log shows
+   only a 16-hex prefix, so compute the full value with `sha256sum models/<id>/manifest.json`. Switching
+   models means updating the allow-list and `CURRENT` together.
+4. **API owner**:
+   * Load the model once at start-up via `load_current_model(settings)`.
+   * On `IntegrityFailure`, refuse to start, or start in explicit rules-only mode with a security alert.
+   * Pass `settings.hold_score_threshold` as `default_hold_threshold`.
+   * Persist `ml_score` and `hold_threshold_applied`, which the frontend already displays.
+5. Optional: add `predict_batch` to the `LoadedModel` protocol. `BundleModel` already has it.
 
 Observed but outside my scope: `tests/provenance/test_dkim.py::TestDkimpyAssumptions::test_dkimpy_cannot_verify_ed25519_without_pynacl`
 fails in the current tree (provenance owner).

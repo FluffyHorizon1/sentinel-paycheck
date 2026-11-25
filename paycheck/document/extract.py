@@ -48,7 +48,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Final
+from typing import Final, Literal
 
 from paycheck.banking import BankDetails
 from paycheck.contracts import BANK_FIELDS, ExtractedField, FieldName
@@ -331,7 +331,21 @@ def _below_texts(lines: Sequence[Line], i: int, hit: LabelHit) -> list[tuple[Lin
 
 def _parse(name: FieldName, text: str, source: Source) -> vp.Parsed | None:
     parser = PARSERS[name]
-    return parser(text, ocr=source == "ocr")
+    parsed = parser(text, ocr=source == "ocr")
+    if parsed is not None or source != "ocr":
+        return parsed
+    # OCR reads specks as one-character tokens between label and value ("Payment Due: 2 30/05/2025"):
+    # retry once without a leading non-alphabetic token of at most two characters.
+    stripped = text.lstrip()
+    head, _, rest = stripped.partition(" ")
+    if not rest or len(head) > 2 or head.isalpha():
+        return None
+    offset = len(text) - len(rest)
+    retry = parser(rest, ocr=True)
+    if retry is None:
+        return None
+    return vp.Parsed(retry.value, retry.start + offset, retry.end + offset, retry.validation, retry.detail, retry.repaired,
+                     retry.currency)
 
 
 def _overprints(line: Line, base: int, parsed: vp.Parsed) -> list[int]:
@@ -382,6 +396,8 @@ def find_candidates(pages: Sequence[PageText]) -> CandidateSet:
         src: Line, name: FieldName, parsed: vp.Parsed, base: int, strength: float, pos: float, origin: str
     ) -> None:
         add(_make_candidate(src, name, parsed, base, strength, pos, origin))
+        if src.source != "text-layer":
+            return  # OCR word boxes overlap as segmentation artefacts; overprinting is a text-layer notion
         over = _overprints(src, base, parsed)
         if over:
             result.overprinted = True
@@ -445,6 +461,9 @@ def _dedupe(candidates: dict[FieldName, list[Candidate]]) -> None:
 # ---------------------------------------------------------------------------------------------------------------
 
 
+VisualCheck = Literal["verified", "override", "hidden-candidate", "unconfirmed", "skipped", "not-applicable"]
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     best: Candidate
@@ -452,6 +471,7 @@ class Selection:
     alternatives: tuple[Candidate, ...] = ()  # best candidate of each *other* distinct value, by score
     ambiguity: float = 0.0  # s2 / s1
     notes: tuple[str, ...] = field(default=())
+    visual: VisualCheck = "not-applicable"  # outcome of paycheck.document.visual (ExtractedField.visual_check)
 
 
 def _effective_scores(name: FieldName, items: Sequence[Candidate]) -> list[tuple[float, Candidate]]:
@@ -511,6 +531,8 @@ def apply_corroboration(selections: dict[FieldName, Selection]) -> tuple[dict[Fi
     if consistent:
         for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN):
             sel = selections[name]
+            if sel.visual == "unconfirmed":
+                continue  # a value the rendering did not show stays eyes-on, whatever else agrees with it
             selections[name] = replace(
                 sel, confidence=_halve_uncertainty(sel.confidence), notes=(*sel.notes, "iban-corroborated")
             )
@@ -526,24 +548,82 @@ _NOT_A_NAME: Final = re.compile(
     re.IGNORECASE,
 )
 _COMPANY_SUFFIX: Final = re.compile(r"\b(?:ltd|limited|llp|plc|lp|cic|inc)\.?\b", re.IGNORECASE)
+_SUFFIX_AT_END: Final = re.compile(r"\b(?:ltd|limited|llp|plc|lp|cic)\.?$", re.IGNORECASE)
+_TRADING_AS: Final = re.compile(r"^\s*([A-Za-z][A-Za-z '&.\-]{1,80}?)\s+(?:t/a|trading\s+as)\s+\S", re.IGNORECASE)
+_BILL_TO: Final = re.compile(
+    r"^(?:bill(?:ed)?\s+to|invoice\s+(?:to|address)|customer|client|sold\s+to|deliver(?:y)?\s+(?:to|address)|to)\b:?",
+    re.IGNORECASE,
+)
+STRENGTH_LEGAL_NAME: Final = 0.5  # registered name stated beside the company number
+STRENGTH_TRADING_AS: Final = 0.45  # "Jane Smith t/a Smith Plumbing" -> the person is the legal entity
+
+
+def _legal_name(lines: Sequence[Line]) -> Candidate | None:
+    """Registered name beside the company number (UK Companies (Trading Disclosures) Regulations 2008 put the
+    registered name and number on business documents), else the legal person in "X t/a Y"."""
+    for line in lines:
+        for hit in label_hits(line.text):
+            if hit.spec.field is not F.COMPANY_NUMBER:
+                continue
+            segment_start = max(line.text.rfind("|", 0, hit.start) + 1, 0)
+            segment = line.text[segment_start : hit.start]
+            stripped = segment.strip(" .,;:-")
+            if not stripped:
+                continue
+            base = segment_start + segment.index(stripped)
+            parsed = vp.parse_name(stripped)
+            if parsed is not None and parsed.start == 0 and _SUFFIX_AT_END.search(parsed.value):
+                return _make_candidate(line, F.SUPPLIER_NAME, parsed, base, STRENGTH_LEGAL_NAME, 1.0, "heuristic")
+    for line in lines:
+        match = _TRADING_AS.match(line.text)
+        if match:
+            parsed = vp.parse_name(match.group(1))
+            if parsed is not None and parsed.start == 0:
+                return _make_candidate(line, F.SUPPLIER_NAME, parsed, match.start(1), STRENGTH_TRADING_AS, 1.0, "heuristic")
+    return None
+
+
+def _bill_to_block(lines: Sequence[Line]) -> set[tuple[int, int]]:
+    """(line index, word index) pairs belonging to a customer address block (label + up to 4 lines below)."""
+    excluded: set[tuple[int, int]] = set()
+    for i, line in enumerate(lines):
+        for run in _runs(line, list(range(len(line.words)))):
+            start, end = line.spans[run[0]][0], line.spans[run[-1]][1]
+            if not _BILL_TO.match(line.text[start:end]):
+                continue
+            x0, _, x1, bottom = line.bbox(run)
+            excluded.update((i, k) for k in run)
+            for j in range(i + 1, min(len(lines), i + 5)):
+                below = lines[j]
+                if below.top - bottom > 4 * max(line.size, 1.0):
+                    break
+                excluded.update((j, k) for k, w in enumerate(below.words) if w.x1 >= x0 - 2 and w.x0 <= max(x1, x0 + 200))
+    return excluded
 
 
 def supplier_name(all_lines: Sequence[Sequence[Line]]) -> Candidate | None:
-    """Deliberately weak heuristic: the largest-type line near the top of page 1 that is not a title/label.
+    """Deliberately weak heuristic for the issuer's name (confidence <= 0.5; never use it alone for matching).
 
-    Invoice templates usually print the issuer's name as the most prominent text in the header, but logos,
-    titles and "Bill To" blocks make this unreliable, so the confidence is capped at 0.35 (x OCR confidence)
-    and the value must never be used for matching without a human or ledger corroboration.
+    1. The registered (legal) name printed beside the company number, or the person in "X t/a Y".
+    2. Otherwise the largest-type text near the top of page 1 that is neither a title, a label nor part of the
+       customer's "Bill To" block (headers usually carry the *trading* name, so confidence is 0.35).
     """
     if not all_lines or not all_lines[0]:
         return None
+    for lines in all_lines:
+        legal = _legal_name(lines)
+        if legal is not None:
+            return legal
     first = all_lines[0]
     height = first[0].page_height
+    excluded = _bill_to_block(first)
     best: tuple[float, Line, vp.Parsed, int] | None = None
-    for line in first:
+    for i, line in enumerate(first):
         if line.top > 0.3 * height:
             break
         for run in _runs(line, list(range(len(line.words)))):  # columns: a title may share the baseline
+            if any((i, k) in excluded for k in run):
+                continue
             start, end = line.spans[run[0]][0], line.spans[run[-1]][1]
             text = line.text[start:end]
             if _NOT_A_NAME.search(text) or label_hits(text):
@@ -551,7 +631,7 @@ def supplier_name(all_lines: Sequence[Sequence[Line]]) -> Candidate | None:
             parsed = vp.parse_name(text)
             if parsed is None or parsed.start != 0 or len(parsed.value) < 3:
                 continue
-            size = max(line.words[i].height for i in run)
+            size = max(line.words[k].height for k in run)
             rank = size * (1.25 if _COMPANY_SUFFIX.search(parsed.value) else 1.0)
             if best is None or rank > best[0]:
                 best = (rank, line, parsed, start)
@@ -577,6 +657,14 @@ def currency_candidate(selections: dict[FieldName, Selection], all_lines: Sequen
                     return Candidate(F.CURRENCY, "GBP", match.group(0), "valid", "iso4217", False, "GBP", line.page, box,
                                      line.page_width, line.page_height, line.source, 0.5, 1.0, 1.0, "scan",
                                      (line.page, box[1], box[0]))
+    # No marker printed at all: a UK sort code/account (or GB IBAN) is a sterling account, so the payable
+    # currency is GBP. Reported as an inference (lower confidence, ``validation="unchecked"``).
+    for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN):
+        sel = selections.get(name)
+        if sel is not None and (name is not F.IBAN or sel.best.value.startswith("GB")):
+            return replace(sel.best, field=F.CURRENCY, value="GBP", raw="", validation="unchecked",
+                           detail="inferred-from-uk-bank-details", repaired=False, currency="GBP", label_strength=0.6,
+                           position=1.0, word_confidence=1.0, origin="inferred")
     return None
 
 
@@ -627,6 +715,7 @@ def to_field(selection: Selection) -> ExtractedField:
         validation_detail=detail[:200] if detail else None,
         page=c.page,
         bbox=normalised_bbox(c.box, c.page_width, c.page_height),
+        visual_check=selection.visual,
     )
 
 

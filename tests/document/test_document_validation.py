@@ -199,3 +199,49 @@ def test_check_png_bounds() -> None:
     assert check_png(_png(PREVIEW_MAX_DIMENSION, 10)) == (PREVIEW_MAX_DIMENSION, 10)
     with pytest.raises(ValueError):
         check_png(_png(PREVIEW_MAX_DIMENSION + 1, 10))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Shared vocabularies and visual-check consistency
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("warning", ["made-up-warning", "multiple-values:bogus_field", "multiple-values:", "deskewed:iban"])
+def test_unknown_warnings_are_rejected(warning: str) -> None:
+    assert _reason(_output(warnings=[warning])) is FailureReason.SCHEMA_VIOLATION
+
+
+def test_known_warnings_pass() -> None:
+    assert _validate(_output(warnings=["deskewed", "multiple-values:iban", "text-layer-not-visible:sort_code"]))
+
+
+def test_unknown_risk_flag_is_rejected() -> None:
+    bad = _output()
+    bad["extraction"]["triage"]["risk_flags"] = ["javascript", "totally-benign"]
+    assert _reason(bad) is FailureReason.SCHEMA_VIOLATION
+
+
+@pytest.mark.parametrize(
+    ("field", "change", "flags"),
+    [
+        ("sort_code", {"visual_check": "override"}, ["text-layer-visual-mismatch"]),  # override needs an OCR source
+        ("sort_code", {"visual_check": "override", "source": "ocr"}, []),  # override without its risk flag
+        ("sort_code", {"visual_check": "hidden-candidate"}, []),  # hidden candidate without "hidden-text"
+        ("sort_code", {"visual_check": "verified", "source": "ocr"}, []),  # verified means the text layer was confirmed
+    ],
+)
+def test_visual_check_must_be_consistent(field: str, change: dict[str, Any], flags: list[str]) -> None:
+    bad = _output()
+    bad["extraction"]["fields"][field].update(change)
+    bad["extraction"]["triage"]["risk_flags"] = flags
+    assert _reason(bad) is FailureReason.SCHEMA_VIOLATION
+
+
+def test_visual_check_only_on_money_fields() -> None:
+    bad = _output()
+    bad["extraction"]["fields"]["iban"]["visual_check"] = "verified"
+    assert _validate(bad)  # IBAN is a checked field
+    extra = ExtractedField(name=FieldName.INVOICE_NUMBER, value="ACM-1", raw="ACM-1", confidence=0.9, source="text-layer",
+                           visual_check="verified").model_dump(mode="json")
+    bad["extraction"]["fields"]["invoice_number"] = extra
+    assert _reason(bad) is FailureReason.SCHEMA_VIOLATION

@@ -19,7 +19,8 @@ export function installMockApi(): ReactNode {
   return (
     <aside className="mock-banner" aria-label="Mock environment">
       Mock API – fictional data only. Sign in as <code>clerk.amy</code>, <code>clerk.dan</code>, <code>approver.ben</code>,{' '}
-      <code>approver.cara</code>, <code>auditor.sam</code>, <code>admin.eve</code> or <code>new.starter</code> with password{' '}
+      <code>approver.cara</code>, <code>auditor.sam</code>, <code>admin.eve</code>, <code>new.starter</code> or{' '}
+      <code>reset.rita</code> with password{' '}
       <code>{MOCK_PASSWORD}</code> and any 6-digit code (each code works once; <code>000000</code> always fails).
     </aside>
   );

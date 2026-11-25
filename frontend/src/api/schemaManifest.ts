@@ -35,20 +35,20 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   LookalikeView: keysOf<T.LookalikeView>()(['domain', 'resembles', 'score', 'techniques']),
   EmailAuthView: keysOf<T.EmailAuthView>()([
     'present', 'from_address', 'from_display_name', 'from_domain', 'reply_to_domain', 'return_path_domain', 'spf',
-    'dkim', 'dkim_domain', 'dmarc', 'dmarc_policy', 'lookalike', 'domain_age_days', 'findings',
+    'dkim', 'dkim_domain', 'dmarc', 'dmarc_policy', 'lookalike', 'domain_age_days', 'findings', 'boundary_trust',
   ]),
   DocumentView: keysOf<T.DocumentView>()([
     'sha256', 'media_type', 'size_bytes', 'page_count', 'ocr_used', 'producer', 'incremental_updates',
     'active_content', 'risk_flags',
   ]),
   ExtractedFieldView: keysOf<T.ExtractedFieldView>()([
-    'name', 'value', 'confidence', 'source', 'validation', 'low_confidence', 'page', 'bbox',
+    'name', 'value', 'confidence', 'source', 'validation', 'low_confidence', 'page', 'bbox', 'visual_check',
   ]),
   ReasonView: keysOf<T.ReasonView>()(['code', 'title', 'severity', 'source', 'contribution', 'detail']),
   FeatureContributionView: keysOf<T.FeatureContributionView>()(['feature', 'value', 'contribution']),
   RiskView: keysOf<T.RiskView>()([
-    'score', 'band', 'ml_probability', 'anomaly_score', 'anomaly_flag', 'rule_floor', 'hold_required', 'reasons',
-    'contributions', 'model_id', 'scorer', 'assessed_at',
+    'score', 'band', 'ml_probability', 'anomaly_score', 'anomaly_flag', 'rule_floor', 'ml_score',
+    'hold_threshold_applied', 'hold_required', 'reasons', 'contributions', 'model_id', 'scorer', 'assessed_at',
   ]),
   CallbackContactView: keysOf<T.CallbackContactView>()(['id', 'label', 'phone_masked', 'verified_at']),
   CallbackView: keysOf<T.CallbackView>()([
@@ -70,7 +70,8 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'allowed_actions', 'required_acknowledgements', 'state_version',
   ]),
   RevealRequest: keysOf<T.RevealRequest>()(['purpose']),
-  RevealResponse: keysOf<T.RevealResponse>()(['incoming', 'ledger', 'mandate_diff', 'fields', 'expires_in_seconds']),
+  RevealedContactView: keysOf<T.RevealedContactView>()(['id', 'label', 'phone']),
+  RevealResponse: keysOf<T.RevealResponse>()(['incoming', 'ledger', 'mandate_diff', 'fields', 'expires_in_seconds', 'callback_contacts']),
   FieldCorrectionRequest: keysOf<T.FieldCorrectionRequest>()(['value', 'reason', 'state_version']),
   CallbackChecklist: keysOf<T.CallbackChecklist>()([
     'used_number_on_file', 'ignored_invoice_contact_details', 'confirmed_sort_code', 'confirmed_account_number',
@@ -141,7 +142,9 @@ function literalsOf<U extends string>() {
  * test can find the exact annotation. Each list is compiler-checked to equal the TypeScript union.
  */
 export const SCHEMA_LITERALS: Readonly<Record<string, readonly string[]>> = {
-  'SessionStage': literalsOf<T.SessionStage>()(['anonymous', 'password_verified', 'mfa_enrolment', 'mfa_verified']),
+  'SessionStage': literalsOf<T.SessionStage>()([
+    'anonymous', 'password_change_required', 'password_verified', 'mfa_enrolment', 'mfa_verified',
+  ]),
   'AllowedAction': literalsOf<T.AllowedAction>()([
     'reveal', 'correct_fields', 'record_callback', 'approve_stage1', 'approve_stage2', 'reject', 'reanalyse',
   ]),
@@ -156,6 +159,10 @@ export const SCHEMA_LITERALS: Readonly<Record<string, readonly string[]>> = {
   'MandateFieldDiff.field': literalsOf<T.MandateField>()(['sort_code', 'account_number', 'iban', 'account_name']),
   'ExtractedFieldView.source': literalsOf<T.FieldSource>()(['text-layer', 'ocr', 'operator']),
   'ExtractedFieldView.validation': literalsOf<T.FieldValidation>()(['valid', 'invalid', 'unchecked']),
+  'ExtractedFieldView.visual_check': literalsOf<T.VisualCheck>()([
+    'verified', 'override', 'hidden-candidate', 'unconfirmed', 'skipped', 'not-applicable',
+  ]),
+  'EmailAuthView.boundary_trust': literalsOf<T.BoundaryTrust>()(['sealed', 'uploaded', 'absent']),
   'ReasonView.source': literalsOf<T.ReasonSource>()(['rule', 'model', 'anomaly']),
   'RiskView.scorer': literalsOf<T.Scorer>()(['native', 'python', 'rules-only']),
 };

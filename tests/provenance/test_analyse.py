@@ -470,3 +470,146 @@ def test_from_aligned_signature_wins_the_verification_budget() -> None:
     assert len(report.dkim) == 5
     assert any(s.domain == ACME and s.result is AuthResult.PASS for s in report.dkim)
     assert report.dmarc.dkim_aligned
+
+
+class TestSupplierAddressMatch:
+    """``SupplierDirectory.addresses``: exact verified sender addresses (sole traders on webmail)."""
+
+    SOLE_TRADER = SupplierDirectory(
+        domains=DIRECTORY.domains,
+        names={**DIRECTORY.names, "jo bloggs plumbing": 7},
+        addresses={"jo.bloggs.plumbing@gmail.com": 7},
+    )
+
+    def _gmail(self, address: str, display: str = "Jo Bloggs Plumbing") -> bytes:
+        return deliver(
+            build_message(from_=f"{display} <{address}>", message_id="<abc@mail.gmail.com>"),
+            client_ip="209.85.220.41",
+            helo="mail-sor-f41.google.com",
+            rdns="mail-sor-f41.google.com",
+            mail_from=address,
+        )
+
+    def test_sole_trader_on_webmail_is_matched_by_exact_address(self) -> None:
+        report = analyse(self._gmail("Jo.Bloggs.Plumbing@gmail.com"), resolver(acme_zone(None)), directory=self.SOLE_TRADER)
+        assert report.matched_supplier_id == 7 and R.SENDER_DOMAIN_UNKNOWN not in report.reason_codes
+        assert not report.headers.display_name_spoof  # the supplier's own name on its own verified address
+        assert report.headers.free_webmail_sender and R.FREE_WEBMAIL in report.reason_codes  # still disclosed
+
+    @pytest.mark.parametrize(
+        "address", ["jo.bloggs.plumbing.accounts@gmail.com", "jobloggsplumbing@gmail.com", "jo.bloggs.plumbing+x@gmail.com"]
+    )
+    def test_other_mailboxes_on_the_same_webmail_domain_are_not(self, address: str) -> None:
+        report = analyse(self._gmail(address), resolver(acme_zone(None)), directory=self.SOLE_TRADER)
+        assert report.matched_supplier_id is None
+        assert {R.SENDER_DOMAIN_UNKNOWN, R.DISPLAY_NAME_SPOOF} <= set(report.reason_codes)
+
+    def test_webmail_domain_entries_still_never_match(self) -> None:
+        directory = SupplierDirectory(domains={**DIRECTORY.domains, "gmail.com": 9}, names={}, addresses={})
+        report = analyse(self._gmail("jo.bloggs.plumbing@gmail.com"), resolver(acme_zone(None)), directory=directory)
+        assert report.matched_supplier_id is None
+
+    def test_spoofed_webmail_address_is_matched_but_fails_dmarc(self) -> None:
+        # The match says who the message claims to be from; authenticity is DMARC's verdict (gmail.com: p=none here).
+        zone = resolver(acme_zone(None, extra={"_dmarc.gmail.com": {"TXT": ["v=DMARC1; p=none"]}}))
+        raw = deliver(build_message(from_="Jo Bloggs Plumbing <jo.bloggs.plumbing@gmail.com>"), mail_from="x@evil.example")
+        report = analyse(raw, zone, directory=self.SOLE_TRADER)
+        assert report.matched_supplier_id == 7 and report.dmarc.result is AuthResult.FAIL
+        assert R.DMARC_FAIL in report.reason_codes
+
+
+class TestSupplierFor:
+    """Unit tests of the matching rule (``paycheck.provenance._supplier_for``)."""
+
+    @staticmethod
+    def mailbox(address: str):
+        from paycheck.provenance.message import parse_address_list
+
+        return parse_address_list(address).mailboxes[0]
+
+    def match(self, address: str, **directory: object) -> int | None:
+        from paycheck.provenance import _supplier_for
+
+        return _supplier_for(self.mailbox(address), SupplierDirectory(**directory))  # type: ignore[arg-type]
+
+    def test_domain_match_by_organizational_domain(self) -> None:
+        assert self.match("ap@billing.acme-supplies.co.uk", domains={ACME: 1}) == 1
+
+    def test_address_match_with_idn_domain_in_either_form(self) -> None:
+        assert self.match("jo@xn--bckerei-5wa.example", addresses={"jo@bäckerei.example": 3}) == 3
+        assert self.match("Jo@bäckerei.example", addresses={"jo@xn--bckerei-5wa.example": 3}) == 3
+
+    def test_address_consistent_with_domain(self) -> None:
+        assert self.match("accounts@acme-supplies.co.uk", domains={ACME: 1}, addresses={"accounts@acme-supplies.co.uk": 1}) == 1
+
+    def test_address_resolves_a_shared_domain(self) -> None:
+        directory = {"domains": {ACME: 1, "billing.acme-supplies.co.uk": 2}, "addresses": {"ap@acme-supplies.co.uk": 2}}
+        assert self.match("ap@acme-supplies.co.uk", **directory) == 2
+        assert self.match("other@acme-supplies.co.uk", **directory) is None  # two suppliers share the domain
+
+    def test_address_conflicting_with_domain_is_no_match(self) -> None:
+        assert (
+            self.match("accounts@acme-supplies.co.uk", domains={ACME: 1}, addresses={"accounts@acme-supplies.co.uk": 2}) is None
+        )
+
+    def test_none_and_non_conforming_directory(self) -> None:
+        from paycheck.provenance import _supplier_for
+
+        class Legacy:  # a directory object predating ``addresses``
+            domains: ClassVar[dict[str, int]] = {ACME: 1}
+
+        assert _supplier_for(None, DIRECTORY) is None
+        assert _supplier_for(self.mailbox("ap@acme-supplies.co.uk"), Legacy()) == 1  # type: ignore[arg-type]
+
+
+class CountingZone:
+    """Upstream query counter (what the per-message budget must bound)."""
+
+    def __init__(self, inner: FixtureResolver) -> None:
+        self.inner, self.queries = inner, 0
+
+    def query(self, name: str, rdtype: str) -> DnsAnswer:
+        self.queries += 1
+        return self.inner.query(name, rdtype)
+
+
+def _costly_spf_zone() -> dict:
+    """``costly.example``: 10 ``mx`` mechanisms x 10 MX hosts - 111 lookups, within RFC 7208's limits."""
+    zone = acme_zone(rsa_txt(rsa_key(2048)))
+    mx = " ".join(f"mx:m{i}.costly.example" for i in range(10))
+    zone["costly.example"] = {"TXT": [f"v=spf1 {mx} -all"]}
+    for i in range(10):
+        zone[f"m{i}.costly.example"] = {"MX": [f"10 h{i}-{j}.costly.example" for j in range(10)]}
+        for j in range(10):
+            zone[f"h{i}-{j}.costly.example"] = {"A": [f"198.18.{i}.{j + 1}"]}
+    return zone
+
+
+class TestDnsBudget:
+    def test_expensive_spf_cannot_starve_dmarc(self) -> None:
+        # Spoofed supplier From, attacker-chosen MAIL FROM with a maximally expensive SPF record and a forged
+        # supplier DKIM signature: DMARC must still be evaluated (fail), not degrade to temperror.
+        forged = sign(build_message(), key=rsa_key(2048, "attacker"))
+        raw = deliver(forged, client_ip="203.0.113.66", mail_from="x@costly.example")
+        zone = CountingZone(resolver(_costly_spf_zone()))
+        report = analyse(raw, zone)
+        assert report.spf.result is AuthResult.TEMPERROR  # its share of the budget ran out
+        assert report.dkim[0].result is AuthResult.FAIL  # the key lookup still happened
+        assert report.dmarc.result is AuthResult.FAIL and R.DMARC_FAIL in report.reason_codes
+        assert zone.queries <= settings_for_tests().dns_max_queries_per_message
+
+    @pytest.mark.parametrize("budget", [10, 40, 200])
+    def test_budget_setting_is_enforced_per_message(self, budget: int) -> None:
+        raw = deliver(sign(build_message(), key=rsa_key(2048)), client_ip="203.0.113.66", mail_from="x@costly.example")
+        for _ in range(2):  # each message gets a fresh budget
+            zone = CountingZone(resolver(_costly_spf_zone()))
+            report = analyse(raw, zone, dns_max_queries_per_message=budget)
+            assert zone.queries <= budget
+            assert report.dkim[0].result is AuthResult.PASS and report.dmarc.result is AuthResult.PASS
+        assert report.spf.result is (AuthResult.FAIL if budget == 200 else AuthResult.TEMPERROR)
+
+    def test_genuine_mail_fits_the_default_budget(self) -> None:
+        raw, zone = genuine_message()
+        counting = CountingZone(zone)
+        report = analyse(raw, counting)
+        assert report.spf.result is AuthResult.PASS and counting.queries <= 10

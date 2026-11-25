@@ -82,7 +82,7 @@ class UserInfo(Response):
     roles: list[Role]
 
 
-SessionStage = Literal["anonymous", "password_verified", "mfa_enrolment", "mfa_verified"]
+SessionStage = Literal["anonymous", "password_change_required", "password_verified", "mfa_enrolment", "mfa_verified"]
 
 
 class SessionInfo(Response):
@@ -170,6 +170,8 @@ class EmailAuthView(Response):
     lookalike: LookalikeView | None = None
     domain_age_days: int | None = None
     findings: list[ReasonCode] = []
+    # T43: "sealed" (ARC-verified boundary headers), "uploaded" (forgeable by whoever uploaded the .eml) or "absent"
+    boundary_trust: Literal["sealed", "uploaded", "absent"] | None = None
 
 
 class DocumentView(Response):
@@ -192,7 +194,10 @@ class ExtractedFieldView(Response):
     validation: Literal["valid", "invalid", "unchecked"]
     low_confidence: bool
     page: int | None = None
-    bbox: list[float] | None = None  # normalised [x0, y0, x1, y1] for highlighting on the page image
+    bbox: list[float] | None = None  # normalised [x0, y0, x1, y1], TOP-LEFT origin, for highlighting on the page image
+    visual_check: Literal["verified", "override", "hidden-candidate", "unconfirmed", "skipped", "not-applicable"] = (
+        "not-applicable"
+    )
 
 
 class ReasonView(Response):
@@ -217,6 +222,8 @@ class RiskView(Response):
     anomaly_score: float | None
     anomaly_flag: bool
     rule_floor: int
+    ml_score: int | None = None
+    hold_threshold_applied: int | None = None
     hold_required: bool
     reasons: list[ReasonView]
     contributions: list[FeatureContributionView]  # top contributors, sorted by |contribution|
@@ -299,12 +306,19 @@ class RevealRequest(Request):
     purpose: Literal["payment_verification", "callback", "audit_investigation", "data_subject_request"]
 
 
+class RevealedContactView(Response):
+    id: UUIDStr
+    label: str
+    phone: str  # E.164 number ON FILE, unmasked - only in a RevealResponse for purpose "callback" (audited)
+
+
 class RevealResponse(Response):
     incoming: BankDetailsView | None
     ledger: BankDetailsView | None
     mandate_diff: MandateDiffView
     fields: list[ExtractedFieldView]
     expires_in_seconds: int = 120  # UI re-masks after this
+    callback_contacts: list[RevealedContactView] = []  # verified numbers to dial; purpose "callback" only
 
 
 class FieldCorrectionRequest(Request):

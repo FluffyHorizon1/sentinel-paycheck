@@ -221,7 +221,8 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
         if layer is not None:
             if layer.page_count != page_count:
                 flags.append("page-count-differential")
-            if layer.hidden_text_pages:
+            if layer.hidden_text_pages or layer.occluded_pages:
+                # hidden pages are re-read by OCR below; occluded glyphs were already removed from the layer
                 flags.append("hidden-text")
                 notes.append("hidden-text-layer-ignored")
             if layer.format_char_words:
@@ -253,7 +254,7 @@ def _analyse_pdf(data: bytes, request: WorkerRequest, deadline: float, notes: li
             notes.append("overprinted-text")
         candidates, lines = found.candidates, found.lines
         selections = select_all(candidates)
-        outcome = visual.verify(doc, selections, deadline=deadline, dpi=max(visual.CROP_DPI, request.ocr_dpi))
+        outcome = visual.verify(doc, selections, deadline=deadline)
         flags.extend(outcome.risk_flags)
         extraction = finalise(outcome.selections, lines, extra_warnings=[*notes, *outcome.warnings])
         previews = []

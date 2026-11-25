@@ -379,3 +379,50 @@ def test_signed_manifest_with_giant_integer_is_refused(bundle: Path, signing_key
     _resign(bundle, signing_key, raw=data)
     with pytest.raises(IntegrityFailure):
         load_model_bundle(bundle, public_key=_pub(signing_key))
+
+
+@pytest.mark.security
+def test_rollback_protection_allow_list(tmp_path: Path, gb_models, signing_key) -> None:
+    models = tmp_path / "models"
+    pub = _pub(signing_key)
+    old = support.make_bundle(models, gb_models, signing_key, model_id="gb-old-0001")
+    new = support.make_bundle(models, gb_models, signing_key, model_id="gb-new-0002")  # CURRENT -> new
+    old_digest = hashlib.sha256((old / "manifest.json").read_bytes()).hexdigest()
+    new_digest = hashlib.sha256((new / "manifest.json").read_bytes()).hexdigest()
+    pinned = settings_for_tests(model_dir=models, model_public_key=pub, model_allowed_sha256=(new_digest.upper(),))
+    assert load_current_model(pinned).model_id == "gb-new-0002"  # entries are normalised (case, whitespace)
+    (models / "CURRENT").write_text("gb-old-0001\n")  # an attacker rolls CURRENT back to an older signed bundle
+    with pytest.raises(IntegrityFailure) as info:
+        load_current_model(pinned)
+    assert "model_allowed_sha256" in info.value.detail and old_digest[:16] in info.value.detail
+    # Without an allow-list the rollback succeeds by design (CURRENT is unsigned); model_sha256 is audited.
+    assert load_current_model(settings_for_tests(model_dir=models, model_public_key=pub)).model_id == "gb-old-0001"
+    both = settings_for_tests(model_dir=models, model_public_key=pub, model_allowed_sha256=(old_digest, f" {new_digest} "))
+    assert load_current_model(both).model_id == "gb-old-0001"
+    with pytest.raises(IntegrityFailure):
+        load_model_bundle(old, public_key=pub, allowed_sha256=(new_digest,))
+    assert load_model_bundle(old, public_key=pub, allowed_sha256=[old_digest]).model_id == "gb-old-0001"
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("bad", [("not-a-digest",), ("0" * 63,), ("0" * 65,), ("g" * 64,), ("",)])
+def test_malformed_allow_list_is_a_configuration_error(tmp_path: Path, signing_key, bad) -> None:
+    empty = settings_for_tests(model_dir=tmp_path / "none", model_public_key=_pub(signing_key), model_allowed_sha256=bad)
+    with pytest.raises(ConfigurationError):
+        load_current_model(empty)  # validated even before any model is deployed
+    with pytest.raises(ConfigurationError):
+        load_model_bundle(tmp_path / "none", public_key=_pub(signing_key), allowed_sha256=bad)
+
+
+def test_bare_string_allow_list_is_refused(tmp_path: Path, signing_key) -> None:
+    with pytest.raises(ConfigurationError):  # iterating a str yields characters, never valid digests
+        load_model_bundle(tmp_path, public_key=_pub(signing_key), allowed_sha256="0" * 64)
+
+
+def test_prefer_native_scorer_setting_is_honoured(tmp_path: Path, gb_models, signing_key) -> None:
+    models = tmp_path / "models"
+    support.make_bundle(models, gb_models, signing_key, model_id="gb-pref-0001")
+    python_only = settings_for_tests(model_dir=models, model_public_key=_pub(signing_key), prefer_native_scorer=False)
+    model = load_current_model(python_only)
+    assert model.scorer_kind == "python"
+    assert isinstance(model, LoadedModel) and model.manifest.model_id == "gb-pref-0001"

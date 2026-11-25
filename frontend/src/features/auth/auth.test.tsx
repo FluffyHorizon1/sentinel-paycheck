@@ -1,5 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { setCsrfToken, setTransport } from '../../api/client';
+import { api } from '../../api/endpoints';
+import { createMockServer } from '../../mocks/server';
 import { freshCode, MOCK_PASSWORD, renderApp } from '../../test/render';
 import { qrImageSource } from './MfaPage';
 
@@ -72,7 +75,9 @@ describe('sign-in: password then MFA', () => {
   });
 
   it('enrols an authenticator: QR as an <img> data URL (never injected markup) plus the manual key', async () => {
-    const { user } = renderApp('/login');
+    const { user, server } = renderApp('/login');
+    const starter = server.db.users.find((u) => u.username === 'new.starter');
+    if (starter) starter.must_change_password = false; // the forced password change is covered below
     await user.type(await screen.findByLabelText('Username'), 'new.starter');
     await user.type(screen.getByLabelText('Password'), MOCK_PASSWORD);
     await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -121,13 +126,171 @@ describe('sign-in: password then MFA', () => {
     expect(screen.getByText('You have signed out.')).toBeInTheDocument();
   });
 
-  it('a locked account gets the lockout message', async () => {
+  it('a locked account gets a lockout message that does not confirm the account exists', async () => {
     const { user } = renderApp('/login');
     await user.type(await screen.findByLabelText('Username'), 'locked.lee');
     await user.type(screen.getByLabelText('Password'), MOCK_PASSWORD);
     fireEvent.submit(screen.getByRole('form', { name: 'Sign in' }));
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/temporarily locked/);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Sign-in is temporarily blocked/);
     });
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/account/i);
   });
 });
+
+const NEW_PASSWORD = 'harbour lights over copper kettles';
+
+describe('administrator-set password: change before two-step verification', () => {
+  async function signInAsNewStarter() {
+    const rendered = renderApp('/queue');
+    const { user } = rendered;
+    await user.type(await screen.findByLabelText('Username'), 'new.starter');
+    await user.type(screen.getByLabelText('Password'), MOCK_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
+    return rendered;
+  }
+
+  it('walks login → choose a new password → authenticator set-up → the originally requested page', async () => {
+    const { user, server } = await signInAsNewStarter();
+    const csrfBefore = server.csrfToken;
+
+    const current = screen.getByLabelText('Password you were given');
+    const next = screen.getByLabelText('New password');
+    expect(current).toHaveAttribute('autocomplete', 'current-password');
+    expect(next).toHaveAttribute('autocomplete', 'new-password');
+    expect(screen.getByLabelText('Confirm new password')).toHaveAttribute('autocomplete', 'new-password');
+
+    await user.type(current, MOCK_PASSWORD);
+    await user.type(next, NEW_PASSWORD);
+    expect(screen.getByText(/Password strength:/).closest('p')).toHaveTextContent('Very strong');
+    await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+
+    // The server rotated the session; the console re-read it (new CSRF token) and moved on to MFA set-up.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step verification' })).toBeInTheDocument();
+    expect(server.csrfToken).not.toBe(csrfBefore);
+    expect(server.db.users.find((u) => u.username === 'new.starter')?.password).toBe(NEW_PASSWORD);
+
+    // The confirm request is an unsafe POST: it only succeeds with the rotated token.
+    await user.type(await screen.findByLabelText('6-digit code'), freshCode());
+    await user.click(screen.getByRole('button', { name: 'Confirm and continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Approval queue' })).toBeInTheDocument();
+  });
+
+  it('after an administrator reset (authenticator kept): password → code → new password → the requested page', async () => {
+    const { user, server } = renderApp('/payments');
+    await user.type(await screen.findByLabelText('Username'), 'reset.rita');
+    await user.type(screen.getByLabelText('Password'), MOCK_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    // The second factor comes first, so the temporary password alone can never set the account's password.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Two-step verification' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('6-digit code'), freshCode());
+    await user.click(screen.getByRole('button', { name: 'Verify and sign in' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Password you were given'), MOCK_PASSWORD);
+    await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
+    await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Payment batches' })).toBeInTheDocument();
+    expect(server.db.users.find((u) => u.username === 'reset.rita')?.must_change_password).toBe(false);
+  });
+
+  it('the server refuses a forced change before the code when the account has an authenticator', async () => {
+    const server = createMockServer();
+    server.signIn('reset.rita', 'password_change_required', false);
+    setTransport(server.transport);
+    const session = await api.session();
+    setCsrfToken(session.csrf_token);
+    await expect(api.changePassword({ current_password: MOCK_PASSWORD, new_password: NEW_PASSWORD })).rejects.toMatchObject({ code: 'MFA_REQUIRED' });
+  });
+
+  it.each(['/queue', '/mfa', '/account'])('keeps a session at the password step there: %s redirects to the password page', async (path) => {
+    const server = createMockServer();
+    server.signIn('new.starter', 'password_change_required');
+    renderApp(path, { server });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Primary' })).not.toBeInTheDocument();
+  });
+
+  it('the API itself refuses everything but session, logout and password change in that stage', async () => {
+    const server = createMockServer();
+    server.signIn('new.starter', 'password_change_required');
+    setTransport(server.transport);
+    await expect(api.listInvoices({})).rejects.toMatchObject({ status: 403, code: 'PASSWORD_CHANGE_REQUIRED' });
+    await expect(api.mfaEnrolment()).rejects.toMatchObject({ code: 'PASSWORD_CHANGE_REQUIRED' });
+    await expect(api.session()).resolves.toMatchObject({ stage: 'password_change_required' });
+  });
+
+  it('validates the new password against the policy before sending it, and clears secrets after a failure', async () => {
+    const { user } = await signInAsNewStarter();
+    await user.type(screen.getByLabelText('Password you were given'), MOCK_PASSWORD);
+    await user.type(screen.getByLabelText('New password'), 'short');
+    await user.type(screen.getByLabelText('Confirm new password'), 'different');
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+
+    const summary = await screen.findByRole('alert');
+    expect(within(summary).getByRole('link', { name: 'Use at least 12 characters' })).toHaveAttribute('href', '#first-password-new');
+    expect(within(summary).getByRole('link', { name: 'The passwords do not match' })).toBeInTheDocument();
+    expect(screen.getByLabelText('New password')).toHaveAttribute('aria-invalid', 'true');
+
+    // A policy-valid password that contains the username is refused locally, as the server would.
+    await user.clear(screen.getByLabelText('New password'));
+    await user.type(screen.getByLabelText('New password'), 'new.starter-is-my-password');
+    await user.clear(screen.getByLabelText('Confirm new password'));
+    await user.type(screen.getByLabelText('Confirm new password'), 'new.starter-is-my-password');
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    expect(await screen.findByRole('link', { name: /Do not include your username/ })).toBeInTheDocument();
+
+    // A wrong current password is rejected by the server; every secret field is emptied.
+    await user.clear(screen.getByLabelText('Password you were given'));
+    await user.type(screen.getByLabelText('Password you were given'), 'not-the-one-i-was-given');
+    await user.clear(screen.getByLabelText('New password'));
+    await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
+    await user.clear(screen.getByLabelText('Confirm new password'));
+    await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    expect(await screen.findByText('The current password is not correct.')).toBeInTheDocument();
+    for (const label of ['Password you were given', 'New password', 'Confirm new password']) {
+      expect(screen.getByLabelText(label)).toHaveValue('');
+    }
+    await waitFor(() => {
+      expect(screen.getByLabelText('Password you were given')).toHaveFocus();
+    });
+  });
+
+  it('allows signing out from the password step', async () => {
+    const { user } = await signInAsNewStarter();
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Sign in to PayCheck' })).toBeInTheDocument();
+  });
+});
+
+describe('account page password change', () => {
+  it('re-reads the session after the change so later unsafe requests carry the rotated CSRF token', async () => {
+    const { user, server } = renderApp('/account', { as: 'clerk.amy' });
+    await screen.findByRole('heading', { level: 1, name: 'Your account' });
+    const before = server.csrfToken;
+    const form = screen.getByRole('form', { name: 'Change password' });
+
+    await user.type(within(form).getByLabelText('Current password'), MOCK_PASSWORD);
+    await user.type(within(form).getByLabelText('New password'), NEW_PASSWORD);
+    await user.type(within(form).getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(within(form).getByRole('button', { name: 'Change password' }));
+    expect(await screen.findByText('Password changed. Any other sessions for your account have been signed out.')).toBeInTheDocument();
+    expect(server.csrfToken).not.toBe(before);
+
+    // A second change is another unsafe POST: it succeeds only if the console now sends the new token.
+    await user.type(within(form).getByLabelText('Current password'), NEW_PASSWORD);
+    await user.type(within(form).getByLabelText('New password'), 'quiet orchard under winter frost');
+    await user.type(within(form).getByLabelText('Confirm new password'), 'quiet orchard under winter frost');
+    await user.click(within(form).getByRole('button', { name: 'Change password' }));
+    await waitFor(() => {
+      expect(server.db.users.find((u) => u.username === 'clerk.amy')?.password).toBe('quiet orchard under winter frost');
+    });
+    expect(screen.queryByRole('heading', { name: 'Sign in to PayCheck' })).not.toBeInTheDocument();
+  });
+});
+

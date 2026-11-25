@@ -9,11 +9,11 @@ the serving owner's `paycheck/ml/export.py`, `paycheck/ml/serving.py` and `paych
 
 | Symbol | Purpose |
 |---|---|
-| `paycheck.features.build_features(*, provenance, extraction, history, context) -> FeatureVector` | Implements `interfaces.BuildFeatures`. Pure and deterministic: no wall clock, I/O or randomness; every value finite. Raises `ValueError` if `context.submitted_at` is naive. |
+| `paycheck.features.build_features(*, provenance, extraction, history, context) -> FeatureVector` | Implements `interfaces.BuildFeatures` for schema **fs-2 (49 features)**. Pure and deterministic: no wall clock, I/O or randomness; every value finite. Naive `submitted_at` is rejected by the `InvoiceContext` contract (the builder re-checks as defence in depth). |
 | `paycheck.features.feature_dict(...) -> dict[str, float]` | Same values as a name-to-value mapping in `FEATURE_NAMES` order. |
-| `paycheck.features.describe_feature(name, value) -> str` | Operator-facing, PII-free sentence. It sees only the name and value, gives amounts as order-of-magnitude bands, clamps out-of-range input. `KeyError` for an unknown name, `ValueError` for a non-finite value. |
-| `paycheck.features.history` | Pure helpers: `robust_scale`, `amount_robust_z`, `interval_ratio_log`, `invoice_number_shape`, `invoice_number_anomaly`, `duplicate_suspect`, `normalise_producer`, `producer_changed`, `as_utc`. |
-| `paycheck.ml.datasets.FeatureDataset` | Validated, read-only dataset: `X` float64 `[n, 47]`, `y` int8, `fraud_class`, `groups` (supplier), `timestamps` (UTC `datetime64[us]`), `ids`, `meta`. Includes `to_csv` / `from_csv` (bit-exact round trip), `from_records`, `from_database(conn, labels)`, `subset`, `time_order`, and `sha256()` (content hash that ignores row order). |
+| `paycheck.features.describe_feature(name, value) -> str` | Operator-facing, PII-free sentence. It sees only the name and value, gives amounts as order-of-magnitude bands, clamps out-of-range input. `FeatureSpec.binary` selects present/absent wording versus a value template, and an import-time check fails if the templates drift from `FEATURE_SPECS`. `KeyError` for an unknown name, `ValueError` for a non-finite value. |
+| `paycheck.features.history` | Pure helpers: `robust_scale`, `amount_robust_z`, `median_interval_days`, `interval_ratio_log`, `invoice_number_shape`, `invoice_number_anomaly`, `duplicate_window`, `duplicate_suspect`, `normalise_producer`, `producer_changed`, `as_utc`. |
+| `paycheck.ml.datasets.FeatureDataset` | Validated, read-only dataset: `X` float64 `[n, 49]`, `y` int8, `fraud_class`, `groups` (supplier), `timestamps` (UTC `datetime64[us]`), `ids`, `meta`. Includes `to_csv` / `from_csv` (bit-exact round trip), `from_records`, `from_database(conn, labels)`, `subset`, `time_order`, and `sha256()` (content hash that ignores row order). |
 | `paycheck.ml.datasets.DatasetRecord`, `labels_from_manifest(path)` | Replay-tool input; `manifest.jsonl` mapped to `{document_sha256: FraudClass}`, with validation. |
 | `paycheck.ml.datasets.synthetic_feature_dataset(n, seed)` | **Test-only** feature-space generator. Its output is never evidence about fraud. |
 | `paycheck.ml.train.train_pipeline(ds, TrainConfig()) -> TrainingResult` | Runs the whole protocol (section 3). `TrainConfig.quick()` gives the tiny grids used in tests. |
@@ -24,7 +24,7 @@ the serving owner's `paycheck/ml/export.py`, `paycheck/ml/serving.py` and `paych
 | `paycheck.ml.unsupervised.run_unsupervised(ds, seed=, anomaly=)` | Standardise, PCA(2), k-means (silhouette) and DBSCAN (k-distance knee), then purity/ARI and explorer points. |
 | `paycheck.ml.report.write_reports(evaluation, out_dir)` | Writes `evaluation.json`, `EVALUATION.md`, `training.json`, `clusters.json`, `feature_importance.json` and `figures/*.png`. |
 
-## 2. Feature definitions (schema `fs-1`, order fixed by `FEATURE_SPECS`)
+## 2. Feature definitions (schema `fs-2`, 49 features, order fixed by `FEATURE_SPECS`)
 
 The normative text is the docstring table in `paycheck/features/builder.py`. Amounts are integer pence and
 `priors = history.prior_invoices`. Every "with < 3 priors" rule counts priors that carry the relevant
@@ -39,7 +39,7 @@ feature is 0.
 | dkim_present | `len(dkim) > 0` |
 | dkim_aligned_pass | `dmarc.dkim_aligned` |
 | dmarc_pass / dmarc_fail | `dmarc.result == pass` / `== fail` |
-| dmarc_policy_strength | `w(policy) * clamp(pct,0,100)/100`, where w: none or missing = 0, quarantine = 0.5, reject = 1. `record_found=False` counts as missing. |
+| dmarc_policy_strength | `w(P) * clamp(pct,0,100)/100`, where `P = dmarc.effective_policy` (`sp=` for subdomains, RFC 7489 §6.6.3), falling back to `policy` when `None`. w: none or missing = 0, quarantine = 0.5, reject = 1. `record_found=False` counts as missing. |
 | sender_domain_known | `matched_supplier_id is not None and == history.supplier_id` |
 | lookalike_score | `lookalike.score`, else 0 |
 | domain_age_log / domain_age_unknown | `log1p(clamp(age_days, 0, 36500))`, else 0 / unknown flag. A negative age counts as 0 (brand new). |
@@ -55,12 +55,14 @@ feature is 0.
 | pdf_active_content | `triage.active_content`. Raster images have no triage and score 0. |
 | pdf_incremental_updates | `clamp(incremental_updates, 0, 5)` |
 | pdf_producer_changed | Producer present, `known_pdf_producers` non-empty, and the producer *family* is not known. `normalise_producer` strips the (R)/(C)/TM signs before NFKC, then applies NFKC and case-fold, drops zero-width characters, bracketed notes and URLs, drops every token containing a digit (versions, years, `m116`), drops release and legal-entity words, then sorts the unique tokens. So `LibreOffice 7.5` and `7.6` are the same family, while Word and Excel are not. |
-| pdf_metadata_anomaly | `Mod - Creation > 1 day` or `Mod < Creation` or `Creation > submitted + 1 day` or **`Mod > submitted + 1 day`**. The last clause is my extension, which matches the "or in the future" wording in FEATURE_SPECS. Offset-less PDF dates are read as UTC. |
+| pdf_metadata_anomaly | `Mod - Creation > 1 day` or `Mod < Creation` or **either date `> submitted + 1 day`**. Each date is checked on its own, so stripping CreationDate cannot hide a future ModDate (lead's decision; FEATURE_SPECS text updated, schema hash unchanged). Offset-less PDF dates are read as UTC. |
 | ocr_used | `extraction.ocr_used` |
 | extraction_min_conf | min confidence over the SORT_CODE/ACCOUNT_NUMBER/IBAN fields present; 0 if none |
 | iban_inconsistent / vat_invalid | `iban_consistent is False` / `vat_checksum_valid is False` |
 | vat_mismatch_ledger | Invoice VAT and ledger VAT are both present and differ after `normalise_vat_number` (branch suffix dropped). |
 | phone_mismatch | Printed numbers (`phone_numbers` plus the PHONE field) and ledger numbers are both non-empty, and none match after E.164 normalisation. |
+| **pdf_visual_mismatch** | Any of `contracts.VISUAL_MISMATCH_FLAGS` (`hidden-text`, `overprinted-text`, `text-layer-visual-mismatch`) is in `triage.risk_flags`. 0 for images or when there is no triage. |
+| **bank_details_invalid** | A SORT_CODE/ACCOUNT_NUMBER/IBAN field is present with `validation == "invalid"`, **or** such a field is present but `extraction.bank_details().canonical_account_key()` is `None`. This covers a 5-digit sort code, a lone account number, or bad IBAN check digits. It closes the fs-1 gap where unusable details made `bank_details_changed` silently 0; R12 holds on it. |
 
 **Behaviour.**
 
@@ -72,12 +74,12 @@ feature is 0.
 | mandate_changes_180d | `clamp(n, 0, 5)` |
 | payee_seen_other_supplier | ledger flag |
 | amount_robust_z | `(amount - median)/max(1.4826*MAD, 5%*abs(median), 100p)` clipped to ±10; 0 with < 3 priors or no amount. The floor applies whenever it exceeds the MAD term, so MAD = 0 is handled. |
-| amount_log10 | `log10(pounds + 1)`; 0 if no amount. The amount is read only from `[0-9]{1,15}`. |
+| amount_log10 | `log10(pounds + 1)`; 0 if no amount. The amount comes from `ExtractionResult.amount_pence()`: ASCII digits only, at most 15, as fixed in fs-2. |
 | amount_near_threshold | `0.9 T <= amount < T` (integer arithmetic); 0 if `T <= 0` |
 | round_amount | `amount > 0 and amount % 10000 == 0` |
 | interval_ratio_log | `log((days since latest prior + 1)/(median gap between sorted priors + 1))`; 0 with < 3 priors |
 | invoice_number_anomaly | Needs ≥ 3 numbered priors. *Skeleton*: canonical number with each ASCII digit run replaced by `#`. *Key*: tuple of the digit-run integers. Flags if the skeleton is not one of the most frequent prior skeletons, or the key is ≤ the largest prior key of that skeleton (repeat or regression), or (leading runs equal) the last run jumps by more than `max(100, 20 × median step)`. A change in a leading run restarts the series, so a year rollover is not flagged. Leading zeros are irrelevant. Non-ASCII digits change the skeleton and are flagged. |
-| duplicate_suspect | The same canonical number (NFKC, no format characters or whitespace, case-folded) is among the priors, **or** a prior has the same amount with `0 <= submitted - prior.submitted <= 7 days` |
+| duplicate_suspect | The same canonical number (NFKC, no format characters or whitespace, case-folded) is among the priors, **or** a prior has the same amount with `0 <= submitted - prior.submitted <= W`. `W = min(7 days, 0.5 × median billing interval)` with ≥ 3 priors (the same median interval as `interval_ratio_log`), else 3 days. A weekly fixed fee (W = 3.5 days) is not flagged; a resubmission 2 days later is. Same-day batch billers get W = 0, so only number repeats or exact-instant resubmissions count. |
 | history_count_log | `log1p(len(priors))` |
 | supplier_unmatched | `history.supplier_id is None` |
 
@@ -102,10 +104,13 @@ feature is 0.
    - seen vs unseen suppliers;
    - the adaptive-adversary study (below);
    - the unsupervised analysis.
-8. **Adversary model** (Biggio & Roli 2018). The attacker has query access. Thirteen coherent moves each set only `attacker_controllable` features to benign training medians, and only where feasible:
+8. **Adversary model** (Biggio & Roli 2018). The attacker has query access. Fourteen coherent moves each set only `attacker_controllable` features toward benign training medians, and only where feasible:
+   - moves follow `FeatureSpec.risk_polarity` and never push a feature in its risk-increasing direction; binary targets are snapped to 0/1 using `FeatureSpec.binary` (no local polarity or binary tables remain);
    - authentication can be passed only for the attacker's own domain;
    - email moves need an email, and `drop_email` turns the invoice into a paper or portal submission;
-   - `bank_details_changed`, all non-controllable features, `amount_log10` and `supplier_unmatched` are irreducible;
+   - `clean_pdf` now also removes `pdf_visual_mismatch`;
+   - `valid_bank_details` clears `bank_details_invalid`, but for a payment redirect against an existing mandate it sets `bank_details_changed`. Hiding behind unusable details therefore just trades R12 for R1;
+   - `bank_details_changed` can never be lowered; all non-controllable features (listed from `FEATURE_SPECS`), `amount_log10` and `supplier_unmatched` are irreducible;
    - DUPLICATE_OR_INFLATED cannot clean its amount or duplicate signature;
    - a duplicate cannot mimic a normal sequence.
 
@@ -115,7 +120,7 @@ feature is 0.
 ## 4. How to run
 
 ```bash
-pytest tests/features tests/ml                       # 364 tests, 30-90 s on 2 shared CPUs (DB test needs PostgreSQL)
+pytest tests/features tests/ml                       # 406 tests, 30-90 s on 2 shared CPUs (DB test needs PostgreSQL)
 python -m paycheck.ml.export keygen --out model-signing.pem        # serving owner's tool (mode 0600)
 python -m paycheck.ml.train    --csv features.csv --models-root models --signing-key model-signing.pem
 python -m paycheck.ml.evaluate --csv features.csv --reports reports          # add --quick for small grids
@@ -123,7 +128,7 @@ PAYCHECK_DATABASE_URL=... python -m paycheck.ml.evaluate --database --labels dat
 python -m paycheck.ml.evaluate --synthetic 1500 --reports /tmp/demo          # TEST-ONLY data
 ```
 
-**CSV interchange.** For the replay tool, the header is `id,submitted_at,supplier,label,fraud_class,<47 FEATURE_NAMES>`:
+**CSV interchange.** For the replay tool, the header is `id,submitted_at,supplier,label,fraud_class,<49 FEATURE_NAMES>`:
 - `submitted_at` is ISO 8601 with an offset;
 - `label` is 0/1 and must agree with `fraud_class`;
 - values are finite.
@@ -139,7 +144,9 @@ The easiest producer is `FeatureDataset.from_records([DatasetRecord(id, submitte
 
 ## 5. Smoke-test results (this checkout, 2026-11-25)
 
-- `pytest tests/features tests/ml`: **364 passed**. This includes the PostgreSQL integration test of `from_database` against the real schema and triggers (a superseded assessment is correctly ignored) and the export → signed bundle → `load_model_bundle` round trip.
+- **fs-2 update:** `python -m pytest tests/features tests/ml -q` gives **406 passed** (300 feature, 106 ML). This includes the PostgreSQL integration test of `from_database` against the real schema and triggers (a superseded assessment is correctly ignored) and the export → signed bundle → `load_model_bundle` round trip with 49 features.
+- **fs-2 end-to-end check** (`--synthetic 600 --quick`, written to `/tmp`, *not* `reports/`): real exporter, real `load_model_bundle` (parity Δ = 0) and real `paycheck.risk.assess`, all on the 49-feature schema.
+- **`reports/` is stale.** It still holds the **fs-1** synthetic demo below and was deliberately not regenerated; the lead will run training and evaluation on the replayed corpus at integration.
 - `ruff check`, `bandit -q -r` and `mypy` are clean on every file I own.
 - Reports are byte-for-byte reproducible: two runs with the same data and seed produced 12 identical files (JSON, Markdown, PNG). No wall-clock timestamps are written.
 - Property tests (Hypothesis) check finiteness, documented ranges, determinism and invariance to prior order.
@@ -148,7 +155,7 @@ The easiest producer is `FeatureDataset.from_records([DatasetRecord(id, submitte
   - the real `paycheck.risk.assess` was evaluated, rules-only and rules + ML;
   - the remaining figures are in `reports/EVALUATION.md` (summary below).
 
-Demo-run summary. The data is synthetic: 1,500 invoices, temporal test block of 450 with 67 frauds.
+Demo-run summary (**fs-1 schema, superseded**). The data is synthetic: 1,500 invoices, temporal test block of 450 with 67 frauds.
 
 | Item | Result |
 |---|---|
@@ -170,21 +177,23 @@ Demo-run summary. The data is synthetic: 1,500 invoices, temporal test block of 
 - **Adversary model.** The attacker is greedy and limited to median targets and the listed moves. Stronger optimisers or unmodelled actions (e.g. compromising ledger contacts) could do better.
 - **One temporal split.** Grouped CV is not time-ordered. The test classes are small (see the Wilson intervals).
 - **Isotonic calibration** lowers PR-AUC through ties. Raw and calibrated PR-AUC are both reported, and the calibrated figure is the honest number for the deployed score. Isotonic needs plenty of calibration data (about 1,000 OOF rows here).
-- **Weekly fixed-fee suppliers.** Same amount every 7 days triggers `duplicate_suspect` by definition, and R8 holds on it (section 7, item 2).
+- **Duplicate window.** fs-2 fixed the weekly fixed-fee false positive (window = half the billing interval). Residual: a same-day batch biller has window 0, so same-amount duplicates within its batch are caught only by number. Duplicates resubmitted later than half the billing interval are not caught by amount.
 
 ## 7. Requested contract changes and integration notes
 
-1. **Security: an unusable payee evades R1.** Printed bank details that fail normalisation (e.g. a 5-digit sort code) make the payee empty, so `bank_details_changed = 0` by definition and R1 cannot fire (`test_unparseable_payee_is_not_reported_as_changed` documents this). Request one of:
-   - an fs-2 feature `payee_unusable` (bank fields present but no canonical account key) with a hold rule; or
-   - a workflow-level hold when `extraction.bank_details().is_empty()` and a mandate exists.
-2. **R8 false positives (serving owner).** A weekly supplier billing a fixed fee is held every week. Suggest either holding only on invoice-number duplicates, or (fs-2) bounding the amount window by `min(7 days, 0.5 × median interval)`.
-3. **`contracts.ExtractionResult.amount_pence()` robustness.** `str.isdigit()` accepts characters such as superscript two, for which `int()` raises `ValueError`. Suggest `re.fullmatch(r"[0-9]{1,15}", value)`. The feature builder already uses its own strict parser.
-4. **`InvoiceContext.submitted_at`.** Add a validator requiring a timezone-aware value. The builder raises on naive values, because a naive value would be read in the host's zone.
-5. **`DmarcOutcome.policy`.** Please confirm it is the *effective* policy for the From domain (`sp=` for subdomains). The feature uses it verbatim.
-6. **Score mapping.** `ml_score` mirrors `paycheck.risk.engine` (`round`, half to even). Isotonic outputs such as 0.125 hit exact halves, so any change to the engine's expression must change `ml_score` too. `tests/ml/test_ml_evaluate.py::test_ml_score_agrees_with_the_deployed_engine` guards this.
-7. **FEATURE_SPECS wording (optional).**
-   - `pdf_metadata_anomaly`: mention the future-ModDate clause.
-   - `vat_mismatch_ledger`: "both present and different".
-   - `days_since_mandate_change_log`: "3650 days if unknown".
-8. **Repository hygiene.** Hypothesis writes a `.hypothesis/` cache in the working directory, like `.pytest_cache`. Suggest adding it to `.gitignore`.
-9. **Corpus replay owner.** Build `SupplierHistory` strictly before `submitted_at`. Store raw producer strings in `known_pdf_producers`, because normalisation happens in the builder. Export with `FeatureDataset.to_csv`.
+**Resolved by the fs-2 contract batch and implemented here:**
+- unusable payee: `bank_details_invalid` plus R12 (`test_unparseable_payee_is_caught_by_bank_details_invalid`);
+- weekly R8 false positives: cadence-scaled duplicate window (`test_weekly_fixed_fee_supplier_is_not_a_duplicate`);
+- `amount_pence()` ASCII fix: the builder now uses the contract method;
+- tz-aware `InvoiceContext` validator;
+- `DmarcOutcome.effective_policy`: used with fallback to `policy`;
+- FEATURE_SPECS wording;
+- `FeatureSpec.risk_polarity` / `binary`: they replace my local tables in `describe_feature`, the property tests and the adversary model.
+
+**Integration note.** `LoadedModel` now requires `manifest`. My evaluation-only `InMemoryModel` fallback carries an `InMemoryManifest` with `serving.Manifest`'s field names; the real path uses `serving.BundleModel`.
+
+**Open items:**
+
+1. **Score mapping.** `ml_score` mirrors `paycheck.risk.engine` (`round`, half to even). Isotonic outputs such as 0.125 hit exact halves, so any change to the engine's expression must change `ml_score` too. `tests/ml/test_ml_evaluate.py::test_ml_score_agrees_with_the_deployed_engine` guards this.
+2. **Repository hygiene.** Hypothesis writes a `.hypothesis/` cache in the working directory, like `.pytest_cache`. Suggest adding it to `.gitignore`.
+3. **Corpus replay owner.** Build `SupplierHistory` strictly before `submitted_at`. Store raw producer strings in `known_pdf_producers`, because normalisation happens in the builder. Export with `FeatureDataset.to_csv`.

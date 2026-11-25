@@ -1,7 +1,11 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup } from '@testing-library/react';
+import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
 import { setCsrfToken } from '../api/client';
+
+// The suite runs on two shared CPUs; testing-library's default 1 s wait for findBy*/waitFor is too
+// tight under load and caused intermittent failures. Assertions still fail fast when the UI is wrong.
+configure({ asyncUtilTimeout: 5000 });
 
 // --- jsdom gaps (test environment only) -------------------------------------------------------
 

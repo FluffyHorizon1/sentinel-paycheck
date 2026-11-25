@@ -89,6 +89,7 @@ def test_subdomain_uses_org_record_and_sp() -> None:
     assert (outcome.policy, outcome.subdomain_policy, outcome.pct) == (DmarcPolicy.REJECT, DmarcPolicy.QUARANTINE, 50)
     assert evaluation.record_domain == "acme-supplies.co.uk"
     assert evaluation.effective_policy is DmarcPolicy.QUARANTINE
+    assert (outcome.record_domain, outcome.effective_policy) == ("acme-supplies.co.uk", DmarcPolicy.QUARANTINE)
 
 
 def test_subdomain_record_takes_precedence() -> None:
@@ -96,6 +97,26 @@ def test_subdomain_record_takes_precedence() -> None:
     evaluation = run("news.acme-supplies.co.uk", records, dkim=[sig(P)])
     assert evaluation.outcome.policy is DmarcPolicy.NONE and evaluation.record_domain == "news.acme-supplies.co.uk"
     assert evaluation.effective_policy is DmarcPolicy.NONE
+    assert evaluation.outcome.record_domain == "news.acme-supplies.co.uk"
+
+
+def test_subdomain_without_sp_inherits_p() -> None:
+    outcome = run("news.acme-supplies.co.uk", policy("v=DMARC1; p=reject"), dkim=[sig(P)]).outcome
+    assert (outcome.record_domain, outcome.subdomain_policy, outcome.effective_policy) == (
+        "acme-supplies.co.uk",
+        None,
+        DmarcPolicy.REJECT,
+    )
+
+
+def test_org_domain_record_applies_p_not_sp_to_itself() -> None:
+    outcome = run("acme-supplies.co.uk", policy("v=DMARC1; p=quarantine; sp=reject"), dkim=[sig(P)]).outcome
+    assert (outcome.record_domain, outcome.effective_policy) == ("acme-supplies.co.uk", DmarcPolicy.QUARANTINE)
+
+
+def test_no_record_has_no_record_domain() -> None:
+    outcome = run("acme-supplies.co.uk", {}).outcome
+    assert (outcome.record_domain, outcome.effective_policy) == (None, None)
 
 
 def test_missing_record_is_none() -> None:

@@ -127,11 +127,14 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/logout"),  # any stage, including none: logging out never needs authorisation
     }
 )
-# Stage-restricted pre-MFA routes (guarded by require_stage, not by a permission).
+# Stage-restricted routes. The pre-MFA routes are guarded by require_stage only; the password change is reachable
+# both fully authenticated (with ACCOUNT_SELF, see ROUTE_PERMISSIONS) and in the forced-change stage, and is the
+# only route besides session/logout that the stage "password_change_required" can reach.
 STAGE_ROUTES: dict[tuple[str, str], frozenset[str]] = {
     ("GET", "/api/auth/mfa/enrolment"): frozenset({"mfa_enrolment"}),
     ("POST", "/api/auth/mfa/enrolment/confirm"): frozenset({"mfa_enrolment"}),
     ("POST", "/api/auth/mfa/verify"): frozenset({"password_verified"}),
+    ("POST", "/api/auth/password"): frozenset({"mfa_verified", "password_change_required"}),
 }
 
 _PARAM = re.compile(r"\{[^}]*\}")

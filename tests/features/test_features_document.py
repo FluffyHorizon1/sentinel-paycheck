@@ -42,6 +42,7 @@ def test_raster_image_has_no_pdf_signals():
         ({"has_xfa": True}, 1.0),
         ({"has_rich_media": True}, 1.0),
         ({"has_open_action": True}, 0.0),  # an OpenAction alone (e.g. "fit page") is not active content
+        ({"risk_flags": ("submit-form",)}, 1.0),  # SubmitForm can exfiltrate data
     ],
 )
 def test_pdf_active_content(flags, expected):
@@ -125,7 +126,9 @@ def test_producer_feature_uses_history():
         (T0 - timedelta(hours=1), T0 - timedelta(hours=5), 1.0),  # modified before created
         (T0 + timedelta(days=3), T0 + timedelta(days=3), 1.0),  # created in the future
         (T0 + timedelta(hours=6), T0 + timedelta(hours=6), 0.0),  # within the 1-day tolerance
-        (None, T0 + timedelta(days=5), 1.0),  # future ModDate without CreationDate
+        (None, T0 + timedelta(days=5), 1.0),  # future ModDate with CreationDate stripped: still flagged
+        (T0 + timedelta(days=5), None, 1.0),  # future CreationDate without ModDate
+        (None, T0 + timedelta(hours=12), 0.0),  # within the 1-day tolerance
         (T0 - timedelta(days=400), None, 0.0),  # old creation, no modification
         (None, None, 0.0),
     ],
@@ -140,6 +143,60 @@ def test_offset_less_pdf_dates_are_read_as_utc():
     assert _doc(pdf=triage(creation_date=naive_created, mod_date=naive_modified))["pdf_metadata_anomaly"] == 0.0
     mixed = triage(creation_date=naive_created, mod_date=T0 + timedelta(days=4))
     assert _doc(pdf=mixed)["pdf_metadata_anomaly"] == 1.0
+
+
+# --- visual mismatch ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((), 0.0),
+        (("hidden-text",), 1.0),
+        (("overprinted-text",), 1.0),
+        (("text-layer-visual-mismatch",), 1.0),
+        (("incremental-update", "javascript", "jbig2"), 0.0),  # other risk flags are separate features
+        (("uri-actions", "hidden-text"), 1.0),
+    ],
+)
+def test_pdf_visual_mismatch(flags, expected):
+    assert _doc(pdf=triage(risk_flags=flags))["pdf_visual_mismatch"] == expected
+
+
+def test_visual_mismatch_is_zero_without_triage():
+    assert _doc(pdf=None, media_type=MediaType.PNG)["pdf_visual_mismatch"] == 0.0
+
+
+# --- invalid bank details -----------------------------------------------------------------------------------
+
+
+def _bank(**fields: tuple[str, str]) -> dict[str, float]:
+    """Default non-bank fields plus the given bank fields as ``name=(value, validation)``."""
+    values = with_fields(sort_code=None, account_number=None)
+    for name, (value, validation) in fields.items():
+        values[FieldName(name)] = field(FieldName(name), value, validation=validation)
+    return _doc(fields=values)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, 0.0),  # nothing printed: nothing to be invalid
+        ({"sort_code": ("601613", "valid"), "account_number": ("31926819", "valid")}, 0.0),
+        ({"iban": ("GB29NWBK60161331926819", "valid")}, 0.0),
+        ({"iban": ("DE89370400440532013000", "unchecked")}, 0.0),  # a valid foreign IBAN is an identity
+        ({"sort_code": ("601613", "invalid"), "account_number": ("31926819", "valid")}, 1.0),  # flagged by the parser
+        ({"sort_code": ("60-16-1", "unchecked"), "account_number": ("31926819", "unchecked")}, 1.0),  # 5-digit sort code
+        ({"account_number": ("31926819", "unchecked")}, 1.0),  # an account number alone identifies nothing
+        ({"iban": ("GB00NWBK60161331926819", "unchecked")}, 1.0),  # bad IBAN check digits
+        (
+            {"sort_code": ("601613", "valid"), "account_number": ("31926819", "valid"), "iban": ("GB00XXXX", "invalid")},
+            1.0,
+        ),  # a usable domestic pair does not excuse an invalid printed IBAN
+    ],
+)
+def test_bank_details_invalid(fields, expected):
+    assert _bank(**fields)["bank_details_invalid"] == expected
 
 
 # --- extraction confidence and identifiers -----------------------------------------------------------

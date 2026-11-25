@@ -92,6 +92,50 @@ def test_user_create_and_audit_commands(database, settings, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["ok"] is False
 
 
+@pytest.mark.db
+def test_user_reset_password_forces_a_change_and_revokes_sessions_and_key(database, settings, tmp_path, capsys):
+    from datetime import UTC, datetime
+
+    from paycheck.auth.core import SecurityCore
+    from paycheck.auth.sessions import client_fingerprint
+    from paycheck.contracts import Role
+    from paycheck.db import Database
+    from paycheck.db.repositories import users as users_repo
+
+    db = Database(database.app_dsn, min_size=1, max_size=2)
+    try:
+        core = SecurityCore.build(settings, db)
+        own = "Saffron-Glacier-Harp-31"  # gitleaks:allow - fictional test password
+        with db.transaction() as conn:
+            user = core.users.create_user(conn, actor_user_id=None, username="forgetful.user", display_name="Forgetful",
+                                          password=own, roles=[Role.FINANCE_APPROVER], via="test",
+                                          must_change_password=False)
+            core.signing.store_new_key(conn, user.user_id, core.signing.prepare_new_key(user_public_id=user.public_id,
+                                                                                        password=own))
+            now = datetime.now(UTC)
+            issued = core.sessions.issue(conn, user_id=user.user_id, stage="mfa_verified",
+                                         client_hash=client_fingerprint("ua"), now=now, mfa_verified_at=now)
+        temporary_password = "Quartz-Lantern-Meadow-77"  # gitleaks:allow - fictional test password
+        temporary = tmp_path / "temporary-password"
+        temporary.write_text(temporary_password + "\n")
+        temporary.chmod(0o600)
+        args = ["user", "reset-password", "--username", "forgetful.user", "--password-file", str(temporary)]
+        assert main(args, context=CliContext(settings_factory=lambda: settings)) == EXIT_OK
+        assert _json_out(capsys)["forced_change"] is True
+        with db.transaction() as conn:
+            fresh = users_repo.get_by_id(conn, user.user_id)
+            assert fresh.must_change_password and core.passwords.verify(fresh.password_hash, temporary_password)
+            assert core.signing.active_key(conn, user.user_id) is None
+            assert core.sessions.authenticate(conn, issued.token, client_hash=client_fingerprint("ua"),
+                                              now=datetime.now(UTC)) is None
+            actions = [r["action"] for r in conn.execute("SELECT action FROM audit_event ORDER BY seq")]
+        assert "admin.password.reset" in actions and "auth.signing_key.revoked" in actions
+        missing = ["user", "reset-password", "--username", "nobody.here", "--password-file", str(temporary)]
+        assert main(missing, context=CliContext(settings_factory=lambda: settings)) == EXIT_ERROR
+    finally:
+        db.close()
+
+
 def test_commands_can_be_registered_by_other_components(monkeypatch, capsys):
     module = types.ModuleType("paycheck_test_cli_extension")
 

@@ -59,6 +59,6 @@ export function homePathFor(roles: ReadonlySet<Role>): string {
 export function safeReturnPath(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return null;
-  if (value.startsWith('/login') || value.startsWith('/mfa')) return null;
+  if (value.startsWith('/login') || value.startsWith('/mfa') || value.startsWith('/change-password')) return null;
   return value.slice(0, 500);
 }

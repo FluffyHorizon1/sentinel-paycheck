@@ -20,6 +20,8 @@ SPEC = {  # rule id: (reason, floor, hold, acknowledgement) - from the PayCheck 
     "R9_LOW_CONFIDENCE": (ReasonCode.OCR_LOW_CONFIDENCE, 40, False, True),
     "R10_SUPPLIER_UNMATCHED": (ReasonCode.SUPPLIER_UNMATCHED, 80, True, False),
     "R11_VAT_INVALID": (ReasonCode.VAT_INVALID, 60, True, False),
+    "R12_BANK_DETAILS_INVALID": (ReasonCode.BANK_DETAILS_INVALID, 70, True, True),
+    "R13_PDF_VISUAL_MISMATCH": (ReasonCode.PDF_VISUAL_MISMATCH, 85, True, True),
 }
 
 TRIGGERS = {
@@ -34,6 +36,8 @@ TRIGGERS = {
     "R9_LOW_CONFIDENCE": dict(extraction_min_conf=0.5),
     "R10_SUPPLIER_UNMATCHED": dict(supplier_unmatched=1),
     "R11_VAT_INVALID": dict(vat_invalid=1),
+    "R12_BANK_DETAILS_INVALID": dict(bank_details_invalid=1),
+    "R13_PDF_VISUAL_MISMATCH": dict(pdf_visual_mismatch=1),
 }
 
 
@@ -81,6 +85,18 @@ def test_order_is_by_floor_then_table() -> None:
                                           extraction_min_conf=0.3, pdf_active_content=1, duplicate_suspect=1))
     assert [r.rule_id for r in fired] == ["R7_MULE_ACCOUNT", "R5_ACTIVE_CONTENT", "R8_DUPLICATE", "R1_BANK_CHANGE",
                                           "R11_VAT_INVALID", "R9_LOW_CONFIDENCE"]
+    tied = evaluate_rules(support.vector(pdf_visual_mismatch=1, iban_inconsistent=1, dmarc_fail=1, sender_domain_known=1,
+                                         bank_details_invalid=1, pdf_active_content=1))
+    assert [r.rule_id for r in tied] == ["R3_DMARC_FAIL_KNOWN_SENDER", "R6_IBAN_INCONSISTENT", "R13_PDF_VISUAL_MISMATCH",
+                                         "R5_ACTIVE_CONTENT", "R12_BANK_DETAILS_INVALID"]
+
+
+def test_unusable_payee_cannot_evade_the_mandate_rules() -> None:
+    """Printed-but-invalid bank details cannot be compared with the mandate (so R1 cannot fire): R12 holds."""
+    fired = {r.rule_id: r for r in evaluate_rules(support.vector(bank_details_invalid=1, bank_details_changed=0))}
+    assert set(fired) == {"R12_BANK_DETAILS_INVALID"}
+    rule = fired["R12_BANK_DETAILS_INVALID"]
+    assert rule.hold and rule.acknowledgement_required and rule.floor >= 60
 
 
 def test_details_are_pii_free_descriptions() -> None:

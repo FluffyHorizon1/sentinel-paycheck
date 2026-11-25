@@ -6,6 +6,7 @@ import { RequireAuth, RequireRole } from '../auth/guards';
 import { SessionProvider, useSession } from '../auth/session';
 import { AnnouncerProvider } from '../components/Announcer';
 import { Loading } from '../components/Feedback';
+import { ChangePasswordPage } from '../features/auth/ChangePasswordPage';
 import { LoginPage } from '../features/auth/LoginPage';
 import { MfaPage } from '../features/auth/MfaPage';
 import { HelpPage } from '../features/help/HelpPage';
@@ -58,6 +59,7 @@ export function AppRoutes({ banner }: { banner?: ReactNode }) {
     <Routes>
       <Route element={<AuthLayout banner={banner} />}>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/change-password" element={<ChangePasswordPage />} />
         <Route path="/mfa" element={<MfaPage />} />
       </Route>
       <Route element={<AdaptiveLayout banner={banner} />}>

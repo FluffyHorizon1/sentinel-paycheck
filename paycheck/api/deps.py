@@ -25,14 +25,20 @@ Guarantees
   :class:`~paycheck.interfaces.Principal`. Roles are re-read on every request, so revocation is immediate.
 * For unsafe methods the CSRF header is compared, in constant time, with the session's stored hash (the
   middleware has already checked it against the cookie-derived value).
+* While a session is in stage ``password_change_required`` every guarded route answers
+  ``403 PASSWORD_CHANGE_REQUIRED``; only session, logout and :func:`require_account_holder` (password change)
+  are reachable.
 * Guards are marked (``__paycheck_guard__``) so :func:`verify_route_guards` can refuse to start an application
-  in which an ``/api`` route lacks a guard or deviates from ``paycheck.auth.rbac.ROUTE_PERMISSIONS``.
+  in which an ``/api`` route lacks a guard or deviates from ``paycheck.auth.rbac.ROUTE_PERMISSIONS`` /
+  ``STAGE_ROUTES``.
+* :func:`client_address` is the client resolved by the middleware behind ``Settings.trusted_proxies``
+  (rightmost untrusted ``X-Forwarded-For`` hop); rate limits key on it, audit events record its network only.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import FastAPI, Request, Response
 from fastapi.dependencies.models import Dependant
@@ -44,8 +50,16 @@ from paycheck.audit.chain import ChainedAuditLog
 from paycheck.audit.pii import check_string
 from paycheck.auth.clock import Clock
 from paycheck.auth.core import SecurityCore
+from paycheck.auth.network import network_label, rate_limit_key
 from paycheck.auth.rbac import PUBLIC_ROUTES, ROUTE_PERMISSIONS, STAGE_ROUTES, Permission, has_permission, normalise_route
-from paycheck.auth.sessions import IssuedSession, SessionContext, client_fingerprint, csrf_token_for
+from paycheck.auth.sessions import (
+    FULLY_AUTHENTICATED,
+    IssuedSession,
+    PasswordChangeRequired,
+    SessionContext,
+    client_fingerprint,
+    csrf_token_for,
+)
 from paycheck.auth.signing import ApprovalSigningService
 from paycheck.auth.stepup import StepUpService
 from paycheck.config import Settings
@@ -53,9 +67,11 @@ from paycheck.crypto.keys import Keyring
 from paycheck.db import Database
 from paycheck.db.repositories.users import UserRecord
 from paycheck.errors import ConfigurationError, CsrfFailed, Forbidden, MfaRequired, Unauthenticated
-from paycheck.interfaces import Principal
+from paycheck.interfaces import AuditValue, Principal
 
 GUARD_ATTRIBUTE = "__paycheck_guard__"
+FORCED_CHANGE_STAGE = "password_change_required"
+Guard = tuple[str, frozenset[str]]
 _SESSION_STATE = "paycheck_session"
 
 
@@ -95,7 +111,10 @@ def get_clock(request: Request) -> Clock:
 
 # ----------------------------------------------------------------------------------------- request facts
 def client_address(request: Request) -> str:
-    """Direct peer address (forwarded headers are not trusted - see paycheck.auth.ratelimit)."""
+    """The client address resolved by ``SecurityMiddleware`` (trusted-proxy aware); the direct peer otherwise."""
+    resolved = getattr(request.state, "client_address", None)
+    if isinstance(resolved, str) and resolved:
+        return resolved
     return request.client.host if request.client else "unknown"
 
 
@@ -133,8 +152,16 @@ def optional_session(request: Request) -> SessionContext | None:
     return context
 
 
-def _mark(dependency: Callable[..., Any], guard: tuple[str, frozenset[str]]) -> None:
-    setattr(dependency, GUARD_ATTRIBUTE, guard)
+def _mark(dependency: Callable[..., Any], *guards: Guard) -> None:
+    setattr(dependency, GUARD_ATTRIBUTE, frozenset(guards))
+
+
+def _refuse_stage(context: SessionContext) -> NoReturn:
+    if context.stage == FORCED_CHANGE_STAGE:
+        raise PasswordChangeRequired(detail="password change required before anything else")
+    if context.stage != FULLY_AUTHENTICATED:
+        raise MfaRequired()
+    raise Forbidden(detail=f"stage {context.stage} not allowed here")
 
 
 def require_stage(*stages: str) -> Callable[[Request], SessionContext]:
@@ -148,6 +175,8 @@ def require_stage(*stages: str) -> Callable[[Request], SessionContext]:
         if context is None:
             raise Unauthenticated()
         if context.stage not in allowed:
+            if context.stage == FORCED_CHANGE_STAGE:
+                _refuse_stage(context)
             raise Forbidden(detail=f"stage {context.stage} not allowed here")
         return context
 
@@ -160,9 +189,35 @@ def require_principal(request: Request) -> Principal:
     context = optional_session(request)
     if context is None:
         raise Unauthenticated()
-    if context.stage != "mfa_verified":
-        raise MfaRequired()
+    if context.stage != FULLY_AUTHENTICATED:
+        _refuse_stage(context)
     return context.principal()
+
+
+def require_account_holder(request: Request) -> SessionContext:
+    """``POST /api/auth/password``: a fully authenticated user holding ``account.self``, or a session in the
+    forced-change stage (whose only way forward is choosing a new password). Stage ``password_verified`` - the
+    holder of a temporary password whose account has an authenticator - gets ``403 MFA_REQUIRED`` here, and
+    :meth:`~paycheck.auth.authentication.Authenticator.change_password` re-checks that the second factor came first."""
+    context = optional_session(request)
+    if context is None:
+        raise Unauthenticated()
+    if context.stage == FORCED_CHANGE_STAGE:
+        return context
+    if context.stage != FULLY_AUTHENTICATED:
+        _refuse_stage(context)
+    principal = context.principal()
+    if not has_permission(principal, Permission.ACCOUNT_SELF):
+        _record_denial(request, principal, frozenset({Permission.ACCOUNT_SELF.value}))
+        raise Forbidden(detail="missing permission account.self")
+    return context
+
+
+_mark(
+    require_account_holder,
+    ("permission", frozenset({Permission.ACCOUNT_SELF.value})),
+    ("stage", frozenset({FULLY_AUTHENTICATED, FORCED_CHANGE_STAGE})),
+)
 
 
 def route_template(request: Request) -> str:
@@ -189,13 +244,14 @@ def _record_denial(request: Request, principal: Principal, permissions: frozense
         check_string(template, "route")
     except ValueError:
         template = "unrecognised_route"  # never let an odd template turn a refusal into a 500
+    details: dict[str, AuditValue] = {
+        "permission": "|".join(sorted(permissions)), "method": request.method.upper(), "route": template,
+    }
+    label = network_label(client_address(request))
+    if label is not None:
+        details["client_net"] = label
     with core.database.transaction() as conn:
-        core.audit.append(
-            conn,
-            action="access.denied",
-            actor_user_id=principal.user_id,
-            details={"permission": "|".join(sorted(permissions)), "method": request.method.upper(), "route": template},
-        )
+        core.audit.append(conn, action="access.denied", actor_user_id=principal.user_id, details=details)
 
 
 def require_permission(*permissions: Permission) -> Callable[[Request], Principal]:
@@ -224,8 +280,9 @@ def check_permission(request: Request, principal: Principal, *permissions: Permi
 
 
 def rate_limit_auth(request: Request) -> None:
-    """Per-client budget for credential-checking endpoints (login, MFA, password change)."""
-    core_of(request).auth_limiter.check(client_address(request))
+    """Per-client budget for credential-checking endpoints (login, MFA, password change); IPv6 clients share a
+    bucket per /64 (see paycheck.auth.network.rate_limit_key)."""
+    core_of(request).auth_limiter.check(rate_limit_key(client_address(request)))
 
 
 # ----------------------------------------------------------------------------------------- cookies & views
@@ -264,11 +321,9 @@ def issued_session_info(issued: IssuedSession, user: UserRecord) -> SessionInfo:
 
 
 # ----------------------------------------------------------------------------------------- start-up audit
-def _guards(dependant: Dependant) -> Iterator[tuple[str, frozenset[str]]]:
+def _guards(dependant: Dependant) -> Iterator[Guard]:
     for sub in dependant.dependencies:
-        guard = getattr(sub.call, GUARD_ATTRIBUTE, None)
-        if guard is not None:
-            yield guard
+        yield from getattr(sub.call, GUARD_ATTRIBUTE, frozenset())
         yield from _guards(sub)
 
 

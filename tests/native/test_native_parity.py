@@ -16,13 +16,14 @@ import pctree_corpus
 import pytest
 from sklearn.ensemble import GradientBoostingClassifier, IsolationForest, RandomForestClassifier
 
+from paycheck.config import settings_for_tests
 from paycheck.crypto.signing import public_key_bytes
 from paycheck.ml import native as native_module
 from paycheck.ml.export import export_gradient_boosting, export_isolation_forest, export_random_forest, with_calibration
 from paycheck.ml.model_format import ModelFormatError, parse_pctree, write_pctree
 from paycheck.ml.native import NativeError
 from paycheck.ml.pyscorer import PyScorer, adversarial_probes
-from paycheck.ml.serving import load_model_bundle
+from paycheck.ml.serving import load_current_model, load_model_bundle
 
 NAMES = support.CORPUS_NAMES
 NATIVE_DIR = Path(__file__).resolve().parents[2] / "native"
@@ -264,6 +265,8 @@ def test_serving_uses_native_and_falls_back_on_parity_failure(native_lib, tmp_pa
     bundle = support.make_bundle(tmp_path / "models", gb_models, signing_key, model_id="gb-native-01")
     model = load_model_bundle(bundle, public_key=public_key_bytes(signing_key))
     assert model.scorer_kind == "native"
+    settings = settings_for_tests(model_dir=bundle.parent, model_public_key=public_key_bytes(signing_key))
+    assert settings.prefer_native_scorer and load_current_model(settings).scorer_kind == "native"
     vector = support.vector(bank_details_changed=1, urgency_score=0.9)
     python_model = load_model_bundle(bundle, public_key=public_key_bytes(signing_key), prefer_native=False)
     assert model.predict(vector) == python_model.predict(vector)

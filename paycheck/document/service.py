@@ -13,7 +13,10 @@ Controls
 --------
 * Socket created under ``umask 0o117`` and then ``chmod 0660``: only the service user and its group (the API)
   can connect. A pre-existing path is replaced only if it *is* a socket; the parent directory must not be
-  world-writable (CWE-379). Optional ``allowed_uids`` check via ``SO_PEERCRED``.
+  world-writable (CWE-379).
+* Peer authentication with ``SO_PEERCRED`` (defence in depth on top of the file mode): only the uids in
+  ``Settings.parser_service_allowed_uids`` (CLI ``--allowed-uid``, repeatable) may submit documents; an empty
+  setting means the service's own uid only. Other peers receive a protocol error without the document being read.
 * Requests are length-prefixed and bounded by ``Settings.max_upload_bytes``; reading has a deadline
   (slow-loris defence); at most ``concurrency`` requests are served at once (fixed acceptor pool; further
   connections wait in the bounded listen backlog).
@@ -112,15 +115,19 @@ class ParserService:
         socket_path: Path,
         *,
         settings: Settings,
-        concurrency: int = 2,
+        concurrency: int | None = None,
         allowed_uids: Iterable[int] | None = None,
     ) -> None:
+        concurrency = settings.parser_concurrency if concurrency is None else concurrency
         if not 1 <= concurrency <= 16:
             raise ConfigurationError(detail="parser service concurrency must be within 1..16")
         self.socket_path = Path(socket_path)
-        self.settings = settings.model_copy(update={"sandbox_mode": "subprocess"})
         self.concurrency = concurrency
-        self.allowed_uids = frozenset(allowed_uids) if allowed_uids is not None else None
+        uids = tuple(settings.parser_service_allowed_uids) if allowed_uids is None else tuple(allowed_uids)
+        self.allowed_uids: frozenset[int] = frozenset(uids) if uids else frozenset({os.getuid()})
+        self.settings = settings.model_copy(
+            update={"sandbox_mode": "subprocess", "parser_concurrency": concurrency, "parser_service_allowed_uids": uids}
+        )
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._threads: list[threading.Thread] = []
@@ -169,7 +176,7 @@ class ParserService:
 
     def _serve(self, conn: socket.socket) -> None:
         conn.settimeout(REQUEST_READ_TIMEOUT_S)
-        if self.allowed_uids is not None and _peer_uid(conn) not in self.allowed_uids:
+        if _peer_uid(conn) not in self.allowed_uids:  # unknown peer (None) is refused too: fail closed
             self._reply_error(conn, FailureReason.SERVICE_PROTOCOL)
             return
         try:
@@ -223,9 +230,13 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -I -m paycheck.document.service", description=__doc__.splitlines()[0])
     parser.add_argument("--socket", required=True, type=Path, help="path of the Unix socket to create (0660)")
-    parser.add_argument("--concurrency", type=int, default=2, help="requests served in parallel (1..16)")
+    parser.add_argument("--concurrency", type=int, default=None,
+                        help="requests served in parallel, 1..16 (default: PAYCHECK_PARSER_CONCURRENCY or 2)")
+    parser.add_argument("--allowed-uid", dest="allowed_uids", type=int, action="append", default=None, metavar="UID",
+                        help="peer uid allowed to connect (SO_PEERCRED); repeatable; default: settings, else own uid")
     args = parser.parse_args(argv)
-    service = ParserService(args.socket, settings=settings_from_env(), concurrency=args.concurrency)
+    service = ParserService(args.socket, settings=settings_from_env(), concurrency=args.concurrency,
+                            allowed_uids=args.allowed_uids)
 
     def _terminate(signum: int, _frame: object) -> None:
         service._stop.set()

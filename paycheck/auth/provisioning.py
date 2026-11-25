@@ -9,9 +9,14 @@ Controls
   two halves of a toxic pair concurrently (the trigger alone checks only rows visible to its snapshot).
 * **No self-administration**: an administrator cannot change their own roles (no self-escalation), nor
   deactivate, MFA-reset or unlock their own account; another administrator must do it.
-* **Session and key hygiene**: role change, deactivation and MFA reset revoke all of the target's sessions
-  (privileges are re-evaluated at the next login); deactivation and MFA reset also revoke the approval signing
-  key (see :mod:`paycheck.auth.signing` for the key policy).
+* **Session and key hygiene**: role change, deactivation, MFA reset and password reset revoke all of the target's
+  sessions (privileges are re-evaluated at the next login); deactivation, MFA reset and password reset also revoke
+  the approval signing key (see :mod:`paycheck.auth.signing` for the key policy).
+* **Forced password change** (ASVS 2.3.1): accounts created by an administrator (API or CLI) and accounts reset
+  by one (MFA reset, password reset) get ``must_change_password``; their next login must pass the session stage
+  ``password_change_required`` - *after* the second factor when the account keeps a confirmed authenticator
+  (password reset), before enrolment when it has none (new account, MFA reset). Only the test fixtures and
+  seeding tools create users without it, explicitly.
 * Every change - and every refused attempt (``admin.sod.denied``) - is audited in the same transaction.
 """
 
@@ -112,7 +117,10 @@ class UserAdministration:
         password: str,
         roles: Iterable[Role],
         via: str = "api",
+        must_change_password: bool = True,
     ) -> UserRecord:
+        """Create a user. ``must_change_password`` defaults to ``True`` because the creator chose the password;
+        pass ``False`` only for fixtures/seed data whose users must be usable immediately."""
         chosen = check_role_set(roles)
         display_name = display_name.strip()
         if not 1 <= len(display_name) <= DISPLAY_NAME_MAX:
@@ -123,7 +131,8 @@ class UserAdministration:
         try:
             with conn.transaction():  # savepoint: duplicate usernames / trigger refusals stay recoverable
                 user_id = users_repo.insert(conn, username=username, display_name=display_name,
-                                            password_hash=password_hash, created_by=actor_user_id, now=now)
+                                            password_hash=password_hash, created_by=actor_user_id, now=now,
+                                            must_change_password=must_change_password)
                 for role in sorted(chosen, key=lambda r: r.value):
                     users_repo.grant_role(conn, user_id, role, granted_by=actor_user_id, now=now)
         except pg_errors.UniqueViolation as exc:
@@ -135,7 +144,8 @@ class UserAdministration:
             raise StateConflict("The user could not be created.")
         role_values: list[AuditScalar] = [r.value for r in sorted(chosen, key=lambda r: r.value)]
         self._audit.append(conn, action="admin.user.created", actor_user_id=actor_user_id, object_type="user",
-                           object_id=user.public_id, details={"roles": role_values, "via": via})
+                           object_id=user.public_id,
+                           details={"roles": role_values, "via": via, "forced_change": must_change_password})
         for role_value in role_values:
             self._audit.append(conn, action="admin.role.granted", actor_user_id=actor_user_id, object_type="user",
                                object_id=user.public_id, details={"role": role_value, "via": via})
@@ -190,15 +200,46 @@ class UserAdministration:
             raise SelfAdministrationDenied(detail="administrator attempted to reset own MFA")
         now = self._clock.now()
         had_authenticator = self._totp.reset(conn, target.user_id)
+        users_repo.set_must_change_password(conn, target.user_id, True)  # re-provisioning: new password, then new TOTP
         revoked = self._sessions.revoke_all(conn, target.user_id, reason="mfa_reset", now=now)
         key_id = self._signing.revoke(conn, target.user_id, now=now)
         self._audit.append(conn, action="admin.mfa.reset", actor_user_id=actor_user_id, object_type="user",
                            object_id=target.public_id,
-                           details={"had_authenticator": had_authenticator, "sessions_revoked": revoked})
+                           details={"had_authenticator": had_authenticator, "sessions_revoked": revoked,
+                                    "forced_change": True})
         if key_id is not None:
             self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=actor_user_id,
                                object_type="user", object_id=target.public_id,
                                details={"signing_key_id": key_id, "reason": "mfa_reset"})
+        return self._reload(conn, target)
+
+    def reset_password(
+        self, conn: psycopg.Connection[Any], *, actor_user_id: int | None, target: UserRecord, password: str,
+        via: str = "cli",
+    ) -> UserRecord:
+        """Administrator password reset (break-glass, CLI): a temporary password the user must replace at the next
+        login. The administrator knows the temporary password, so the approval signing key (wrapped with the old
+        password, which nobody else knows) is revoked; a new key pair is created when the user sets their own
+        password. All sessions are revoked and any lockout is cleared; the authenticator is kept, and the user must
+        present it *before* the forced change, so the temporary password alone never lets anyone set the account's
+        password."""
+        if actor_user_id is not None and target.user_id == actor_user_id:
+            raise SelfAdministrationDenied(detail="administrator attempted to reset own password")
+        self._passwords.check_policy(password, username=target.username, display_name=target.display_name)
+        password_hash = self._passwords.hash(password)
+        now = self._clock.now()
+        users_repo.set_password_hash(conn, target.user_id, password_hash, changed_at=now)
+        users_repo.set_must_change_password(conn, target.user_id, True)
+        users_repo.reset_failures(conn, target.user_id)
+        revoked = self._sessions.revoke_all(conn, target.user_id, reason="password_reset", now=now)
+        key_id = self._signing.revoke(conn, target.user_id, now=now)
+        self._audit.append(conn, action="admin.password.reset", actor_user_id=actor_user_id, object_type="user",
+                           object_id=target.public_id,
+                           details={"sessions_revoked": revoked, "forced_change": True, "via": via})
+        if key_id is not None:
+            self._audit.append(conn, action="auth.signing_key.revoked", actor_user_id=actor_user_id,
+                               object_type="user", object_id=target.public_id,
+                               details={"signing_key_id": key_id, "reason": "password_reset"})
         return self._reload(conn, target)
 
     def unlock(self, conn: psycopg.Connection[Any], *, actor_user_id: int, target: UserRecord) -> UserRecord:

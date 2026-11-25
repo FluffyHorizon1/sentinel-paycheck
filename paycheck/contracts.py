@@ -226,11 +226,13 @@ class ReasonCode(StrEnum):
     PDF_INCREMENTAL_UPDATE = "PDF_INCREMENTAL_UPDATE"
     PDF_PRODUCER_CHANGED = "PDF_PRODUCER_CHANGED"
     PDF_METADATA_ANOMALY = "PDF_METADATA_ANOMALY"
+    PDF_VISUAL_MISMATCH = "PDF_VISUAL_MISMATCH"
     OCR_LOW_CONFIDENCE = "OCR_LOW_CONFIDENCE"
     IBAN_INCONSISTENT = "IBAN_INCONSISTENT"
     VAT_INVALID = "VAT_INVALID"
     VAT_MISMATCH = "VAT_MISMATCH"
     PHONE_MISMATCH = "PHONE_MISMATCH"
+    BANK_DETAILS_INVALID = "BANK_DETAILS_INVALID"
     BANK_DETAILS_CHANGED = "BANK_DETAILS_CHANGED"
     NO_ACTIVE_MANDATE = "NO_ACTIVE_MANDATE"
     RECENT_MANDATE_CHANGE = "RECENT_MANDATE_CHANGE"
@@ -285,11 +287,13 @@ REASON_CATALOG: dict[ReasonCode, ReasonInfo] = dict(
         _r(RC.PDF_INCREMENTAL_UPDATE, "PDF edited after creation", S.HIGH, "The PDF contains incremental updates, consistent with post-issue editing."),
         _r(RC.PDF_PRODUCER_CHANGED, "Unusual PDF producer", S.MEDIUM, "The software that produced this PDF differs from the supplier's previous invoices."),
         _r(RC.PDF_METADATA_ANOMALY, "PDF metadata anomaly", S.LOW, "PDF creation and modification metadata are inconsistent."),
+        _r(RC.PDF_VISUAL_MISMATCH, "Invoice text differs from what is displayed", S.CRITICAL, "The PDF's text layer contradicts the rendered page (hidden, overprinted or substituted text) - a sign of document manipulation."),
         _r(RC.OCR_LOW_CONFIDENCE, "Low extraction confidence", S.MEDIUM, "Bank details were extracted with low confidence and must be checked by eye."),
         _r(RC.IBAN_INCONSISTENT, "IBAN contradicts sort code/account", S.CRITICAL, "The IBAN embeds a different sort code or account number from those printed on the invoice."),
         _r(RC.VAT_INVALID, "Invalid VAT number", S.HIGH, "The VAT registration number fails HMRC check-digit validation."),
         _r(RC.VAT_MISMATCH, "VAT number differs from ledger", S.HIGH, "The VAT number on the invoice differs from the supplier's recorded VAT number."),
         _r(RC.PHONE_MISMATCH, "Unrecognised phone number", S.MEDIUM, "The invoice shows a phone number that is not on file. Never call it to verify bank details."),
+        _r(RC.BANK_DETAILS_INVALID, "Unusable bank details", S.HIGH, "Bank details are printed on the invoice but fail validation, so the payee cannot be checked against the ledger."),
         _r(RC.BANK_DETAILS_CHANGED, "Bank details changed", S.CRITICAL, "The payee bank details differ from the verified mandate on the supplier ledger."),
         _r(RC.NO_ACTIVE_MANDATE, "No verified mandate", S.HIGH, "The supplier has no verified bank mandate on file."),
         _r(RC.RECENT_MANDATE_CHANGE, "Recent mandate change", S.MEDIUM, "The supplier's bank details changed recently."),
@@ -343,8 +347,10 @@ class DmarcOutcome(Contract):
     from_domain: str | None = None
     org_domain: str | None = None
     record_found: bool = False
-    policy: DmarcPolicy | None = None
-    subdomain_policy: DmarcPolicy | None = None
+    record_domain: str | None = None  # where the record was found: the From domain or its organisational domain
+    policy: DmarcPolicy | None = None  # p= as published
+    subdomain_policy: DmarcPolicy | None = None  # sp= as published
+    effective_policy: DmarcPolicy | None = None  # policy that applies to the From domain (sp= for subdomains, RFC 7489 s6.6.3)
     pct: int = 100
     spf_alignment: Literal["r", "s"] = "r"
     dkim_alignment: Literal["r", "s"] = "r"
@@ -371,6 +377,11 @@ class HeaderFindings(Contract):
     date_skew_hours: float | None = None
     untrusted_auth_results_ignored: int = 0  # Authentication-Results not from our authserv-id (RFC 8601 s5)
     received_hops: int = 0
+    # How far the boundary MTA's Received/Authentication-Results headers can be trusted (threat T43):
+    #   "sealed"   - covered by a valid ARC set (RFC 8617) from a configured trusted sealer;
+    #   "uploaded" - present, but the .eml was uploaded by a user, so an insider could have forged them;
+    #   "absent"   - no boundary header found (SPF cannot be evaluated).
+    boundary_trust: Literal["sealed", "uploaded", "absent"] = "uploaded"
     urgency_score: float = Field(default=0.0, ge=0.0, le=1.0)
     urgency_terms: tuple[str, ...] = ()
     bank_change_language: bool = False
@@ -440,14 +451,29 @@ class PdfTriage(Contract):
 
     @property
     def active_content(self) -> bool:
+        # OpenAction alone (e.g. "open at page 1, fit width") is benign; with JavaScript it is covered by
+        # has_javascript. SubmitForm is an exfiltration channel and counts as active content.
         return (
             self.has_javascript
             or self.has_launch
             or self.has_embedded_files
             or self.has_rich_media
             or self.has_xfa
-            or (self.has_open_action and self.has_javascript)
+            or "submit-form" in self.risk_flags
         )
+
+
+# Stable vocabularies emitted by the document sandbox (paycheck.document) and consumed by features/UI.
+DOCUMENT_RISK_FLAGS: frozenset[str] = frozenset(
+    ["javascript", "open-action", "additional-actions", "launch-action", "embedded-file", "xfa-form", "acroform", "rich-media", "submit-form", "remote-goto", "import-data", "jbig2", "uri-actions", "incremental-update", "encrypted", "name-obfuscation", "trailing-data-after-eof", "zip-signature", "html-markup", "markup-annotations", "object-walk-incomplete", "deep-nesting", "object-limit-reached", "unparseable-date", "moddate-before-creationdate", "xmp-producer-mismatch", "page-count-differential", "hidden-text", "overprinted-text", "text-layer-visual-mismatch"]
+)
+# Risk flags meaning "what the text layer says is not what a human sees" -> feature pdf_visual_mismatch.
+VISUAL_MISMATCH_FLAGS: frozenset[str] = frozenset({"hidden-text", "overprinted-text", "text-layer-visual-mismatch"})
+# Warning tokens; entries ending in ":" are prefixes followed by a field name (e.g. "multiple-values:iban").
+DOCUMENT_WARNINGS: frozenset[str] = frozenset(
+    ["network-isolation-unavailable", "text-layer-unreadable", "hidden-text-layer-ignored", "format-characters-removed", "mixed-script-text", "page-text-truncated", "rotated-pages-ocr", "deskewed", "overprinted-text", "visual-check-unavailable", "due-date-before-invoice-date", "no-bank-details-found", "text-layer-hidden-candidate:", "text-layer-visual-mismatch:", "text-layer-not-visible:", "visual-check-skipped:", "multiple-values:"]
+)
+assert VISUAL_MISMATCH_FLAGS <= DOCUMENT_RISK_FLAGS
 
 
 class ExtractedField(Contract):
@@ -459,12 +485,29 @@ class ExtractedField(Contract):
     validation: Literal["valid", "invalid", "unchecked"] = "unchecked"
     validation_detail: str | None = None
     page: int | None = Field(default=None, ge=0)
-    bbox: tuple[float, float, float, float] | None = None  # normalised 0..1 (x0, y0, x1, y1)
+    # Normalised 0..1 (x0, y0, x1, y1) with a TOP-LEFT origin - the pixel frame of the PNG page previews.
+    bbox: tuple[float, float, float, float] | None = None
+    # Outcome of the text-layer vs rendered-page cross-check (paycheck.document.visual):
+    visual_check: Literal["verified", "override", "hidden-candidate", "unconfirmed", "skipped", "not-applicable"] = (
+        "not-applicable"
+    )
 
     @field_validator("raw")
     @classmethod
     def _bound_raw(cls, value: str) -> str:
         return value[:512]
+
+
+class SensitiveRegion(Contract):
+    """Where confidential data is printed on a page preview, so the server can black it out (control C32).
+
+    Covers *every* candidate the sandbox saw for a confidential field - not only the value it selected - plus every
+    phone number and e-mail address, so redaction does not depend on which candidate won extraction.
+    """
+
+    page: int = Field(ge=0)
+    bbox: tuple[float, float, float, float]  # normalised 0..1, TOP-LEFT origin (preview pixel frame)
+    kind: Literal["sort_code", "account_number", "iban", "account_name", "phone", "email", "bank_block"]
 
 
 class ExtractionResult(Contract):
@@ -475,6 +518,7 @@ class ExtractionResult(Contract):
     triage: PdfTriage | None = None  # None for raster images
     fields: dict[FieldName, ExtractedField] = Field(default_factory=dict)
     phone_numbers: tuple[str, ...] = ()  # every phone number printed on the document (E.164)
+    sensitive_regions: tuple[SensitiveRegion, ...] = Field(default=(), max_length=500)
     text_chars: int = 0
     ocr_used: bool = False
     ocr_mean_confidence: float | None = None
@@ -561,11 +605,32 @@ class FeatureSpec(Contract):
     description: str
     attacker_controllable: bool  # used by the adversarial-evasion evaluation
     reason: ReasonCode | None = None
+    # Which direction raises fraud risk: "high" (larger = riskier), "low" (smaller = riskier) or "both"
+    # (deviation either way, or no fixed direction). Used by explanations and monotonicity tests.
+    risk_polarity: Literal["high", "low", "both"] = "both"
+    binary: bool = False  # value is always 0 or 1
+
+
+_LOW_RISK_POLARITY = frozenset(
+    {"dkim_present", "dkim_aligned_pass", "dmarc_policy_strength", "sender_domain_known", "domain_age_log",
+     "days_since_mandate_change_log", "extraction_min_conf", "history_count_log"}
+)
+_BOTH_POLARITY = frozenset(
+    {"amount_robust_z", "interval_ratio_log", "spf_pass", "dmarc_pass", "domain_age_unknown", "ocr_used",
+     "amount_log10", "hour_sin", "hour_cos"}
+)
+_NON_BINARY = frozenset(
+    {"dmarc_policy_strength", "lookalike_score", "domain_age_log", "header_anomaly_count", "urgency_score",
+     "pdf_incremental_updates", "extraction_min_conf", "days_since_mandate_change_log", "mandate_changes_180d",
+     "amount_robust_z", "amount_log10", "interval_ratio_log", "history_count_log", "hour_sin", "hour_cos"}
+)
 
 
 def _f(name: str, group: str, description: str, controllable: bool, reason: ReasonCode | None) -> FeatureSpec:
+    polarity = "low" if name in _LOW_RISK_POLARITY else "both" if name in _BOTH_POLARITY else "high"
     return FeatureSpec(
-        name=name, group=group, description=description, attacker_controllable=controllable, reason=reason  # type: ignore[arg-type]
+        name=name, group=group, description=description, attacker_controllable=controllable, reason=reason,  # type: ignore[arg-type]
+        risk_polarity=polarity, binary=name not in _NON_BINARY,  # type: ignore[arg-type]
     )
 
 
@@ -595,17 +660,19 @@ FEATURE_SPECS: tuple[FeatureSpec, ...] = (
     _f("pdf_active_content", "document", "1 if JavaScript/Launch/EmbeddedFile/RichMedia/XFA present", True, R.PDF_ACTIVE_CONTENT),
     _f("pdf_incremental_updates", "document", "number of incremental revisions (capped at 5)", True, R.PDF_INCREMENTAL_UPDATE),
     _f("pdf_producer_changed", "document", "1 if Producer is not among the supplier's historical producers", True, R.PDF_PRODUCER_CHANGED),
-    _f("pdf_metadata_anomaly", "document", "1 if ModDate/CreationDate are inconsistent or in the future", True, R.PDF_METADATA_ANOMALY),
+    _f("pdf_metadata_anomaly", "document", "1 if ModDate-CreationDate > 1 day, ModDate < CreationDate, or either date is > 1 day after submission", True, R.PDF_METADATA_ANOMALY),
     _f("ocr_used", "document", "1 if text came from OCR rather than a text layer", True, None),
     _f("extraction_min_conf", "document", "minimum confidence over extracted bank fields (0 if none)", True, R.OCR_LOW_CONFIDENCE),
     _f("iban_inconsistent", "document", "1 if a GB IBAN contradicts the printed sort code/account", True, R.IBAN_INCONSISTENT),
     _f("vat_invalid", "document", "1 if a VAT number is present and fails HMRC check digits", True, R.VAT_INVALID),
-    _f("vat_mismatch_ledger", "document", "1 if VAT number differs from the ledger VAT number", True, R.VAT_MISMATCH),
+    _f("vat_mismatch_ledger", "document", "1 if invoice and ledger VAT numbers are both present and different", True, R.VAT_MISMATCH),
     _f("phone_mismatch", "document", "1 if the invoice prints phone numbers and none are on file", True, R.PHONE_MISMATCH),
+    _f("pdf_visual_mismatch", "document", "1 if the text layer contradicts the rendered page (hidden/overprinted/substituted text)", True, R.PDF_VISUAL_MISMATCH),
+    _f("bank_details_invalid", "document", "1 if bank details are printed but fail validation (no usable account identity)", True, R.BANK_DETAILS_INVALID),
     # --- behavioural / ledger -------------------------------------------------------------------
     _f("bank_details_changed", "behaviour", "1 if extracted payee differs from the active verified mandate", True, R.BANK_DETAILS_CHANGED),
     _f("no_active_mandate", "behaviour", "1 if the supplier has no active verified mandate", False, R.NO_ACTIVE_MANDATE),
-    _f("days_since_mandate_change_log", "behaviour", "log1p(days since the active mandate took effect), 3650 if never", False, R.RECENT_MANDATE_CHANGE),
+    _f("days_since_mandate_change_log", "behaviour", "log1p(days since the active mandate took effect); 3650 days if unknown", False, R.RECENT_MANDATE_CHANGE),
     _f("mandate_changes_180d", "behaviour", "mandate changes in the previous 180 days (capped at 5)", False, R.FREQUENT_MANDATE_CHANGES),
     _f("payee_seen_other_supplier", "behaviour", "1 if the payee account is linked to a different supplier", True, R.MULE_ACCOUNT_REUSE),
     _f("amount_robust_z", "behaviour", "(amount - median) / (1.4826 * MAD) over prior invoices, clipped to [-10, 10]", True, R.AMOUNT_ANOMALY),
@@ -614,7 +681,7 @@ FEATURE_SPECS: tuple[FeatureSpec, ...] = (
     _f("round_amount", "behaviour", "1 if amount is a whole multiple of GBP 100", True, R.ROUND_AMOUNT),
     _f("interval_ratio_log", "behaviour", "log((days since last invoice + 1) / (median interval + 1)); 0 if < 3 priors", True, R.UNUSUAL_INTERVAL),
     _f("invoice_number_anomaly", "behaviour", "1 if invoice number breaks the supplier's pattern or sequence", True, R.INVOICE_NUMBER_ANOMALY),
-    _f("duplicate_suspect", "behaviour", "1 if same invoice number, or same amount within 7 days, already exists", True, R.DUPLICATE_INVOICE),
+    _f("duplicate_suspect", "behaviour", "1 if the invoice number repeats, or the same amount recurs within min(7 days, half the usual billing interval)", True, R.DUPLICATE_INVOICE),
     _f("history_count_log", "behaviour", "log1p(number of prior invoices for the supplier)", False, R.NEW_SUPPLIER),
     _f("supplier_unmatched", "behaviour", "1 if no ledger supplier could be matched", True, R.SUPPLIER_UNMATCHED),
     # --- temporal -------------------------------------------------------------------------------
@@ -627,7 +694,7 @@ del R
 
 FEATURE_NAMES: tuple[str, ...] = tuple(spec.name for spec in FEATURE_SPECS)
 FEATURE_INDEX: dict[str, int] = {name: i for i, name in enumerate(FEATURE_NAMES)}
-FEATURE_SCHEMA_VERSION = "fs-1"
+FEATURE_SCHEMA_VERSION = "fs-2"
 FEATURE_SCHEMA_HASH: str = hashlib.sha256(
     (FEATURE_SCHEMA_VERSION + "\n" + "\n".join(FEATURE_NAMES)).encode("ascii")
 ).hexdigest()
@@ -670,7 +737,9 @@ class RuleHit(Contract):
 
 class ReasonDetail(Contract):
     code: ReasonCode
-    contribution: float  # signed contribution (model space) or rule floor/100 for rules
+    # rule: floor/100 · model: signed Saabas contribution (probability space for RF, log-odds for GB)
+    # · ML_HIGH_RISK: the calibrated probability · ANOMALY_OUTLIER: the anomaly score
+    contribution: float
     source: Literal["rule", "model", "anomaly"]
     detail: str = ""  # PII-free supplementary text
 
@@ -682,6 +751,8 @@ class RiskAssessment(Contract):
     anomaly_score: float | None = None  # higher = more anomalous, 0..1
     anomaly_flag: bool = False
     rule_floor: int = Field(ge=0, le=100)
+    ml_score: int | None = Field(default=None, ge=0, le=100)  # round-half-even(100 * ml_probability)
+    hold_threshold_applied: int | None = Field(default=None, ge=0, le=100)  # threshold that decided the ML hold
     hold_required: bool
     rule_hits: tuple[RuleHit, ...] = ()
     reasons: tuple[ReasonDetail, ...] = ()  # sorted by importance, most important first

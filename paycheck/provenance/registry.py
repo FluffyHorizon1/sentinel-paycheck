@@ -223,10 +223,33 @@ class RdapRegistry:
         return _intel(target, registered, now, "rdap")
 
 
+class NullRegistry:
+    """``registry_mode="off"``: domain age is never looked up (no network, no file); every answer is unknown.
+
+    Unknown age never raises ``NEW_DOMAIN``, so switching the registry off loses that signal; it cannot make a
+    domain look *old* either: the feature builder maps unknown to ``domain_age_log = 0`` (the value of a
+    domain registered today) plus ``domain_age_unknown = 1``.
+    """
+
+    def lookup(self, domain: str, *, now: datetime) -> DomainIntel:
+        name = normalise_domain(domain) if isinstance(domain, str) else None
+        return _unknown(org_domain(name) if name else "")
+
+
 def registry_from_settings(settings: Settings) -> DomainRegistry:
-    """Fixture registry in fixture DNS mode (offline, deterministic); RDAP in live mode."""
-    if settings.dns_mode == "live":
+    """Registry selected by ``settings.effective_registry_mode``.
+
+    ``fixture`` (the default when ``dns_mode="fixture"``) reads ``domain_registry_path`` - offline and
+    deterministic; without a path it is an empty registry (every age unknown). ``rdap`` (the default in live
+    DNS mode) queries RDAP over HTTPS; ``off`` performs no lookups at all (:class:`NullRegistry`).
+    """
+    mode = settings.effective_registry_mode
+    if mode == "off":
+        return NullRegistry()
+    if mode == "rdap":
         return RdapRegistry()
+    if mode != "fixture":
+        raise ConfigurationError(detail="unknown registry_mode")
     if settings.domain_registry_path is None:
         return FixtureRegistry()
     return FixtureRegistry.from_path(settings.domain_registry_path)

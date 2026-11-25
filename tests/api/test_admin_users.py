@@ -5,6 +5,7 @@ from __future__ import annotations
 import psycopg
 import pytest
 
+from paycheck.auth.totp import code_for_step, time_step
 from paycheck.contracts import Role
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
@@ -32,8 +33,9 @@ def test_admin_lists_and_creates_users(login, admin, clerk, core, make_client):
     assert view["roles"] == ["FINANCE_APPROVER"] and view["is_active"] and not view["mfa_enrolled"]
     assert _events(core, "admin.user.created")[-1]["actor_user_id"] == admin.user_id
     assert '"role":"FINANCE_APPROVER"' in _events(core, "admin.role.granted")[-1]["payload"]
+    assert '"forced_change":true' in _events(core, "admin.user.created")[-1]["payload"]
     first_login = make_client().post("/api/auth/login", json={"username": "new.approver", "password": NEW_PASSWORD})
-    assert first_login.json()["stage"] == "mfa_enrolment"
+    assert first_login.json()["stage"] == "password_change_required"  # the administrator chose this password
 
 
 def test_toxic_role_pairs_are_rejected_by_the_api_and_the_database(login, admin, clerk, core, owner_conn):
@@ -90,20 +92,35 @@ def test_deactivation_revokes_sessions_keys_and_logins(login, admin, approver, c
     assert _events(core, "admin.user.deactivated")
 
 
-def test_mfa_reset_forces_re_enrolment_and_a_new_signing_key(login, admin, approver, core, make_client):
+def test_mfa_reset_forces_password_change_re_enrolment_and_a_new_signing_key(login, admin, approver, core, make_client,
+                                                                       clock):
     with core.database.connection() as conn:
         old_key = core.signing.active_key(conn, approver.user_id)
     response = login(admin).post(f"/api/admin/users/{approver.public_id}/reset-mfa")
     assert response.status_code == 200 and response.json()["mfa_enrolled"] is False
-    info = make_client().post("/api/auth/login", json={"username": approver.username, "password": approver.password}).json()
-    assert info["stage"] == "mfa_enrolment"
+    client = make_client()
+    info = client.post("/api/auth/login", json={"username": approver.username, "password": approver.password}).json()
+    assert info["stage"] == "password_change_required"
+    with core.database.connection() as conn:
+        assert core.signing.active_key(conn, approver.user_id) is None  # not re-created with the old password
+    client.headers["X-CSRF-Token"] = info["csrf_token"]
+    changed = client.post("/api/auth/password", json={"current_password": approver.password, "new_password": NEW_PASSWORD})
+    assert changed.status_code == 204, changed.text
+    session = client.get("/api/auth/session").json()
+    assert session["stage"] == "mfa_enrolment"  # no authenticator any more: change first, then enrol
+    client.headers["X-CSRF-Token"] = session["csrf_token"]
+    secret = client.get("/api/auth/mfa/enrolment").json()["secret_base32"]
+    confirmed = client.post("/api/auth/mfa/enrolment/confirm",
+                            json={"code": code_for_step(secret, time_step(clock.now()))})
+    assert confirmed.status_code == 200 and confirmed.json()["stage"] == "mfa_verified"
     with core.database.connection() as conn:
         new_key = core.signing.active_key(conn, approver.user_id)
         revoked = conn.execute("SELECT revoked_at FROM user_signing_key WHERE signing_key_id = %s",
                                (old_key.signing_key_id,)).fetchone()["revoked_at"]
+        signed = core.signing.sign_approval(conn, user_id=approver.user_id, user_public_id=approver.public_id,
+                                            password=NEW_PASSWORD, statement=b'{"approval":"after-reset"}')
     assert new_key.signing_key_id != old_key.signing_key_id and new_key.public_key != old_key.public_key
-    assert revoked is not None
-    assert core.signing.public_key is not None
+    assert revoked is not None and signed.signing_key_id == new_key.signing_key_id
 
 
 def test_unlock_clears_a_lockout(login, admin, clerk, make_client, settings):

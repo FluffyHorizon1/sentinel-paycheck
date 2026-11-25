@@ -1,0 +1,344 @@
+"""The analysis core shared by upload, re-analysis and field correction.
+
+Given the sandbox's :class:`~paycheck.contracts.ExtractionResult` and the provenance analyser's
+:class:`~paycheck.contracts.ProvenanceReport` for one invoice, :func:`assess_invoice` (inside the caller's
+transaction, with the invoice row locked):
+
+1. matches the supplier (:func:`paycheck.ledger.match_supplier`);
+2. resolves the **payee mandate** - the account the money would actually go to:
+
+   ====================================================  ===========================================================
+   incoming (printed) details                             payee
+   ====================================================  ===========================================================
+   equal to the supplier's ACTIVE mandate                 that ACTIVE mandate
+   different from it, or the supplier has none            a PROPOSED mandate (source INVOICE, encrypted, next version;
+                                                          an existing PROPOSED mandate for the same account is reused)
+   none printed (or none usable), ACTIVE mandate exists   the ACTIVE mandate (money can only go to verified details)
+   none printed and no mandate / supplier unmatched       none (``payee_mandate_id`` NULL: cannot be paid)
+   ====================================================  ===========================================================
+
+   Policy floor P-1: an invoice whose payee is a PROPOSED mandate is always held for an out-of-band call-back,
+   whatever the risk engine says (R1/R2 normally hold it anyway). This is what makes the call-back control
+   (T03/C06) independent of the model and of future rule changes; DB-8 and the batch-item trigger (DB-5) enforce
+   the same property in SQL (an unverified mandate can neither be activated without a confirmed call-back nor be
+   paid).
+3. builds leakage-free history *as of the invoice's ``submitted_at``* and the feature vector, scores it with the
+   signed model (or rules only) and persists the assessment.
+
+Evidence rows are written once per artefact (``document_analysis`` per stored file, ``email_authentication`` per
+message; byte-identical re-uploads reuse them). Both are PII-free: field values are never copied into
+``document_analysis.evidence`` (only confidences, validation outcomes and positions), and the provenance snapshot
+omits the sender's address and display name (kept, purgeably, in ``email_message``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, Literal
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from paycheck.banking import BankDetails, gb_vat_checksum_valid, normalise_vat_number
+from paycheck.contracts import (
+    AuthResult,
+    ExtractedField,
+    ExtractionResult,
+    FeatureVector,
+    FieldName,
+    InvoiceContext,
+    InvoiceState,
+    ProvenanceReport,
+    RiskAssessment,
+)
+from paycheck.crypto.blind_index import bank_account_index
+from paycheck.db.repositories import execute, fetch_one
+from paycheck.errors import StateConflict
+from paycheck.features import build_features
+from paycheck.ledger import repository as repo
+from paycheck.ledger.history import history_for
+from paycheck.ledger.matching import MatchMethod, match_supplier
+from paycheck.policy.assessment import persist_assessment, supersede_assessment
+from paycheck.policy.audit_events import AuditEvents
+from paycheck.policy.context import WorkflowContext
+from paycheck.policy.invoice_state import InvoiceRow, check_transition
+from paycheck.risk import assess
+
+PayeeKind = Literal["active", "proposed", "none"]
+
+
+# ----------------------------------------------------------------------------------------------- evidence
+def document_evidence(extraction: ExtractionResult) -> dict[str, Any]:
+    """The extraction without any field value or printed phone number (no PII in the evidence column)."""
+    data = extraction.model_dump(mode="json")
+    data["fields"] = {
+        name: {key: value for key, value in body.items() if key not in ("value", "raw")}
+        for name, body in data.get("fields", {}).items()
+    }
+    data["phone_numbers"] = []
+    data["phone_number_count"] = len(extraction.phone_numbers)
+    return data
+
+
+def provenance_evidence(report: ProvenanceReport) -> dict[str, Any]:
+    """The full provenance verdict minus the sender identity (address, display name)."""
+    redacted = report.model_copy(update={"headers": report.headers.model_copy(update={"from_address": None,
+                                                                                         "from_display_name": None})})
+    return redacted.model_dump(mode="json")
+
+
+def insert_document_analysis(conn: psycopg.Connection[Any], *, file_id: int, extraction: ExtractionResult,
+                             analysed_at: datetime) -> None:
+    triage = extraction.triage
+    execute(
+        conn,
+        "INSERT INTO document_analysis (file_id, page_count, ocr_used, ocr_mean_confidence, text_chars, pdf_producer, "
+        "pdf_incremental_updates, pdf_active_content, evidence, parser_version, duration_ms, analysed_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (file_id) DO NOTHING",
+        (file_id, extraction.page_count, extraction.ocr_used, extraction.ocr_mean_confidence, extraction.text_chars,
+         triage.producer[:256] if triage and triage.producer else None,
+         triage.incremental_updates if triage else None, triage.active_content if triage else None,
+         Jsonb(document_evidence(extraction)), extraction.parser_version, max(0, extraction.duration_ms), analysed_at),
+    )
+
+
+def _dkim_summary(report: ProvenanceReport) -> tuple[str, str | None]:
+    if not report.dkim:
+        return AuthResult.NONE.value, None
+    for signature in report.dkim:
+        if signature.result is AuthResult.PASS:
+            return AuthResult.PASS.value, signature.domain
+    first = report.dkim[0]
+    return first.result.value, first.domain
+
+
+def dmarc_policy_of(report: ProvenanceReport) -> str | None:
+    policy = report.dmarc.effective_policy or report.dmarc.policy
+    return policy.value if policy is not None else None
+
+
+def insert_email_authentication(conn: psycopg.Connection[Any], *, message_id: int, report: ProvenanceReport) -> None:
+    dkim_result, dkim_domain = _dkim_summary(report)
+    lookalike = report.lookalike
+    execute(
+        conn,
+        "INSERT INTO email_authentication (message_id, spf_result, spf_domain, dkim_result, dkim_domain, dmarc_result, "
+        "dmarc_policy, dmarc_spf_aligned, dmarc_dkim_aligned, lookalike_reference_domain, lookalike_score, "
+        "domain_age_days, evidence, analyser_version, analysed_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (message_id) DO NOTHING",
+        (message_id, report.spf.result.value, report.spf.domain, dkim_result, dkim_domain, report.dmarc.result.value,
+         dmarc_policy_of(report), report.dmarc.spf_aligned, report.dmarc.dkim_aligned,
+         lookalike.reference_domain if lookalike else None, lookalike.score if lookalike else None,
+         report.domain_intel.age_days if report.domain_intel else None, Jsonb(provenance_evidence(report)),
+         report.analyser_version, report.analysed_at),
+    )
+
+
+def stored_provenance(conn: psycopg.Connection[Any], message_id: int | None) -> ProvenanceReport | None:
+    """The provenance verdict recorded at arrival (re-assessment re-uses it: the raw e-mail may be purged, and
+    the DNS/registry state at arrival is the relevant one)."""
+    if message_id is None:
+        return None
+    row = fetch_one(conn, "SELECT evidence FROM email_authentication WHERE message_id = %s", (message_id,))
+    if row is None:
+        return None
+    return ProvenanceReport.model_validate(row["evidence"])
+
+
+# ----------------------------------------------------------------------------------------------- terms
+@dataclass(frozen=True)
+class InvoiceTerms:
+    invoice_number: str | None
+    invoice_date: date | None
+    due_date: date | None
+    currency: str
+    amount_pence: int | None
+    document_producer: str | None
+
+
+def _date(extraction: ExtractionResult, name: FieldName) -> date | None:
+    found = extraction.fields.get(name)
+    if found is None:
+        return None
+    try:
+        return date.fromisoformat(found.value)
+    except ValueError:
+        return None
+
+
+def terms_from_extraction(extraction: ExtractionResult) -> InvoiceTerms:
+    number = extraction.fields.get(FieldName.INVOICE_NUMBER)
+    currency = extraction.fields.get(FieldName.CURRENCY)
+    amount = extraction.amount_pence()
+    producer = extraction.triage.producer if extraction.triage else None
+    return InvoiceTerms(
+        invoice_number=number.value[:64] if number else None,
+        invoice_date=_date(extraction, FieldName.INVOICE_DATE),
+        due_date=_date(extraction, FieldName.DUE_DATE),
+        currency=currency.value if currency and len(currency.value) == 3 and currency.value.isalpha()
+        and currency.value.isupper() else "GBP",
+        amount_pence=amount if amount is not None and 0 < amount < 100_000_000_000 else None,
+        document_producer=producer[:256] if producer else None,
+    )
+
+
+# ----------------------------------------------------------------------------------------------- payee
+@dataclass(frozen=True)
+class PayeeResolution:
+    mandate_id: int | None
+    kind: PayeeKind
+    changed: bool  # incoming details are not the supplier's verified (ACTIVE) mandate
+
+    @property
+    def requires_callback(self) -> bool:
+        return self.kind == "proposed"
+
+
+def resolve_payee(
+    conn: psycopg.Connection[Any],
+    context: WorkflowContext,
+    *,
+    invoice: InvoiceRow,
+    supplier_id: int | None,
+    incoming: BankDetails,
+    events: AuditEvents,
+    at: datetime,
+) -> PayeeResolution:
+    """Decide which mandate the invoice would pay (table in the module docstring)."""
+    if supplier_id is None:
+        return PayeeResolution(None, "none", changed=not incoming.is_empty())
+    # Lock order invoice -> supplier (as in stage-2 activation): concurrent analyses of the same new details then
+    # find each other's proposal instead of creating two, and mandate activation cannot interleave.
+    repo.get_supplier(conn, supplier_id, for_update=True)
+    active = repo.active_mandate(conn, supplier_id)
+    if incoming.is_empty():
+        return PayeeResolution(active.mandate_id, "active", False) if active else PayeeResolution(None, "none", False)
+    if active is not None and incoming.same_account_as(repo.decrypt_mandate(context.keyring, active)):
+        return PayeeResolution(active.mandate_id, "active", False)
+    bidx = bank_account_index(context.keyring, incoming)
+    if bidx is not None:
+        pending = repo.proposed_mandate_with_account(conn, supplier_id, bidx)
+        if pending is not None:
+            return PayeeResolution(pending.mandate_id, "proposed", True)
+    mandate = repo.insert_mandate(conn, context.keyring, supplier_id=supplier_id, details=incoming, status="PROPOSED",
+                                  source="INVOICE", proposed_by=invoice.uploaded_by, proposed_at=at)
+    supplier = repo.get_supplier(conn, supplier_id)
+    events.add("mandate.proposed", actor_user_id=invoice.uploaded_by, object_type="mandate", object_id=mandate.public_id,
+               details={"supplier_id": supplier.public_id if supplier else None, "invoice_id": invoice.public_id,
+                        "version": mandate.version, "source": "INVOICE"})
+    return PayeeResolution(mandate.mandate_id, "proposed", True)
+
+
+# ----------------------------------------------------------------------------------------------- assessment
+@dataclass(frozen=True)
+class AssessmentOutcome:
+    supplier_id: int | None
+    match_method: MatchMethod | None
+    payee: PayeeResolution
+    terms: InvoiceTerms
+    features: FeatureVector
+    assessment: RiskAssessment
+    assessment_id: int
+
+    @property
+    def hold_required(self) -> bool:
+        return self.assessment.hold_required or self.payee.requires_callback
+
+    @property
+    def target_state(self) -> InvoiceState:
+        return InvoiceState.HELD if self.hold_required else InvoiceState.READY
+
+
+def recompute_consistency(extraction: ExtractionResult) -> ExtractionResult:
+    """Re-derive the document-level checks that depend on field values (after operator corrections)."""
+    details = extraction.bank_details()
+    vat = extraction.fields.get(FieldName.VAT_NUMBER)
+    normalised = normalise_vat_number(vat.value) if vat else None
+    return extraction.model_copy(update={
+        "iban_consistent": details.iban_consistent_with_domestic(),
+        "vat_checksum_valid": gb_vat_checksum_valid(normalised) if normalised else None,
+    })
+
+
+def assess_invoice(
+    conn: psycopg.Connection[Any],
+    context: WorkflowContext,
+    invoice: InvoiceRow,
+    *,
+    extraction: ExtractionResult,
+    provenance: ProvenanceReport | None,
+    events: AuditEvents,
+    at: datetime,
+) -> AssessmentOutcome:
+    """Steps 1-3 of the module docstring for a *locked* invoice; persists the new assessment."""
+    match = match_supplier(conn, provenance=provenance, extraction=extraction, as_of=invoice.submitted_at)
+    supplier_id = match.supplier_id if match else None
+    incoming = extraction.bank_details()
+    payee = resolve_payee(conn, context, invoice=invoice, supplier_id=supplier_id, incoming=incoming, events=events, at=at)
+    history = history_for(conn, context.keyring, supplier_id, as_of=invoice.submitted_at,
+                          incoming_payee=None if incoming.is_empty() else incoming, exclude_invoice_id=invoice.invoice_id)
+    invoice_context = InvoiceContext(submitted_at=invoice.submitted_at, local_timezone=context.settings.timezone,
+                                     high_value_threshold_pence=context.settings.high_value_threshold_pence)
+    features = build_features(provenance=provenance, extraction=extraction, history=history, context=invoice_context)
+    assessment = assess(features, context.model, default_hold_threshold=context.default_hold_threshold)
+    supersede_assessment(conn, invoice.current_assessment_id, at=at)
+    assessment_id = persist_assessment(conn, invoice_id=invoice.invoice_id, features=features, assessment=assessment,
+                                       assessed_at=at)
+    return AssessmentOutcome(supplier_id=supplier_id, match_method=match.method if match else None, payee=payee,
+                             terms=terms_from_extraction(extraction), features=features, assessment=assessment,
+                             assessment_id=assessment_id)
+
+
+def apply_outcome(
+    conn: psycopg.Connection[Any],
+    events: AuditEvents,
+    invoice: InvoiceRow,
+    outcome: AssessmentOutcome,
+    *,
+    actor_user_id: int | None,
+    cause: str,
+) -> None:
+    """Write the new payment terms, the current assessment and the resulting state in one guarded UPDATE.
+
+    Callers must have invalidated live approvals first: DB-4 refuses term changes while approvals are live.
+    """
+    target = outcome.target_state
+    check_transition(invoice.state, target)
+    terms = outcome.terms
+    changed = execute(
+        conn,
+        "UPDATE invoice SET supplier_id = %s, invoice_number = %s, invoice_date = %s, due_date = %s, currency = %s, "
+        "amount_pence = %s, payee_mandate_id = %s, bank_details_changed = %s, document_producer = %s, risk_score = %s, "
+        "risk_band = %s, current_assessment_id = %s, state = %s, state_version = state_version + 1, hold_required = %s "
+        "WHERE invoice_id = %s AND state_version = %s",
+        (outcome.supplier_id, terms.invoice_number, terms.invoice_date, terms.due_date, terms.currency,
+         terms.amount_pence, outcome.payee.mandate_id, outcome.payee.changed, terms.document_producer,
+         outcome.assessment.score, outcome.assessment.band.value, outcome.assessment_id, target.value,
+         outcome.hold_required, invoice.invoice_id, invoice.state_version),
+    )
+    if changed != 1:
+        raise StateConflict(detail="invoice changed concurrently during analysis")
+    events.add(
+        "invoice.state.changed",
+        actor_user_id=actor_user_id,
+        object_type="invoice",
+        object_id=invoice.public_id,
+        details={"from_state": invoice.state.value, "to_state": target.value, "state_version": invoice.state_version + 1,
+                 "cause": cause, "hold_required": outcome.hold_required},
+    )
+
+
+def operator_field(name: FieldName, value: str, *, validation: str, previous: ExtractedField | None) -> ExtractedField:
+    """An operator-entered value in contract form (for re-scoring); confidence 1.0 - a human checked it by eye."""
+    return ExtractedField(
+        name=name,
+        value=value,
+        raw=value,
+        confidence=1.0,
+        source=previous.source if previous is not None else "text-layer",
+        validation=validation,  # type: ignore[arg-type]
+        validation_detail="operator",
+        page=previous.page if previous is not None else None,
+        bbox=previous.bbox if previous is not None else None,
+    )

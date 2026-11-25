@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from paycheck.contracts import (
     DomainIntel,
@@ -73,6 +73,9 @@ class SupplierDirectory:
 
     domains: Mapping[str, int] = field(default_factory=dict)  # verified domain -> supplier_id
     names: Mapping[str, int] = field(default_factory=dict)  # casefolded legal/trading names -> supplier_id
+    # Verified full sender addresses (lower-case) -> supplier_id. Lets sole traders on webmail be matched by
+    # address; matching by a webmail *domain* is deliberately impossible.
+    addresses: Mapping[str, int] = field(default_factory=dict)
 
 
 class AnalyseMessage(Protocol):
@@ -133,6 +136,7 @@ class LoadedModel(Protocol):
     hold_threshold: int  # 0..100, chosen on validation data, recorded in the manifest
     anomaly_threshold: float | None
     scorer_kind: Literal["native", "python"]
+    manifest: Any  # the verified, parsed manifest (model card, metrics, training provenance)
 
     def predict(self, features: FeatureVector) -> ModelOutput: ...
 

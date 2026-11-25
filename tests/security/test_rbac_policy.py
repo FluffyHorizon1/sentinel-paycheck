@@ -55,6 +55,11 @@ def test_every_api_route_is_classified_and_matches_the_documented_roles(method, 
         assert STAGE_ROUTES[key] == frozenset({stage.group(1)})
         return
     assert key in ROUTE_PERMISSIONS, f"{method} {path} has no permission mapping"
+    roles, _, extra = roles.partition(";")
+    extra_stages = set(re.findall(r"stage `([a-z_]+)`", extra))
+    if extra_stages:  # also reachable in a pre-MFA stage, e.g. the forced password change
+        assert STAGE_ROUTES[key] == frozenset({"mfa_verified", *extra_stages})
+    roles = roles.strip()
     letters = re.findall(r"\b([CASX])\b", roles)
     expected = set(Role) if roles == "any" else {LETTERS[letter] for letter in letters}
     granted = {role for role in Role if has_permission(principal(role), *ROUTE_PERMISSIONS[key])}

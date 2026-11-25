@@ -14,9 +14,11 @@ Fixtures
                  step_up, users, ... for arranging state directly.
 ``client``       an anonymous :class:`TestClient` (``https://testserver``, allowed ``Origin`` header preset).
 ``make_client``  factory for more anonymous clients (each has its own cookie jar).
-``client_for``   ``client_for(other_app)`` -> anonymous client for an app from ``make_app``.
+``client_for``   ``client_for(other_app, peer=("10.0.0.5", 443))`` -> anonymous client for an app from
+                 ``make_app`` (``peer`` optional: the TCP peer address, e.g. to play a trusted proxy).
 ``users``        :class:`UserFactory` - ``users.create("clerk.zoe", Role.FINANCE_CLERK)`` -> :class:`ApiUser`
-                 (TOTP enrolled and approval signing key created by default).
+                 (TOTP enrolled, approval signing key created, no forced password change - all by default;
+                 ``must_change_password=True`` reproduces an administrator-created account).
 ``login``        ``login(user)`` -> a client logged in to stage ``mfa_verified`` with ``X-CSRF-Token`` set.
 ``clerk`` / ``clerk2`` / ``approver`` / ``approver2`` / ``auditor`` / ``admin`` / ``admin2``
                  ready-made :class:`ApiUser` objects, one role each.
@@ -109,13 +111,15 @@ class UserFactory:
         display_name: str | None = None,
         enrol_mfa: bool = True,
         signing_key: bool = True,
+        must_change_password: bool = False,
     ) -> ApiUser:
+        """Fixture users are established accounts (no forced password change) unless ``must_change_password``."""
         display = display_name or username.replace(".", " ").title()
         secret = new_secret() if enrol_mfa else None
         with self.core.database.transaction() as conn:
             record = self.core.users.create_user(
                 conn, actor_user_id=None, username=username, display_name=display, password=password,
-                roles=roles, via="test",
+                roles=roles, via="test", must_change_password=must_change_password,
             )
             if secret is not None:
                 ciphertext = encrypt_field(self.core.keyring, secret, FieldContext("mfa_totp", "secret_ct", record.public_id))
@@ -128,9 +132,14 @@ class UserFactory:
                        public_id=record.public_id, roles=frozenset(roles), totp_secret=secret)
 
 
-def new_client(app: FastAPI, **headers: str) -> TestClient:
-    """Anonymous client: HTTPS base URL (so ``Secure`` cookies are kept) and the allowed ``Origin``."""
-    client = TestClient(app, base_url=BASE_URL, raise_server_exceptions=False)
+def new_client(app: FastAPI, *, peer: tuple[str, int] | None = None, **headers: str) -> TestClient:
+    """Anonymous client: HTTPS base URL (so ``Secure`` cookies are kept) and the allowed ``Origin``.
+
+    ``peer`` sets the TCP peer address the application sees (default ``("testclient", 50000)``), e.g.
+    ``peer=("10.0.0.5", 443)`` to play a reverse proxy listed in ``Settings.trusted_proxies``.
+    """
+    extra: dict[str, Any] = {"client": peer} if peer is not None else {}
+    client = TestClient(app, base_url=BASE_URL, raise_server_exceptions=False, **extra)
     client.headers.update({"Origin": ORIGIN, **headers})
     return client
 
@@ -147,7 +156,7 @@ def login_client(app: FastAPI, user: ApiUser, clock: ManualClock, client: TestCl
         assert response.status_code == 200, response.text
         info = response.json()
         client.headers["X-CSRF-Token"] = info["csrf_token"]
-    assert info["stage"] == "mfa_verified", info
+    assert info["stage"] == "mfa_verified", info  # users with must_change_password need the forced change first
     return client
 
 
@@ -191,7 +200,7 @@ def make_client(app: FastAPI) -> Callable[..., TestClient]:
 
 @pytest.fixture
 def client_for() -> Callable[..., TestClient]:
-    """``client_for(other_app)`` - an anonymous client for an application built with ``make_app``."""
+    """``client_for(other_app, peer=None, **headers)`` - an anonymous client for an app built with ``make_app``."""
     return new_client
 
 

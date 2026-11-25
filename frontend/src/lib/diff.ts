@@ -104,3 +104,26 @@ export function differingPositions(ledger: string, incoming: string): string | n
   }
   return ranges.length === 1 ? (ranges[0] ?? '') : `${ranges.slice(0, -1).join(', ')} and ${ranges[ranges.length - 1] ?? ''}`;
 }
+
+/**
+ * Position-aligned segments for equal-length values (sort codes, account numbers, IBANs): runs of
+ * matching and differing positions. Unlike an LCS diff it never pairs up digits that merely happen to
+ * be equal somewhere else, which for fixed-length identifiers would suggest a shift that did not occur.
+ */
+export function alignedSegments(ledger: string, incoming: string): DiffSegment[] {
+  const a = Array.from(ledger);
+  const b = Array.from(incoming);
+  if (a.length !== b.length) return diffChars(ledger, incoming);
+  const segments: DiffSegment[] = [];
+  for (let i = 0; i < a.length; i += 1) {
+    const same = a[i] === b[i];
+    const last = segments[segments.length - 1];
+    if (last && (last.op === 'equal') === same) {
+      last.ledger += a[i] ?? '';
+      last.incoming += b[i] ?? '';
+    } else {
+      segments.push({ op: same ? 'equal' : 'replace', ledger: a[i] ?? '', incoming: b[i] ?? '' });
+    }
+  }
+  return segments;
+}

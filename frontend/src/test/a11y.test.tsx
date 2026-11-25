@@ -3,7 +3,7 @@
  * serious or critical violations; anything less severe is reported so it stays visible.
  *
  * jsdom has no layout engine, so axe's colour-contrast rule cannot run here - contrast is proven
- * separately from the design tokens in src/styles/contrast.test.ts.
+ * separately from the design tokens in tests/design/token-contrast.test.ts.
  */
 import { screen, within } from '@testing-library/react';
 import axe from 'axe-core';
@@ -42,6 +42,8 @@ const PAGES: readonly (readonly [string, string, string, string])[] = [
   ['bank mandate tab', `/invoices/${I.lookalike}?tab=mandate`, 'clerk.amy', 'Invoice ACM-1047'],
   ['email authentication tab', `/invoices/${I.lookalike}?tab=email`, 'clerk.amy', 'Invoice ACM-1047'],
   ['document forensics tab', `/invoices/${I.tampered}?tab=forensics`, 'clerk.amy', 'Invoice BWC-0311'],
+  ['overview with page-check alerts', `/invoices/${I.tampered}`, 'clerk.amy', 'Invoice BWC-0311'],
+  ['extraction review with eyes-on prompt', `/invoices/${I.threshold}/review`, 'clerk.dan', 'Review the extracted fields'],
   ['audit trail tab', `/invoices/${I.lookalike}?tab=audit`, 'auditor.sam', 'Invoice ACM-1047'],
   ['extraction review', `/invoices/${I.ocr}/review`, 'clerk.dan', 'Review the extracted fields'],
   ['upload', '/upload', 'clerk.amy', 'Upload an invoice'],
@@ -77,6 +79,24 @@ describe('axe-core: zero serious/critical violations', () => {
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
     await screen.findByRole('alert');
     await expectAccessible('sign-in errors');
+  });
+
+  it('forced password change', async () => {
+    const server = createMockServer();
+    server.signIn('new.starter', 'password_change_required');
+    renderApp('/change-password', { server });
+    await screen.findByRole('heading', { level: 1, name: 'Choose a new password' });
+    await expectAccessible('password change');
+  });
+
+  it('forced password change with errors and the strength meter', async () => {
+    const server = createMockServer();
+    server.signIn('new.starter', 'password_change_required');
+    const { user } = renderApp('/change-password', { server });
+    await user.type(await screen.findByLabelText('New password'), 'short');
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    await screen.findByRole('alert');
+    await expectAccessible('password change errors');
   });
 
   it('MFA verification', async () => {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import logging
 from datetime import UTC, datetime
 
@@ -113,16 +114,24 @@ class TestDkimpyAssumptions:
         assert dkim.verify(raw, dnsfunc=failing) is False
 
     def test_dkimpy_cannot_verify_ed25519_without_pynacl(self) -> None:
-        pytest.importorskip("dkim")
-        try:
-            import nacl  # noqa: F401
-        except ImportError:
-            with pytest.raises(dkim.DKIMException):
-                dkim.DKIM(RFC8463_MESSAGE).verify(
-                    0, dnsfunc=lambda n, timeout=5: RFC8463_ZONE["brisbane._domainkey.football.example.com"]["TXT"][0].encode()
-                )
-        else:  # pragma: no cover - environment with PyNaCl
-            pytest.skip("PyNaCl installed")
+        """Environment-aware: PyNaCl, or the corpus tooling's adapter (``tools.corpus.dkim_support`` attaches a
+        ``nacl`` shim to dkimpy's namespace for the rest of the process), gives dkimpy an Ed25519 backend."""
+        if importlib.util.find_spec("nacl") is not None or getattr(dkim, "nacl", None) is not None:
+            pytest.skip("dkimpy has an Ed25519 backend in this process (PyNaCl or the corpus adapter)")
+        key_record = RFC8463_ZONE["brisbane._domainkey.football.example.com"]["TXT"][0].encode()
+        with pytest.raises(dkim.DKIMException):
+            dkim.DKIM(RFC8463_MESSAGE).verify(0, dnsfunc=lambda n, timeout=5: key_record)
+
+    def test_paycheck_never_uses_dkimpys_ed25519_backend(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Whatever Ed25519 backend dkimpy has (none, PyNaCl, an adapter), PayCheck's verdicts are identical."""
+
+        class Exploding:
+            def __getattr__(self, name: str) -> object:
+                raise AssertionError("PayCheck must not route Ed25519 through dkimpy")
+
+        monkeypatch.setattr(dkim, "nacl", Exploding(), raising=False)
+        ed, rsa = verify_dkim(RFC8463_MESSAGE, resolver(RFC8463_ZONE), now=RFC8463_NOW)
+        assert (ed.result, rsa.result) == (P, P)
 
     def test_dkimpy_raises_non_dkim_exceptions_on_malformed_tags(self) -> None:
         raw = (

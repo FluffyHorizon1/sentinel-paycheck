@@ -24,6 +24,7 @@ from paycheck.banking import BankDetails
 from paycheck.features.history import (
     MAD_CONSISTENCY,
     amount_robust_z,
+    duplicate_window,
     invoice_number_anomaly,
     invoice_number_shape,
     robust_scale,
@@ -73,10 +74,12 @@ def test_empty_payee_cannot_be_compared():
     assert values["no_active_mandate"] == 0.0
 
 
-def test_unparseable_payee_is_not_reported_as_changed():
-    """By definition a payee that does not normalise is "empty"; the risk engine must hold on it (see handoff)."""
+def test_unparseable_payee_is_caught_by_bank_details_invalid():
+    """A payee that does not normalise cannot be "changed" (nothing to compare) - fs-2 flags it instead (R12)."""
     fields = with_fields(sort_code="60-16-1", account_number="3192")
-    assert _with(fields)["bank_details_changed"] == 0.0
+    values = _with(fields)
+    assert values["bank_details_changed"] == 0.0
+    assert values["bank_details_invalid"] == 1.0
 
 
 @pytest.mark.parametrize("mandate", [None, BankDetails()])
@@ -294,6 +297,56 @@ def test_duplicate_by_number_is_case_and_space_insensitive():
 def test_duplicate_by_amount_within_seven_days(age, amount, expected):
     supplier_history = history(prior_invoices=priors(4, last=T0 - age))
     assert _with(with_fields(total_amount=amount), supplier_history=supplier_history)["duplicate_suspect"] == expected
+
+
+def test_weekly_fixed_fee_supplier_is_not_a_duplicate():
+    weekly = history(prior_invoices=priors(8, last=T0 - timedelta(days=7), interval_days=7.0))  # same amount weekly
+    assert _with(with_fields(invoice_number="ACM-1013"), supplier_history=weekly)["duplicate_suspect"] == 0.0
+
+
+def test_same_amount_resubmitted_two_days_later_is_a_duplicate():
+    weekly = history(prior_invoices=priors(8, last=T0 - timedelta(days=2), interval_days=7.0))
+    assert _with(with_fields(invoice_number="ACM-1013"), supplier_history=weekly)["duplicate_suspect"] == 1.0
+    monthly = history(prior_invoices=priors(8, last=T0 - timedelta(days=2)))
+    assert _with(with_fields(invoice_number="ACM-1013"), supplier_history=monthly)["duplicate_suspect"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("interval_days", "gap_days", "expected"),
+    [
+        (7.0, 3.5, 1.0),  # window = min(7, 3.5) = 3.5 days, inclusive
+        (7.0, 3.6, 0.0),
+        (30.0, 6.9, 1.0),  # window = min(7, 15) = 7 days
+        (30.0, 7.1, 0.0),
+        (2.0, 0.9, 1.0),  # window = 1 day for a supplier billing every other day
+        (2.0, 1.1, 0.0),
+    ],
+)
+def test_duplicate_window_scales_with_billing_interval(interval_days, gap_days, expected):
+    supplier_history = history(prior_invoices=priors(6, last=T0 - timedelta(days=gap_days), interval_days=interval_days))
+    values = _with(with_fields(invoice_number="ACM-1013"), supplier_history=supplier_history)
+    assert values["duplicate_suspect"] == expected
+
+
+@pytest.mark.parametrize(("gap_days", "expected"), [(2.0, 1.0), (3.0, 1.0), (3.1, 0.0)])
+def test_short_history_uses_a_three_day_window(gap_days, expected):
+    supplier_history = history(prior_invoices=priors(2, last=T0 - timedelta(days=gap_days)))
+    assert _with(with_fields(invoice_number="ACM-1013"), supplier_history=supplier_history)["duplicate_suspect"] == expected
+
+
+def test_same_day_batch_biller_window_is_zero():
+    # median interval 0 -> window 0: same-amount invoices hours apart are normal for this supplier
+    batch = history(prior_invoices=priors(5, last=T0 - timedelta(hours=3), interval_days=0.0))
+    assert _with(with_fields(invoice_number="ACM-1013"), supplier_history=batch)["duplicate_suspect"] == 0.0
+    # ...but a repeated invoice number is still a duplicate
+    assert _with(with_fields(invoice_number="ACM-1012"), supplier_history=batch)["duplicate_suspect"] == 1.0
+
+
+def test_duplicate_window_helper():
+    times = [T0 - timedelta(days=7 * i) for i in range(1, 6)]
+    assert duplicate_window(times) == timedelta(days=3.5)
+    assert duplicate_window(times[:2]) == timedelta(days=3)
+    assert duplicate_window([T0 - timedelta(days=30 * i) for i in range(1, 6)]) == timedelta(days=7)
 
 
 def test_no_history_means_no_duplicate():

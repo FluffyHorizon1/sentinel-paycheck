@@ -93,8 +93,20 @@ if TYPE_CHECKING:  # pragma: no cover
 PR_SET_PDEATHSIG: Final = 1
 PR_SET_NO_NEW_PRIVS: Final = 38
 _STDERR_KEEP: Final = MAX_WORKER_STDERR_BYTES
-_MAX_CONCURRENT_WORKERS: Final = max(1, min(4, os.cpu_count() or 1))
-_WORKER_SLOTS: Final = threading.BoundedSemaphore(_MAX_CONCURRENT_WORKERS)
+_SLOTS_LOCK: Final = threading.Lock()
+_SLOTS: dict[int, threading.BoundedSemaphore] = {}
+
+
+def worker_slots(concurrency: int) -> threading.BoundedSemaphore:
+    """Process-wide semaphore bounding simultaneous sandbox workers (``Settings.parser_concurrency``).
+
+    One semaphore per configured value, shared by every caller in the process (API threads, service acceptors),
+    so a burst of uploads queues instead of forking one 1 GiB worker per request (CWE-770).
+    """
+    with _SLOTS_LOCK:
+        if concurrency not in _SLOTS:
+            _SLOTS[concurrency] = threading.BoundedSemaphore(max(1, concurrency))
+        return _SLOTS[concurrency]
 _SERVICE_MARGIN_S: Final = 5.0
 _BOOTSTRAP: Final = (
     "import sys, runpy; sys.path.insert(0, sys.argv[1]); "
@@ -364,7 +376,8 @@ def run_worker(data: bytes, *, settings: Settings, command: Sequence[str] | None
     request = build_request(settings, plan)
     payload = encode_worker_request(request, data)
     timeout = settings.parser_timeout_s
-    if not _WORKER_SLOTS.acquire(timeout=max(0.0, timeout)):
+    slots = worker_slots(settings.parser_concurrency)
+    if not slots.acquire(timeout=max(0.0, timeout)):
         raise DocumentSandboxFailure(FailureReason.BUSY, detail="all worker slots in use")
     private_dir = tempfile.mkdtemp(prefix="paycheck-doc-")
     started = time.monotonic()
@@ -411,7 +424,7 @@ def run_worker(data: bytes, *, settings: Settings, command: Sequence[str] | None
             elapsed_s=time.monotonic() - started,
         )
     finally:
-        _WORKER_SLOTS.release()
+        slots.release()
         shutil.rmtree(private_dir, ignore_errors=True)  # fd-based on Linux: immune to symlink swaps
 
 

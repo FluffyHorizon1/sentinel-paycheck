@@ -384,7 +384,11 @@ export function SupplierDetailPage() {
                         {formatDateTime(text(entry, 'proposed_at'))}
                         {text(entry, 'proposed_by') ? <span className="cell-sub">by {text(entry, 'proposed_by')}</span> : null}
                       </td>
-                      <td>{text(entry, 'activated_at') ? formatDateTime(text(entry, 'activated_at')) : '–'}</td>
+                      <td>
+                        {text(entry, 'activated_at') ? formatDateTime(text(entry, 'activated_at')) : '–'}
+                        {text(entry, 'activated_by') ? <span className="cell-sub">by {text(entry, 'activated_by')}</span> : null}
+                        {text(entry, 'superseded_at') ? <span className="cell-sub">superseded {formatDateTime(text(entry, 'superseded_at'))}</span> : null}
+                      </td>
                       <td>
                         {status === 'PROPOSED' && canActivate && mandateId && isUuid(mandateId) ? (
                           ownProposal ? (

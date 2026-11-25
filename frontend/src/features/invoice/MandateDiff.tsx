@@ -1,9 +1,10 @@
 /**
  * Side-by-side ledger vs incoming bank details with a character-level diff.
  *
- * A change is never shown by colour alone (WCAG 1.4.1): removed characters are struck through inside
- * <del> with a "−" marker, added characters are underlined inside <ins> with a "+" marker, a legend
- * explains both, and each row states "Changed"/"Matches" in words.
+ * A change is never shown by colour alone (WCAG 1.4.1): characters only on the ledger are struck
+ * through inside <del>, characters only on the invoice are underlined inside <ins>, a legend with icons
+ * explains both, and each row states "Changed"/"Matches" in words with its own icon. No glyphs are
+ * interleaved with the digits, so the value itself stays readable.
  *
  * Screen readers get the plain value plus a positional summary ("characters 1, 3 and 5–8 differ")
  * instead of the fragmented visual diff, which would otherwise read a bank number as a stream of
@@ -34,16 +35,10 @@ function LedgerSide({ field }: { field: MandateFieldDiff }) {
       {fallbackSegments(field).map((segment, index) => {
         const key = `${index}-${segment.op}`;
         if (segment.op === 'equal') return <span key={key}>{segment.ledger}</span>;
-        if (segment.op === 'insert') {
-          return (
-            <span key={key} className="diff-gap">
-              ‸
-            </span>
-          );
-        }
+        // Characters only on the invoice have no ledger counterpart: nothing to draw on this side.
+        if (segment.op === 'insert') return null;
         return (
           <del key={key} className="diff-del">
-            <span className="diff-marker">−</span>
             {segment.ledger}
           </del>
         );
@@ -62,16 +57,9 @@ function IncomingSide({ field }: { field: MandateFieldDiff }) {
       {fallbackSegments(field).map((segment, index) => {
         const key = `${index}-${segment.op}`;
         if (segment.op === 'equal') return <span key={key}>{segment.incoming}</span>;
-        if (segment.op === 'delete') {
-          return (
-            <span key={key} className="diff-gap">
-              ‸
-            </span>
-          );
-        }
+        if (segment.op === 'delete') return null;
         return (
           <ins key={key} className="diff-ins">
-            <span className="diff-marker">+</span>
             {segment.incoming}
           </ins>
         );
@@ -145,22 +133,14 @@ export function MandateDiff({ diff, revealed }: { diff: MandateDiffView; reveale
 
       <div className="diff-legend" aria-label="How to read the comparison" role="group">
         <span className="diff-legend__item">
-          <del className="diff-del">
-            <span className="diff-marker" aria-hidden="true">
-              −
-            </span>
-            12
-          </del>
-          <span>Struck through: on the ledger only</span>
+          <Icon name="minus" />
+          <del className="diff-del">12</del>
+          <span>Struck through (red): characters only on the ledger</span>
         </span>
         <span className="diff-legend__item">
-          <ins className="diff-ins">
-            <span className="diff-marker" aria-hidden="true">
-              +
-            </span>
-            34
-          </ins>
-          <span>Underlined: on the invoice only</span>
+          <Icon name="plus" />
+          <ins className="diff-ins">34</ins>
+          <span>Underlined (green): characters only on this invoice</span>
         </span>
         <span className="diff-legend__item">
           <Icon name={revealed ? 'eye' : 'lock'} />

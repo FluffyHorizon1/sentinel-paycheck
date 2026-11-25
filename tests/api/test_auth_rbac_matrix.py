@@ -186,3 +186,26 @@ def test_in_handler_stage_check_is_enforced_and_audited(app, login, clerk, appro
             "SELECT convert_from(payload, 'UTF8') AS p FROM audit_event WHERE action = 'access.denied'"
         ).fetchone()
     assert '"permission":"approval.stage2"' in denial["p"] and '"route":"/api/test-only/approve/{stage}"' in denial["p"]
+
+
+def test_password_route_needs_the_account_holder_guard():
+    """``POST /api/auth/password`` must be reachable both with account.self and in the forced-change stage."""
+    router = APIRouter()
+
+    @router.post("/api/auth/password", dependencies=[Depends(require_permission(Permission.ACCOUNT_SELF))])
+    def permission_only() -> None:
+        return None
+
+    with pytest.raises(ConfigurationError) as info:
+        verify_route_guards(_app_with(router))
+    assert "require_stage" in (info.value.detail or "")
+
+    from paycheck.api.deps import require_account_holder
+
+    good = APIRouter()
+
+    @good.post("/api/auth/password", dependencies=[Depends(require_account_holder)])
+    def account_holder() -> None:
+        return None
+
+    verify_route_guards(_app_with(good))

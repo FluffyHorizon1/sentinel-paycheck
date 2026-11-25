@@ -17,21 +17,14 @@ from typing import Any, Literal
 import numpy as np
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from paycheck.contracts import FEATURE_INDEX, FEATURE_NAMES, FeatureVector
+from paycheck.contracts import FEATURE_INDEX, FEATURE_NAMES, FEATURE_SPECS, FeatureVector
 from paycheck.interfaces import ModelOutput
 
 MODULE_NAME = "paycheck_tests_support"
 CORPUS_DIR = Path(__file__).resolve().parents[2] / "native" / "tests" / "corpus"
 CORPUS_NAMES = ("f0", "f1", "f2")
 
-BINARY = (
-    "spf_pass", "spf_fail", "dkim_present", "dkim_aligned_pass", "dmarc_pass", "dmarc_fail", "sender_domain_known",
-    "domain_age_unknown", "reply_to_mismatch", "return_path_mismatch", "display_name_spoof", "free_webmail_sender",
-    "bank_change_language", "email_missing", "pdf_active_content", "pdf_producer_changed", "pdf_metadata_anomaly",
-    "ocr_used", "iban_inconsistent", "vat_invalid", "vat_mismatch_ledger", "phone_mismatch", "bank_details_changed",
-    "no_active_mandate", "payee_seen_other_supplier", "amount_near_threshold", "round_amount", "invoice_number_anomaly",
-    "duplicate_suspect", "supplier_unmatched", "weekend", "off_hours",
-)
+BINARY = tuple(spec.name for spec in FEATURE_SPECS if spec.binary)  # 0/1 indicators, from the contract
 
 
 def load_by_path(name: str, path: Path) -> ModuleType:
@@ -58,7 +51,7 @@ def generic_dataset(n_rows: int, n_features: int, *, seed: int) -> tuple[np.ndar
 
 
 def fraud_dataset(n_rows: int, *, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    """Rows over the 47-feature serving schema with label driven by mandate-fraud indicators."""
+    """Rows over the serving schema (``FEATURE_NAMES``) with label driven by mandate-fraud indicators."""
     rng = np.random.default_rng(seed)
     x = rng.normal(size=(n_rows, len(FEATURE_NAMES)))
     for name in BINARY:

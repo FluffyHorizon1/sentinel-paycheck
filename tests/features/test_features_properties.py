@@ -11,7 +11,9 @@ from hypothesis import strategies as st
 
 from paycheck.banking import BankDetails
 from paycheck.contracts import (
+    DOCUMENT_RISK_FLAGS,
     FEATURE_NAMES,
+    FEATURE_SPECS,
     AuthResult,
     DkimSignatureOutcome,
     DmarcOutcome,
@@ -50,7 +52,10 @@ CONTINUOUS_BOUNDS: dict[str, tuple[float, float]] = {
     "hour_sin": (-1.0, 1.0),
     "hour_cos": (-1.0, 1.0),
 }
-BINARY = [name for name in FEATURE_NAMES if name not in CONTINUOUS_BOUNDS]
+# Which features are binary comes from the contract (FeatureSpec.binary); only the ranges of the
+# continuous ones are documented here, and the two must partition the schema exactly.
+BINARY = [spec.name for spec in FEATURE_SPECS if spec.binary]
+RISK_FLAGS = sorted(DOCUMENT_RISK_FLAGS)
 PROPERTY_SETTINGS = settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow], database=None)
 
 days = st.floats(min_value=-5000.0, max_value=5000.0, allow_nan=False, allow_infinity=False)
@@ -87,8 +92,11 @@ def prior_invoices(draw: st.DrawFn) -> tuple[PriorInvoice, ...]:
     )
 
 
-def _field(name: FieldName, value: str, confidence: float) -> ExtractedField:
-    return ExtractedField(name=name, value=value, raw=value, confidence=confidence, source="ocr")
+VALIDATION = st.sampled_from(["valid", "invalid", "unchecked"])
+
+
+def _field(name: FieldName, value: str, confidence: float, validation: str = "unchecked") -> ExtractedField:
+    return ExtractedField(name=name, value=value, raw=value, confidence=confidence, source="ocr", validation=validation)  # type: ignore[arg-type]
 
 
 @st.composite
@@ -104,11 +112,11 @@ def extractions(draw: st.DrawFn) -> ExtractionResult:
     if draw(st.booleans()):
         sort_code = draw(st.sampled_from([SORT_CODE, "12345", "", "40-11-62"]))
         account = draw(st.sampled_from([ACCOUNT, OTHER_ACCOUNT, "12"]))
-        fields[FieldName.SORT_CODE] = _field(FieldName.SORT_CODE, sort_code, draw(conf))
-        fields[FieldName.ACCOUNT_NUMBER] = _field(FieldName.ACCOUNT_NUMBER, account, draw(conf))
+        fields[FieldName.SORT_CODE] = _field(FieldName.SORT_CODE, sort_code, draw(conf), draw(VALIDATION))
+        fields[FieldName.ACCOUNT_NUMBER] = _field(FieldName.ACCOUNT_NUMBER, account, draw(conf), draw(VALIDATION))
     if draw(st.booleans()):
         iban = draw(st.sampled_from([IBAN, "DE89370400440532013000", "GB00XXXX"]))
-        fields[FieldName.IBAN] = _field(FieldName.IBAN, iban, draw(conf))
+        fields[FieldName.IBAN] = _field(FieldName.IBAN, iban, draw(conf), draw(VALIDATION))
     if draw(st.booleans()):
         vat = draw(st.sampled_from(["GB980780684", "GB123456789", "junk"]))
         fields[FieldName.VAT_NUMBER] = _field(FieldName.VAT_NUMBER, vat, draw(conf))
@@ -121,6 +129,7 @@ def extractions(draw: st.DrawFn) -> ExtractionResult:
             producer=draw(producers),
             creation_date=draw(st.one_of(st.none(), naive_or_aware)),
             mod_date=draw(st.one_of(st.none(), naive_or_aware)),
+            risk_flags=tuple(draw(st.lists(st.sampled_from(RISK_FLAGS), max_size=4, unique=True))),
         )
     return ExtractionResult(
         file_sha256="ef" * 32,
@@ -163,6 +172,7 @@ def provenances(draw: st.DrawFn) -> ProvenanceReport | None:
             result=draw(st.sampled_from(list(AuthResult))),
             record_found=draw(st.booleans()),
             policy=draw(st.one_of(st.none(), st.sampled_from(list(DmarcPolicy)))),
+            effective_policy=draw(st.one_of(st.none(), st.sampled_from(list(DmarcPolicy)))),
             pct=draw(st.integers(-50, 300)),
             dkim_aligned=draw(st.booleans()),
         ),
@@ -208,6 +218,11 @@ contexts = st.builds(
 )
 
 
+def test_binary_flags_and_ranges_partition_the_schema():
+    assert set(BINARY) | set(CONTINUOUS_BOUNDS) == set(FEATURE_NAMES)
+    assert not set(BINARY) & set(CONTINUOUS_BOUNDS)
+
+
 @PROPERTY_SETTINGS
 @given(provenance=provenances(), extraction=extractions(), history=histories(), context=contexts)
 def test_features_are_finite_and_within_documented_ranges(provenance, extraction, history, context):
@@ -225,6 +240,11 @@ def test_features_are_finite_and_within_documented_ranges(provenance, extraction
     assert not (values["spf_pass"] and values["spf_fail"])
     assert not (values["dmarc_pass"] and values["dmarc_fail"])
     assert not (values["bank_details_changed"] and values["no_active_mandate"])
+    if extraction.bank_details().is_empty():  # an unusable payee is never "changed" - it is invalid instead
+        assert values["bank_details_changed"] == 0.0
+        assert values["bank_details_invalid"] == float(
+            any(name in extraction.fields for name in (FieldName.SORT_CODE, FieldName.ACCOUNT_NUMBER, FieldName.IBAN))
+        )
 
 
 @PROPERTY_SETTINGS

@@ -22,7 +22,9 @@ Strings
     ISO-8601 timestamps never contain spaces, whereas names, addresses and free-text notes nearly always do;
   * rejected if they contain anything shaped like UK bank details (6-digit or ``12-34-56`` sort code, 8-digit
     account number, an IBAN by structure/length or MOD-97), a payment card number (13-19 digits, Luhn-valid),
-    an e-mail address or a telephone number. UUIDs, lower-case hexadecimal digests (16-128 characters) and
+    an e-mail address, a telephone number or a full IP address (an online identifier under UK GDPR; a network
+    with a prefix of at most /24 for IPv4 or /64 for IPv6 - as written by
+    :func:`paycheck.auth.network.network_label` - is accepted). UUIDs, lower-case hexadecimal digests (16-128 characters) and
     ISO-8601 timestamps are recognised first and exempted (they are pseudonymous identifiers, and microsecond
     timestamps would otherwise look like sort codes) - except that a lower-case IBAN with an all-digit BBAN, which
     is also valid hex, is still caught; an 8-digit run that is a calendar date ``YYYYMMDD`` (1970-2099, e.g. in a model id such as
@@ -37,6 +39,7 @@ docs/specs/API.md cover that gap.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Mapping
 from datetime import date
@@ -75,6 +78,10 @@ _IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"(?<!\d)(?:\+\d{7,15}|00\d{7,15}|0\d{9,10})(?!\d)")
 _CARD = re.compile(r"(?<!\d)\d{13,19}(?!\d)")
+_IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}))?(?![\d.])")
+_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?:/(\d{1,3}))?(?![0-9A-Fa-f:])")
+MAX_IPV4_NETWORK_PREFIX = 24
+MAX_IPV6_NETWORK_PREFIX = 64
 
 
 def _is_calendar_date(digits: str) -> bool:
@@ -112,6 +119,27 @@ def _lowercase_numeric_iban(value: str) -> bool:
     return expected == len(value) and value[2:].isdigit() and normalise_iban(value) is not None
 
 
+def _contains_ip_address(value: str) -> bool:
+    """A full IPv4/IPv6 address (or an over-specific network) anywhere in ``value``."""
+    for match in _IPV4.finditer(value):
+        try:
+            ipaddress.IPv4Address(match.group(1))
+        except ValueError:
+            continue
+        prefix = match.group(2)
+        if prefix is None or int(prefix) > MAX_IPV4_NETWORK_PREFIX:
+            return True
+    for match in _IPV6.finditer(value):
+        try:
+            ipaddress.IPv6Address(match.group(1))
+        except ValueError:
+            continue  # e.g. key fingerprints "abcd:ef01:2345:6789" or clock times are not addresses
+        prefix = match.group(2)
+        if prefix is None or int(prefix) > MAX_IPV6_NETWORK_PREFIX:
+            return True
+    return False
+
+
 def personal_data_finding(value: str) -> str | None:
     """Return a short reason if ``value`` looks like personal or bank data, else ``None``."""
     if _UUID.fullmatch(value) or _ISO_TIMESTAMP.fullmatch(value):
@@ -133,6 +161,8 @@ def personal_data_finding(value: str) -> str | None:
         return "e-mail-like value"
     if _PHONE.search(value):
         return "telephone-number-like value"
+    if _contains_ip_address(value):
+        return "IP-address-like value"
     return None
 
 

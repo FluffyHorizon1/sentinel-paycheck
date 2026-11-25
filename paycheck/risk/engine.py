@@ -18,7 +18,18 @@ Combination (all scores are integers 0..100)
 * reasons: rule reasons (highest floor first), then model reasons (ML_HIGH_RISK first when the model
   alone reaches the hold or acknowledgement level, then the top Saabas reasons, skipping codes a rule
   already explains), then the anomaly reason;
-* ``model is None``: ``scorer="rules-only"``, ``ml_probability=None`` and the score is the rule floor.
+* ``model is None``: ``scorer="rules-only"``, ``ml_probability``, ``ml_score`` and
+  ``hold_threshold_applied`` are ``None`` and the score is the rule floor;
+* the assessment records ``ml_score`` and ``hold_threshold_applied`` (the threshold that decided the ML
+  hold), so an auditor can re-derive ``hold_required`` from the stored assessment alone.
+
+``ReasonDetail.contribution`` by source
+---------------------------------------
+* ``rule``: the rule floor / 100;
+* ``model``: the summed signed Saabas contribution of the reason's features, in the classifier's space
+  (probability for rf, log-odds for gb); for ``ML_HIGH_RISK`` it is the calibrated probability itself;
+* ``anomaly`` (``ANOMALY_OUTLIER``): the anomaly score in [0, 1].
+The ``(code, source)`` pairs of one assessment are unique (the persistence layer keys on them).
 
 Invalid inputs (wrong feature schema, a threshold outside 0..100, a model output outside [0, 1]) raise
 instead of producing a weaker assessment: a failed analysis leaves the invoice un-payable (fail closed).
@@ -90,6 +101,8 @@ def assess(features: FeatureVector, model: LoadedModel | None, *, default_hold_t
             anomaly_score=None,
             anomaly_flag=False,
             rule_floor=rule_floor,
+            ml_score=None,
+            hold_threshold_applied=None,
             hold_required=rule_hold,
             rule_hits=hits,
             reasons=tuple(reasons),
@@ -145,6 +158,8 @@ def assess(features: FeatureVector, model: LoadedModel | None, *, default_hold_t
         anomaly_score=anomaly_score,
         anomaly_flag=anomaly_flag,
         rule_floor=rule_floor,
+        ml_score=ml_score,
+        hold_threshold_applied=hold_threshold,
         hold_required=hold,
         rule_hits=hits,
         reasons=tuple(reasons),

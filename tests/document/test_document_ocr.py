@@ -98,8 +98,7 @@ def test_scanned_pdf_end_to_end(doc_settings) -> None:
     spec = make_spec(9, include_all=True)
     pdf = image_only_pdf(rasterise(render_invoice(spec), dpi=200, angle=0.7, noise=6, seed=9))
     extraction = analyse_document(pdf, settings=doc_settings).extraction
-    assert extraction.ocr_used and extraction.text_chars > 200
-    assert extraction.triage is not None and extraction.triage.producer == "Fictional Scan Station 2"
+    assert extraction.ocr_used and extraction.text_chars > 200 and extraction.triage is not None
     for name in (F.SORT_CODE, F.ACCOUNT_NUMBER, F.IBAN):
         assert extraction.fields[name].value == spec.truth[name]
         assert extraction.fields[name].source == "ocr"

@@ -12,10 +12,24 @@ import logging
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from provenance_testkit import NOW, analyse, genuine_message
+from provenance_testkit import (
+    NOW,
+    SEALER,
+    acme_zone,
+    analyse,
+    build_message,
+    genuine_message,
+    resolver,
+    rsa_key,
+    rsa_txt,
+    sealed_delivery,
+    sealer_zone,
+    sign,
+)
 
 from paycheck.contracts import ProvenanceReport
 from paycheck.errors import PayloadTooLarge
+from paycheck.provenance.arc import verify_arc
 from paycheck.provenance.authres import parse_authentication_results
 from paycheck.provenance.dmarc import parse_record as parse_dmarc
 from paycheck.provenance.dns import FixtureResolver
@@ -105,6 +119,41 @@ def _mutate(raw: bytes, ops: list[tuple[str, float, bytes]]) -> bytes:
 @given(ops=st.lists(mutation, min_size=1, max_size=6))
 def test_mutated_valid_emails_never_raise(ops: list[tuple[str, float, bytes]], guard_log: pytest.LogCaptureFixture) -> None:
     _assert_valid(analyse(_mutate(GENUINE, ops), GENUINE_ZONE), guard_log)
+
+
+SEALED = sealed_delivery(sign(build_message(), key=rsa_key(2048)), key=rsa_key(2048, "sealer"))
+SEALED_ZONE = resolver({**acme_zone(rsa_txt(rsa_key(2048))), **sealer_zone(rsa_key(2048, "sealer"))})
+ARC_HOSTILE = [
+    b" i=", b"i=1;", b"i=2;", b"i=51;", b"i=0;", b"cv=pass", b"cv=fail", b"; h=from", b"; bh=AAAA", b"a=ed25519-sha256",
+    b"policy.iprev=198.51.100.1", b"smtp.remote-ip=", b"[203.0.113.66]", b"smtp.mailfrom=x@evil.example",
+    b"ARC-Seal: i=1; cv=none; a=rsa-sha256; d=harbourside-accounts.example; s=arc2026; b=AAAA\r\n",
+    b"ARC-Message-Signature: i=1; a=rsa-sha256; d=harbourside-accounts.example; s=x; h=from; bh=AAAA; b=AAAA\r\n",
+    b"ARC-Authentication-Results: i=1; mx.harbourside-accounts.example; iprev=pass policy.iprev=192.0.2.66\r\n",
+]  # fmt: skip
+arc_mutation = st.tuples(
+    st.sampled_from(["insert", "replace", "delete", "duplicate_line", "truncate"]),
+    st.floats(min_value=0.0, max_value=1.0, allow_nan=False),
+    st.sampled_from(ARC_HOSTILE + HOSTILE) | st.binary(min_size=1, max_size=8),
+)
+
+
+@FUZZ
+@given(ops=st.lists(arc_mutation, min_size=1, max_size=4))
+def test_mutated_sealed_emails_never_raise_or_unbind(
+    ops: list[tuple[str, float, bytes]], guard_log: pytest.LogCaptureFixture
+) -> None:
+    report = analyse(_mutate(SEALED, ops), SEALED_ZONE, arc_trusted_sealers=(SEALER,), provenance_trust_mode="arc-required")
+    _assert_valid(report, guard_log)
+    if report.headers.boundary_trust == "sealed":  # no mutation may make SPF use an address other than the sealed one
+        assert report.spf.client_ip == "192.0.2.10"
+    else:
+        assert report.spf.client_ip is None
+
+
+@FUZZ
+@given(data=st.binary(max_size=2048), prefix=st.sampled_from(ARC_HOSTILE))
+def test_arc_validator_is_total(data: bytes, prefix: bytes) -> None:
+    assert verify_arc(prefix + data, SEALED_ZONE, now=NOW).status in ("none", "fail", "pass")
 
 
 header_text = st.text(alphabet=st.characters(codec="utf-8", exclude_categories=("Cs",)), max_size=300) | st.builds(

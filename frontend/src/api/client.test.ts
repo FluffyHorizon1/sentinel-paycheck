@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiPath, browserTransport, requestJson, requestVoid, safeFilename, setCsrfToken, setTransport, subscribeApiEvents, uuidSegment } from './client';
 import type { ApiEvent, Transport } from './client';
+import { errorMessage } from '../lib/errors';
 import { api } from './endpoints';
 
 interface Captured {
@@ -79,6 +80,22 @@ describe('API client', () => {
     const failure = (await requestJson('GET', '/api/invoices').catch((e: unknown) => e)) as ApiError;
     expect(failure.code).toBe('INTERNAL_ERROR');
     expect(failure.message).not.toContain('<html>');
+  });
+
+  it('maps a body-less 405 to METHOD_NOT_ALLOWED with an actionable message', async () => {
+    setTransport(stubTransport(() => new Response(null, { status: 405 })).transport);
+    const failure = (await requestVoid('POST', '/api/invoices').catch((e: unknown) => e)) as ApiError;
+    expect(failure.code).toBe('METHOD_NOT_ALLOWED');
+    expect(errorMessage(failure)).toMatch(/not available in this version of PayCheck\. Reload the page/);
+  });
+
+  it('treats PASSWORD_CHANGE_REQUIRED like MFA_REQUIRED: re-read the session rather than sign out', async () => {
+    const events: ApiEvent['type'][] = [];
+    const unsubscribe = subscribeApiEvents((event) => events.push(event.type));
+    setTransport(stubTransport(json(403, { error: { code: 'PASSWORD_CHANGE_REQUIRED', message: 'You must change your password before continuing.', request_id: 'r-9' } })).transport);
+    await requestJson('GET', '/api/invoices').catch(() => undefined);
+    expect(events).toEqual(['mfa-required']);
+    unsubscribe();
   });
 
   it('turns network failures into a friendly NETWORK_ERROR', async () => {

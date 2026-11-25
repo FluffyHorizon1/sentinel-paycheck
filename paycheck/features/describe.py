@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping
 
-from paycheck.contracts import FEATURE_INDEX
+from paycheck.contracts import FEATURE_SPECS
 from paycheck.features.builder import NO_MANDATE_CHANGE_DAYS
 from paycheck.features.history import MAX_DAYS, clamp
 
@@ -81,6 +81,15 @@ _BINARY: Mapping[str, tuple[str, str]] = {
     "phone_mismatch": (
         "The invoice prints phone numbers, none of which is on file. Never call them to verify bank details.",
         "Printed phone numbers match the ledger (or none to compare).",
+    ),
+    "pdf_visual_mismatch": (
+        "The PDF's text layer contradicts what is visible on the page (hidden, overprinted or substituted "
+        "text). Check the details against the page image, not copied text.",
+        "The PDF's text layer matches the visible page (or no visual check applied).",
+    ),
+    "bank_details_invalid": (
+        "Bank details are printed but fail validation, so the payee cannot be checked against the verified mandate.",
+        "Printed bank details are valid (or none were printed).",
     ),
     "bank_details_changed": (
         "The payee bank details differ from the verified mandate on file.",
@@ -258,7 +267,12 @@ _RANGES: Mapping[str, tuple[float, float]] = {
     "hour_cos": (-1.0, 1.0),
 }
 
-if (_BINARY.keys() | _CONTINUOUS.keys()) != FEATURE_INDEX.keys() or _BINARY.keys() & _CONTINUOUS.keys():
+# FeatureSpec.binary decides how a value is rendered: binary features get a present/absent sentence,
+# the others a value-dependent template. The tables must partition the schema accordingly.
+_SPECS = {spec.name: spec for spec in FEATURE_SPECS}
+if _BINARY.keys() != {s.name for s in FEATURE_SPECS if s.binary} or _CONTINUOUS.keys() != {
+    s.name for s in FEATURE_SPECS if not s.binary
+}:
     raise RuntimeError("describe_feature templates out of sync with FEATURE_SPECS")
 if _RANGES.keys() != _CONTINUOUS.keys():
     raise RuntimeError("describe_feature ranges out of sync with the continuous templates")
@@ -269,12 +283,13 @@ def describe_feature(name: str, value: float) -> str:
 
     Raises ``KeyError`` for an unknown feature and ``ValueError`` for a non-finite value.
     """
-    if name not in FEATURE_INDEX:
+    spec = _SPECS.get(name)
+    if spec is None:
         raise KeyError(f"unknown feature {name!r}")
     if not math.isfinite(value):
         raise ValueError("feature value must be finite")
-    binary = _BINARY.get(name)
-    if binary is not None:
-        return binary[0] if value >= 0.5 else binary[1]
+    if spec.binary:
+        present, absent = _BINARY[name]
+        return present if value >= 0.5 else absent
     low, high = _RANGES[name]
     return _CONTINUOUS[name](clamp(float(value), low, high))

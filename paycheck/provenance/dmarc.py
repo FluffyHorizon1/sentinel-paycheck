@@ -43,6 +43,8 @@ class DmarcRecord:
 
 @dataclass(frozen=True, slots=True)
 class DmarcEvaluation:
+    """Evaluation result; ``record_domain`` and ``effective_policy`` mirror the same fields of ``outcome``."""
+
     outcome: DmarcOutcome
     record_domain: str | None  # where the applied record was found
     effective_policy: DmarcPolicy | None  # sp for a subdomain covered by the org record, else p
@@ -142,19 +144,24 @@ def evaluate_dmarc(
     else:
         result = AuthResult.PASS if (spf_aligned or dkim_aligned) else AuthResult.FAIL
     effective: DmarcPolicy | None = None
+    record_domain = found_at if record is not None else None
     if record is not None:
-        effective = record.subdomain_policy or record.policy if found_at != from_domain else record.policy
+        # RFC 7489 s6.3 / s6.6.3: a record found at the Organizational Domain governs a subdomain From with
+        # sp= (falling back to p= when sp= is absent); a record at the From domain itself applies p=.
+        effective = (record.subdomain_policy or record.policy) if found_at != from_domain else record.policy
     outcome = DmarcOutcome(
         result=result,
         from_domain=from_domain,
         org_domain=org,
         record_found=record is not None,
+        record_domain=record_domain,
         policy=record.policy if record else None,
         subdomain_policy=record.subdomain_policy if record else None,
+        effective_policy=effective,
         pct=record.pct if record else 100,
         spf_alignment=aspf,
         dkim_alignment=adkim,
         spf_aligned=spf_aligned,
         dkim_aligned=dkim_aligned,
     )
-    return DmarcEvaluation(outcome, found_at if record is not None else None, effective)
+    return DmarcEvaluation(outcome, record_domain, effective)

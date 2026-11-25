@@ -65,12 +65,18 @@ def test_invariants(fv, model, default_threshold) -> None:
     rule_floors = [r.contribution for r in a.reasons if r.source == "rule"]
     assert rule_floors == sorted(rule_floors, reverse=True)
     assert assess(fv, model, default_hold_threshold=default_threshold) == a  # deterministic
+    pairs = [(r.code, r.source) for r in a.reasons]
+    assert len(pairs) == len(set(pairs))  # persistence keys on (assessment, code, source)
     if model is None:
         assert a.scorer == "rules-only" and a.ml_probability is None and a.contributions == {}
         assert a.score == a.rule_floor and a.anomaly_score is None and not a.anomaly_flag
+        assert a.ml_score is None and a.hold_threshold_applied is None
         assert a.hold_required == any(h.hold for h in a.rule_hits)
     else:
         ml_score = round(100 * model.probability)
+        assert a.ml_score == ml_score and a.hold_threshold_applied == model.hold_threshold
+        # the stored assessment alone is enough to re-derive the hold decision
+        assert a.hold_required == (any(h.hold for h in a.rule_hits) or a.ml_score >= a.hold_threshold_applied)
         anomaly_flag = (model.anomaly_score is not None and model.anomaly_threshold is not None
                         and model.anomaly_score >= model.anomaly_threshold)
         assert a.anomaly_flag == anomaly_flag
@@ -122,6 +128,15 @@ def test_ml_cannot_lower_rule_floor_or_cancel_hold() -> None:
     fv = support.vector(payee_seen_other_supplier=1)
     a = assess(fv, support.StubModel(probability=0.0, anomaly_score=0.0), default_hold_threshold=60)
     assert a.score == 95 and a.band.value == "CRITICAL" and a.hold_required and a.ml_probability == 0.0
+    assert a.ml_score == 0
+
+
+def test_new_document_rules_through_the_engine() -> None:
+    a = assess(support.vector(pdf_visual_mismatch=1), support.StubModel(probability=0.02), default_hold_threshold=60)
+    assert a.score == 85 and a.band.value == "CRITICAL" and a.hold_required
+    assert a.acknowledgements_required == (ReasonCode.PDF_VISUAL_MISMATCH,)
+    b = assess(support.vector(bank_details_invalid=1), None, default_hold_threshold=60)
+    assert b.score == 70 and b.hold_required and b.acknowledgements_required == (ReasonCode.BANK_DETAILS_INVALID,)
 
 
 def test_model_alone_can_hold_and_require_acknowledgement() -> None:
@@ -150,8 +165,10 @@ def test_rounding_and_threshold_edges() -> None:
 def test_model_without_threshold_uses_default() -> None:
     model = support.StubModel(probability=0.62)
     model.hold_threshold = None  # type: ignore[assignment]
-    assert assess(support.vector(), model, default_hold_threshold=60).hold_required
-    assert not assess(support.vector(), model, default_hold_threshold=70).hold_required
+    held = assess(support.vector(), model, default_hold_threshold=60)
+    assert held.hold_required and held.hold_threshold_applied == 60 and held.ml_score == 62
+    released = assess(support.vector(), model, default_hold_threshold=70)
+    assert not released.hold_required and released.hold_threshold_applied == 70
 
 
 def test_anomaly_flag_floor_and_reason() -> None:

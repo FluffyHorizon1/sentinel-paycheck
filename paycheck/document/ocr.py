@@ -20,10 +20,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+import os
 import re
 import shutil
 import statistics
+import tempfile
 import time
 from collections.abc import Sequence
 from functools import cache
@@ -102,13 +105,22 @@ def deskew(gray: Image.Image) -> tuple[Image.Image, float]:
 
 
 def _run(image: Image.Image, config: str, deadline: float) -> dict[str, list[Any]]:
+    """Run tesseract on ``image`` via an uncompressed netpbm file in the (private) temp directory.
+
+    pytesseract would otherwise PNG-encode every page (~0.3 s for an A4 page at 200 DPI); PGM/PPM writing is
+    a memory copy. The file is removed afterwards; in the sandbox TMPDIR is the worker's private 0700 directory.
+    """
     engine = _engine()
     remaining = deadline - time.monotonic()
     if remaining < 0.5:
         raise OcrBudgetExceeded("no time left for OCR")
+    picture = image if image.mode in ("L", "RGB", "1") else image.convert("RGB")
+    with tempfile.NamedTemporaryFile(prefix="ocr-", suffix=".pnm", delete=False) as handle:
+        path = handle.name
+        picture.save(handle, format="PPM")
     try:
         result: dict[str, list[Any]] = engine.image_to_data(
-            image, lang="eng", config=config, output_type=engine.Output.DICT, timeout=remaining
+            path, lang="eng", config=config, output_type=engine.Output.DICT, timeout=max(0.5, deadline - time.monotonic())
         )
     except RuntimeError as exc:  # pytesseract raises RuntimeError("Tesseract process timeout")
         if "timeout" in str(exc).lower():
@@ -116,6 +128,9 @@ def _run(image: Image.Image, config: str, deadline: float) -> dict[str, list[Any
         raise OcrFailed(type(exc).__name__) from exc
     except engine.TesseractError as exc:
         raise OcrFailed("tesseract error") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
     return result
 
 
@@ -162,6 +177,21 @@ def ocr_page(image: Image.Image, *, index: int, deadline: float) -> tuple[PageTe
     mean = statistics.fmean(w.conf for w in words) if words else None
     page = PageText(index=index, width=gray.width, height=gray.height, words=tuple(words), source="ocr", ocr_confidence=mean)
     return page, angle
+
+
+LINE_CONFIG: Final = "--oem 1 --psm 7"
+
+
+def ocr_line(image: Image.Image, *, deadline: float) -> tuple[str, float]:
+    """OCR one single-line crop (``--psm 7``) with a white margin; returns text and geometric-mean confidence."""
+    from PIL import Image as PILImage
+
+    pad = 24
+    canvas = PILImage.new("L", (image.width + 2 * pad, image.height + 2 * pad), 255)
+    canvas.paste(image.convert("L"), (pad, pad))
+    words = sorted((w for w, _, _ in _words(_run(canvas, LINE_CONFIG, deadline))), key=lambda w: w.x0)
+    conf = math.exp(sum(math.log(max(w.conf, 1e-4)) for w in words) / len(words)) if words else 0.0
+    return " ".join(w.text for w in words), conf
 
 
 def ocr_crops(crops: Sequence[Image.Image], *, deadline: float) -> list[tuple[str, float]]:

@@ -32,7 +32,7 @@ import type {
   SupplierDetail,
   SupplierSummary,
 } from '../api/types';
-import { diffChars } from '../lib/diff';
+import { alignedSegments } from '../lib/diff';
 import { appendAudit, buildFields, createDatabase, HOLD_THRESHOLD, IDS, MODEL_ID, printedValues, ref, riskView } from './data';
 import type { MockDatabase, MockInvoice, MockMandate, MockSupplier, MockUser } from './data';
 import { renderPageSvg, svgDataUrl } from './pageImage';
@@ -45,6 +45,8 @@ export interface MockServerOptions {
   latencyMs?: number;
   /** Reveal window returned by `/reveal` (seconds). */
   revealSeconds?: number;
+  /** How far the server's clock is ahead of the browser's (ms): exercises the Date-header correction. */
+  serverClockSkewMs?: number;
 }
 
 interface Session {
@@ -55,10 +57,16 @@ interface Session {
   createdAt: number;
   reveals: number[];
   enrolmentSecret: string | null;
+  /** The second factor was verified in this session (SessionContext.mfa_completed on the server). */
+  mfaCompleted: boolean;
+  /** Invoice id -> end of its active reveal window (server clock), which gates `?view=revealed` pages. */
+  revealWindows: Map<string, number>;
 }
 
 const IDLE_MS = 15 * 60 * 1000;
 const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
+/** Settings.session_pre_mfa_minutes: a session that has not completed MFA dies this long after login. */
+const PRE_MFA_MS = 15 * 60 * 1000;
 const MAX_DOCUMENT = 10 * 1024 * 1024;
 const MAX_EMAIL = 2 * 1024 * 1024;
 
@@ -96,7 +104,11 @@ interface Context {
   user: MockUser | null;
 }
 
-type Access = 'public' | 'session' | 'stage:mfa_enrolment' | 'stage:password_verified' | 'any' | readonly Role[];
+/**
+ * `session`: any signed-in stage. `account`: the password change, reachable when fully verified and in
+ * `password_change_required` (the only other request that stage allows). `any`: fully verified, any role.
+ */
+type Access = 'public' | 'session' | 'account' | 'stage:mfa_enrolment' | 'stage:password_verified' | 'any' | readonly Role[];
 interface Result {
   status: number;
   body?: unknown;
@@ -141,7 +153,8 @@ export function createMockServer(options: MockServerOptions = {}) {
   const revealSeconds = options.revealSeconds ?? 120;
   const random = prng(7);
 
-  const now = () => Date.now();
+  const skew = options.serverClockSkewMs ?? 0;
+  const now = () => Date.now() + skew;
   const iso = (ms = now()) => new Date(ms).toISOString();
   const findUser = (id: string) => db.users.find((u) => u.id === id) ?? null;
   const findSupplier = (id: string | null) => (id ? (db.suppliers.find((s) => s.id === id) ?? null) : null);
@@ -162,28 +175,51 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (!session) return { stage: 'anonymous', user: null, csrf_token: null, idle_expires_at: null, absolute_expires_at: null };
     const user = findUser(session.userId);
     if (!user) return { stage: 'anonymous', user: null, csrf_token: null, idle_expires_at: null, absolute_expires_at: null };
+    // As SessionManager._idle_deadline: capped by the absolute limit and, before MFA, by the pre-MFA limit.
+    const absolute = session.createdAt + ABSOLUTE_MS;
+    let idle = Math.min(session.lastSeen + IDLE_MS, absolute);
+    if (session.stage !== 'mfa_verified') idle = Math.min(idle, session.createdAt + PRE_MFA_MS);
     return {
       stage: session.stage,
       user: { id: user.id, username: user.username, display_name: user.display_name, roles: [...user.roles] },
       csrf_token: session.csrf,
-      idle_expires_at: iso(session.lastSeen + IDLE_MS),
-      absolute_expires_at: iso(session.createdAt + ABSOLUTE_MS),
+      idle_expires_at: iso(idle),
+      absolute_expires_at: iso(absolute),
     };
   }
 
   function liveSession(): Session | null {
     if (!session) return null;
     const t = now();
-    if (t - session.lastSeen > IDLE_MS || t - session.createdAt > ABSOLUTE_MS) {
+    const preMfaExpired = session.stage !== 'mfa_verified' && t - session.createdAt >= PRE_MFA_MS;
+    if (t - session.lastSeen > IDLE_MS || t - session.createdAt > ABSOLUTE_MS || preMfaExpired) {
       session = null;
       return null;
     }
     return session;
   }
 
-  function startSession(user: MockUser, stage: SessionStage) {
+  function startSession(user: MockUser, stage: SessionStage, mfaCompleted = session?.mfaCompleted ?? false) {
     // A fresh token and CSRF secret on every privilege change (session-fixation defence).
-    session = { stage, userId: user.id, csrf: hexFrom(random, 32), lastSeen: now(), createdAt: session?.createdAt ?? now(), reveals: [], enrolmentSecret: session?.enrolmentSecret ?? null };
+    session = {
+      stage, userId: user.id, csrf: hexFrom(random, 32), lastSeen: now(), createdAt: session?.createdAt ?? now(), reveals: [],
+      enrolmentSecret: session?.enrolmentSecret ?? null, mfaCompleted, revealWindows: new Map(),
+    };
+  }
+
+  /**
+   * As Authenticator._login_stage: a confirmed authenticator is always asked for first, even when the
+   * password must be changed, so a holder of only an administrator-set password can never set the
+   * account's password; an account without one changes its password before enrolling.
+   */
+  function loginStage(user: MockUser): SessionStage {
+    if (user.mfa_enrolled) return 'password_verified';
+    return user.must_change_password ? 'password_change_required' : 'mfa_enrolment';
+  }
+
+  /** After the second factor: on to the forced change if it is still pending (fail closed), else done. */
+  function afterSecondFactor(user: MockUser): SessionStage {
+    return user.must_change_password ? 'password_change_required' : 'mfa_verified';
   }
 
   function consumeTotp(user: MockUser, code: unknown): void {
@@ -221,7 +257,7 @@ export function createMockServer(options: MockServerOptions = {}) {
       const rawL = ledger?.[name] ?? null;
       const rawI = invoice.incoming?.[name] ?? null;
       const equal = rawL !== null && rawI !== null && rawL.toUpperCase() === rawI.toUpperCase();
-      return { field: name, ledger: l, incoming: i, equal, segments: l !== null && i !== null ? diffChars(l, i) : [] };
+      return { field: name, ledger: l, incoming: i, equal, segments: l !== null && i !== null ? alignedSegments(l, i) : [] };
     });
     return { changed: bankChanged(invoice), ledger: lv, incoming: iv, fields, ledger_mandate_since: mandate?.activated_at ?? null };
   }
@@ -340,6 +376,8 @@ export function createMockServer(options: MockServerOptions = {}) {
           proposed_by: m.proposed_by,
           proposed_by_id: m.proposed_by_id,
           activated_at: m.activated_at,
+          activated_by: m.activated_at ? (m.activated_by ?? null) : null,
+          superseded_at: m.superseded_at ?? null,
         })),
     };
   }
@@ -433,7 +471,7 @@ export function createMockServer(options: MockServerOptions = {}) {
     }
     user.failed_logins = 0;
     session = null;
-    const stage: SessionStage = user.mfa_enrolled ? 'password_verified' : 'mfa_enrolment';
+    const stage = loginStage(user);
     startSession(user, stage);
     audit(user, 'auth.login.succeeded', 'session', null, { next: stage });
     return ok(sessionInfo());
@@ -453,7 +491,7 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (!user) throw errors.unauthenticated();
     consumeTotp(user, body['code']);
     user.mfa_enrolled = true;
-    startSession(user, 'mfa_verified');
+    startSession(user, afterSecondFactor(user), true);
     audit(user, 'auth.mfa.enrolled', 'user', user.id);
     return ok(sessionInfo());
   });
@@ -466,7 +504,7 @@ export function createMockServer(options: MockServerOptions = {}) {
       audit(user, 'auth.mfa.failed', 'session', null);
       throw error;
     }
-    startSession(user, 'mfa_verified');
+    startSession(user, afterSecondFactor(user), true);
     audit(user, 'auth.mfa.verified', 'session', null, { method: 'totp' });
     return ok(sessionInfo());
   });
@@ -477,13 +515,31 @@ export function createMockServer(options: MockServerOptions = {}) {
     return { status: 204 };
   });
 
-  on('POST', '/api/auth/password', 'any', ({ user, body }) => {
-    if (!user) throw errors.unauthenticated();
-    if (body['current_password'] !== user.password) throw errors.invalidCredentials();
+  on('POST', '/api/auth/password', 'account', ({ user, session: s, body }) => {
+    if (!user || !s) throw errors.unauthenticated();
+    const current = str(body['current_password']) ?? '';
     const next = str(body['new_password']) ?? '';
-    if (next.length < 1 || next.length > 1024) throw errors.invalid('The new password is not acceptable.');
+    // Policy first (as the server does), so a policy failure never counts towards the lockout.
+    const length = Array.from(next.normalize('NFKC')).length;
+    if (length < 12) throw errors.invalid('The new password must be at least 12 characters long.');
+    if (length > 1024) throw errors.invalid('The new password must be at most 1024 characters long.');
+    if (next.toLowerCase().includes(user.username) || next.toLowerCase().includes('paycheck')) {
+      throw errors.invalid('The new password must not contain your username or the service name.');
+    }
+    if (next.normalize('NFKC') === current.normalize('NFKC')) throw errors.invalid('The new password must differ from the current password.');
+    // A forced change before the second factor is allowed only for an account with no authenticator yet.
+    if (!s.mfaCompleted && user.mfa_enrolled) throw errors.mfaRequired();
+    if (current !== user.password) {
+      audit(user, 'auth.password.change_failed', 'user', user.id, { reason: 'bad_password' });
+      throw errors.invalidCredentials();
+    }
     user.password = next;
-    audit(user, 'auth.password.changed', 'user', user.id);
+    const forced = user.must_change_password;
+    user.must_change_password = false;
+    // The server rotates the session (new token and CSRF secret): fully verified once the second factor
+    // is done, otherwise on to enrolment. The client must re-read GET /auth/session for the CSRF token.
+    startSession(user, s.mfaCompleted ? 'mfa_verified' : 'mfa_enrolment');
+    audit(user, 'auth.password.changed', 'user', user.id, { forced });
     return { status: 204 };
   });
 
@@ -530,8 +586,8 @@ export function createMockServer(options: MockServerOptions = {}) {
       hold_required: failed, uploaded_by: ref(user), submitted_at: iso(),
       document: failed ? null : { sha256: hexFrom(random, 64), media_type: kind === 'pdf' ? 'application/pdf' : `image/${kind}`, size_bytes: document.size, page_count: 1, ocr_used: ocr, producer: kind === 'pdf' ? 'Xero' : null, incremental_updates: 0, active_content: false, risk_flags: [] },
       email: email instanceof Blob
-        ? { present: true, from_address: 'accounts@acme-supplies.co.uk', from_display_name: 'Acme Supplies Accounts', from_domain: 'acme-supplies.co.uk', reply_to_domain: null, return_path_domain: 'acme-supplies.co.uk', spf: 'pass', dkim: 'pass', dkim_domain: 'acme-supplies.co.uk', dmarc: 'pass', dmarc_policy: 'reject', lookalike: null, domain_age_days: 5500, findings: [] }
-        : { present: false, from_address: null, from_display_name: null, from_domain: null, reply_to_domain: null, return_path_domain: null, spf: null, dkim: null, dkim_domain: null, dmarc: null, dmarc_policy: null, lookalike: null, domain_age_days: null, findings: ['EMAIL_MISSING'] },
+        ? { present: true, from_address: 'accounts@acme-supplies.co.uk', from_display_name: 'Acme Supplies Accounts', from_domain: 'acme-supplies.co.uk', reply_to_domain: null, return_path_domain: 'acme-supplies.co.uk', spf: 'pass', dkim: 'pass', dkim_domain: 'acme-supplies.co.uk', dmarc: 'pass', dmarc_policy: 'reject', lookalike: null, domain_age_days: 5500, findings: [], boundary_trust: 'uploaded' }
+        : { boundary_trust: null, present: false, from_address: null, from_display_name: null, from_domain: null, reply_to_domain: null, return_path_domain: null, spf: null, dkim: null, dkim_domain: null, dmarc: null, dmarc_policy: null, lookalike: null, domain_age_days: null, findings: ['EMAIL_MISSING'] },
       fields: failed ? [] : buildFields({ supplierName: 'Acme Office Supplies Ltd', number: `ACM-${n}`, date, due: new Date(now() + 30 * 86_400_000).toISOString().slice(0, 10), amount, vat: 'GB980780684', bank: ledger, phone: '+441174960101', source: ocr ? 'ocr' : 'text-layer', ...(ocr ? { low: { account_number: 0.62, total_amount: 0.57 } } : {}) }),
       incoming: failed ? null : ledger, callbacks: [], approvals: [], required_acknowledgements: [],
       lines: [{ description: 'Stationery and office supplies', amount: `£${(amount / 120).toFixed(2)}` }, { description: 'VAT at 20%', amount: `£${(amount / 600).toFixed(2)}` }],
@@ -558,8 +614,13 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (s.reveals.length >= 10) throw errors.rateLimited();
     s.reveals.push(now());
     audit(user, 'bank_details.revealed', 'invoice', invoice.id, { purpose });
+    s.revealWindows.set(invoice.id, now() + revealSeconds * 1000);
     const diff = diffView(invoice, true);
-    const response: RevealResponse = { incoming: diff.incoming, ledger: diff.ledger, mandate_diff: diff, fields: fieldViews(invoice, true), expires_in_seconds: revealSeconds };
+    // On-file numbers are unmasked only for a callback, and only the supplier record's own numbers.
+    const contacts = purpose === 'callback' ? (findSupplier(invoice.supplierId)?.contacts ?? []).map((c) => ({ id: c.id, label: c.label, phone: c.phone })) : [];
+    const response: RevealResponse = {
+      incoming: diff.incoming, ledger: diff.ledger, mandate_diff: diff, fields: fieldViews(invoice, true), expires_in_seconds: revealSeconds, callback_contacts: contacts,
+    };
     return ok(response);
   });
 
@@ -578,6 +639,8 @@ export function createMockServer(options: MockServerOptions = {}) {
     field.source = 'operator';
     field.confidence = 1;
     field.low_confidence = false;
+    // As paycheck/ingest/fields.py: an operator-keyed value was not cross-checked against the page.
+    field.visual_check = 'not-applicable';
     if (invoice.incoming && ['sort_code', 'account_number', 'iban', 'account_name'].includes(name)) {
       invoice.incoming = { ...invoice.incoming, [name]: value };
     }
@@ -744,11 +807,13 @@ export function createMockServer(options: MockServerOptions = {}) {
     for (const m of supplier.mandates) {
       if (m.status === 'ACTIVE') {
         m.status = 'SUPERSEDED';
+        m.superseded_at = iso();
         audit(user, 'mandate.superseded', 'mandate', m.id, { version: m.version });
       }
     }
     mandate.status = 'ACTIVE';
     mandate.activated_at = iso();
+    mandate.activated_by = user.display_name;
     audit(user, 'mandate.activated', 'mandate', mandate.id, { version: mandate.version });
     return ok(supplierDetail(supplier));
   });
@@ -905,7 +970,7 @@ export function createMockServer(options: MockServerOptions = {}) {
     const roles = checkRoles(body['roles']);
     const created: MockUser = {
       id: uuidFrom(random), username, display_name: (str(body['display_name']) ?? username).trim(), roles, password: str(body['initial_password']) ?? '',
-      mfa_enrolled: false, is_active: true, locked_until: null, created_at: iso(), key_fingerprint: `SHA256:${hexFrom(random, 64)}`, failed_logins: 0,
+      mfa_enrolled: false, must_change_password: true, is_active: true, locked_until: null, created_at: iso(), key_fingerprint: `SHA256:${hexFrom(random, 64)}`, failed_logins: 0,
     };
     db.users.push(created);
     audit(user, 'admin.user.created', 'user', created.id, { roles });
@@ -952,7 +1017,12 @@ export function createMockServer(options: MockServerOptions = {}) {
   // ------------------------------------------------------------------ dispatch -----------------
   function respond(result: Result): Response {
     requestCounter += 1;
-    const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Request-ID': `mock-${requestCounter}`, ...(result.headers ?? {}) });
+    const headers = new Headers({
+      'Cache-Control': 'no-store',
+      Date: new Date(now()).toUTCString(),
+      'X-Request-ID': `mock-${requestCounter}`,
+      ...(result.headers ?? {}),
+    });
     if (result.status === 204) return new Response(null, { status: 204, headers });
     if (result.text !== undefined) return new Response(result.text, { status: result.status, headers });
     headers.set('Content-Type', 'application/json');
@@ -979,8 +1049,14 @@ export function createMockServer(options: MockServerOptions = {}) {
       if (route.access !== 'public') {
         if (!live || !user?.is_active) throw errors.unauthenticated();
         if (unsafe && headers.get('X-CSRF-Token') !== live.csrf) throw errors.csrf();
+        // As on the server: a session with an administrator-set password reaches only session, logout and
+        // password change; everything else is a 403 subtype of MFA_REQUIRED.
+        if (live.stage === 'password_change_required' && route.access !== 'session' && route.access !== 'account') {
+          throw new HttpError(403, 'PASSWORD_CHANGE_REQUIRED', 'You must change your password before continuing.');
+        }
         if (route.access === 'stage:mfa_enrolment' && live.stage !== 'mfa_enrolment') throw errors.forbidden();
         if (route.access === 'stage:password_verified' && live.stage !== 'password_verified') throw errors.forbidden();
+        if (route.access === 'account' && live.stage !== 'mfa_verified' && live.stage !== 'password_change_required') throw errors.mfaRequired();
         const access = route.access;
         if (typeof access !== 'string' || access === 'any') {
           if (live.stage !== 'mfa_verified') throw errors.mfaRequired();
@@ -1029,10 +1105,19 @@ export function createMockServer(options: MockServerOptions = {}) {
       return dispatch('POST', url, new Headers(headers), null, form);
     },
     resourceUrl(path) {
-      const match = /^\/api\/invoices\/([^/]+)\/pages\/(\d+)$/.exec(path);
+      // Mirrors GET /api/invoices/{id}/pages/{n}: bank-detail regions are blacked out unless
+      // `?view=revealed` is asked for inside an active reveal window of this session. Anything refused
+      // becomes an unloadable image, as an error response would be for an <img>.
+      const url = new URL(path, 'http://mock.invalid');
+      const match = /^\/api\/invoices\/([^/]+)\/pages\/(\d+)$/.exec(url.pathname);
       const invoice = match ? db.invoices.find((inv) => inv.id === match[1]) : undefined;
-      if (!invoice) return 'data:,';
-      return svgDataUrl(renderPageSvg({ printed: printedValues(invoice.fields), lines: invoice.lines, scanned: invoice.scanned }));
+      const live = liveSession();
+      if (!invoice || live?.stage !== 'mfa_verified') return 'data:,';
+      const wantsRevealed = url.searchParams.get('view') === 'revealed';
+      if (wantsRevealed && (live.revealWindows.get(invoice.id) ?? 0) <= now()) return 'data:,';
+      return svgDataUrl(
+        renderPageSvg({ printed: printedValues(invoice.fields), lines: invoice.lines, scanned: invoice.scanned, redacted: !wantsRevealed }),
+      );
     },
   };
 
@@ -1049,12 +1134,15 @@ export function createMockServer(options: MockServerOptions = {}) {
       tampered = false;
       requestCounter = 0;
     },
-    /** Test helper: jump straight to a session for `username` at `stage` (fully verified by default). */
-    signIn(username: string, stage: SessionStage = 'mfa_verified') {
+    /**
+     * Test helper: jump straight to a session for `username` at `stage` (fully verified by default).
+     * `mfaCompleted` defaults to what the stage implies on the server.
+     */
+    signIn(username: string, stage: SessionStage = 'mfa_verified', mfaCompleted = stage === 'mfa_verified') {
       const user = db.users.find((u) => u.username === username);
       if (!user) throw new Error(`unknown mock user ${username}`);
       session = null;
-      startSession(user, stage);
+      startSession(user, stage, mfaCompleted);
     },
     /** Simulate a concurrent change by someone else (drives the 409 STATE_CONFLICT path). */
     bumpVersion(invoiceId: string) {

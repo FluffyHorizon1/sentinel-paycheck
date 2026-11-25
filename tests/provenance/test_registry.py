@@ -12,7 +12,7 @@ from paycheck.config import settings_for_tests
 from paycheck.errors import ConfigurationError
 from paycheck.interfaces import DomainRegistry
 from paycheck.provenance import registry as preg
-from paycheck.provenance.registry import FixtureRegistry, RdapRegistry, registry_from_settings
+from paycheck.provenance.registry import FixtureRegistry, NullRegistry, RdapRegistry, registry_from_settings
 
 DOC = {
     "version": 1,
@@ -128,10 +128,35 @@ class TestRdapRegistry:
         assert RdapRegistry(client=client).lookup("acme.co.uk", now=datetime(2012, 5, 3, tzinfo=UTC)).age_days == 366
 
 
-def test_registry_from_settings(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "domain_registry.json"
-    path.write_text(json.dumps(DOC), encoding="utf-8")
-    assert isinstance(registry_from_settings(settings_for_tests(domain_registry_path=path)), FixtureRegistry)
-    assert isinstance(registry_from_settings(settings_for_tests(domain_registry_path=None)), FixtureRegistry)
-    monkeypatch.setattr(preg, "RdapRegistry", lambda: "rdap")
-    assert registry_from_settings(settings_for_tests(dns_mode="live")) == "rdap"
+class TestRegistryFromSettings:
+    """``settings.effective_registry_mode``: explicit ``registry_mode`` wins; otherwise it follows ``dns_mode``."""
+
+    def test_fixture_mode(self, tmp_path) -> None:
+        path = tmp_path / "domain_registry.json"
+        path.write_text(json.dumps(DOC), encoding="utf-8")
+        registry = registry_from_settings(settings_for_tests(domain_registry_path=path))
+        assert isinstance(registry, FixtureRegistry)
+        assert registry.lookup("acme-supplies.co.uk", now=datetime(2012, 5, 3, tzinfo=UTC)).age_days == 366
+        assert isinstance(registry_from_settings(settings_for_tests(domain_registry_path=None)), FixtureRegistry)
+
+    def test_live_dns_defaults_to_rdap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preg, "RdapRegistry", lambda: "rdap")
+        assert registry_from_settings(settings_for_tests(dns_mode="live")) == "rdap"
+        assert registry_from_settings(settings_for_tests(dns_mode="fixture", registry_mode="rdap")) == "rdap"
+
+    def test_explicit_fixture_mode_with_live_dns(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preg, "RdapRegistry", lambda: pytest.fail("RDAP must not be built"))
+        path = tmp_path / "domain_registry.json"
+        path.write_text(json.dumps(DOC), encoding="utf-8")
+        settings = settings_for_tests(dns_mode="live", registry_mode="fixture", domain_registry_path=path)
+        assert isinstance(registry_from_settings(settings), FixtureRegistry)
+
+    @pytest.mark.parametrize("dns_mode", ["fixture", "live"])
+    def test_off_mode_never_looks_anything_up(self, dns_mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(preg, "RdapRegistry", lambda: pytest.fail("RDAP must not be built"))
+        monkeypatch.setattr(preg.FixtureRegistry, "from_path", lambda _p: pytest.fail("no fixture file is read"))
+        registry = registry_from_settings(settings_for_tests(dns_mode=dns_mode, registry_mode="off"))
+        assert isinstance(registry, NullRegistry)
+        intel = registry.lookup("Billing.ACME.co.uk", now=datetime(2025, 4, 1, tzinfo=UTC))
+        assert (intel.domain, intel.age_days, intel.source) == ("acme.co.uk", None, "unknown")
+        assert registry.lookup("not a domain", now=datetime(2025, 4, 1, tzinfo=UTC)).source == "unknown"

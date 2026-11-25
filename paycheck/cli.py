@@ -7,7 +7,9 @@ Commands
 ``db set-role-password``          set the password of ``paycheck_app`` / ``paycheck_auditor`` (admin DSN)
 ``user create``                   create a user (e.g. the first SYSTEM_ADMIN); password via ``--password-file``
                                   or an interactive prompt (never a command-line argument: it would leak through
-                                  the process list and shell history)
+                                  the process list and shell history). The user must change it at first login.
+``user reset-password``           break-glass reset to a temporary password the user must change at next login
+                                  (sessions and the approval signing key are revoked; the authenticator is kept)
 ``audit verify``                  full chain/checkpoint/witness verification; exit status 3 on any problem
 ``audit checkpoint``              sign the committed head now (schedule it to bound the window of vulnerability)
 ``keys generate-root``            new root key entry ``<id>:<base64>`` for ``PAYCHECK_ROOT_KEYS``
@@ -57,7 +59,7 @@ from paycheck.config import Settings, settings_from_env
 from paycheck.contracts import Role
 from paycheck.errors import PayCheckError
 
-EXTENSION_MODULES: tuple[str, ...] = ()
+EXTENSION_MODULES: tuple[str, ...] = ("paycheck.retention.cli", "paycheck.replay.cli")
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -258,6 +260,26 @@ def register_core_commands(registry: CommandRegistry) -> None:
             )
         ctx.out(json.dumps({"id": user.public_id, "username": user.username,
                             "roles": sorted(r.value for r in user.roles)}))
+        return EXIT_OK
+
+    def _configure_user_reset(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--username", required=True)
+        parser.add_argument("--password-file", type=Path, help="file whose first line is the temporary password")
+
+    @registry.command("user", "reset-password", help="set a temporary password the user must change at next login",
+                      configure=_configure_user_reset)
+    def user_reset_password(args: argparse.Namespace, ctx: CliContext) -> int:
+        from paycheck.db.repositories import users as users_repo
+
+        password = _read_secret_file(args.password_file, ctx) if args.password_file else _prompt_secret("Temporary password")
+        core = ctx.core()
+        with core.database.transaction() as conn:
+            target = users_repo.get_by_username(conn, args.username.strip().lower())
+            if target is None:
+                raise PayCheckError("No such user.")
+            users_repo.lock_row(conn, target.user_id)
+            user = core.users.reset_password(conn, actor_user_id=None, target=target, password=password, via="cli")
+        ctx.out(json.dumps({"id": user.public_id, "username": user.username, "forced_change": True}))
         return EXIT_OK
 
     @registry.command("audit", "verify", help="verify the audit chain, checkpoints and witness file")

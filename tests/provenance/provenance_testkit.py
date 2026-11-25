@@ -13,6 +13,7 @@ import base64
 import functools
 import hashlib
 import random
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -308,6 +309,94 @@ def sign(
     return f"DKIM-Signature: {value}{base64.b64encode(signature).decode()}\r\n".encode() + message
 
 
+SEALER = "harbourside-accounts.example"  # our boundary MTA's ARC signing domain
+ARC_SELECTOR = "arc2026"
+ARC_RESULTS = (
+    "iprev=pass policy.iprev=192.0.2.10; spf=pass smtp.mailfrom=bounce@acme-supplies.co.uk;"
+    " dkim=pass header.d=acme-supplies.co.uk header.s=s2026"
+)
+ARC_SIGNED = ("from", "to", "subject", "date", "message-id", "mime-version", "content-type", "dkim-signature")
+ARC_FIELDS = (b"arc-authentication-results", b"arc-message-signature", b"arc-seal")  # RFC 8617 s5.1.1 order
+_ARC_INSTANCE = re.compile(rb"\A\s*i\s*=\s*(\d+)\s*;")
+
+
+def _sign_digest(key: RsaKey | ed25519.Ed25519PrivateKey, digest: bytes) -> str:
+    signature = key.sign(digest) if isinstance(key, ed25519.Ed25519PrivateKey) else key.sign_digest(digest)
+    return base64.b64encode(signature).decode()
+
+
+def arc_seal(
+    message: bytes,
+    *,
+    key: RsaKey | ed25519.Ed25519PrivateKey,
+    domain: str = SEALER,
+    selector: str = ARC_SELECTOR,
+    authserv_id: str = BOUNDARY,
+    results: str = ARC_RESULTS,
+    cv: str | None = None,
+    t: int | None = SIGN_TIME + 5,
+    signed: Iterable[str] = ARC_SIGNED,
+    ams_canonicalization: str | None = "relaxed/relaxed",
+    algorithm: str | None = None,
+    seal_extra: Mapping[str, str] | None = None,
+) -> bytes:
+    """Prepend the next ARC set (RFC 8617 s5.1), computed independently of the validator under test.
+
+    The AMS is a DKIM signature over ``signed`` (s4.1.2; ``ams_canonicalization=None`` omits ``c=``, i.e. the
+    DKIM default simple/simple). The AS hashes the ARC fields of every instance in increasing instance order,
+    AAR, AMS, AS within a set (s5.1.1), with relaxed canonicalisation - assembled here by instance number,
+    not with dkimpy's positional field selection. Only dkimpy's canonicalisation primitives are shared.
+    """
+    algorithm = algorithm or ("ed25519-sha256" if isinstance(key, ed25519.Ed25519PrivateKey) else "rsa-sha256")
+    parsed = dkim.DKIM(message)
+    existing: dict[int, dict[bytes, tuple[bytes, bytes]]] = {}
+    for name, value in parsed.headers:
+        if name.lower() in ARC_FIELDS:
+            match = _ARC_INSTANCE.match(value)
+            assert match is not None, "test messages carry well-formed ARC fields"
+            existing.setdefault(int(match.group(1)), {})[name.lower()] = (name, value)
+    instance = max(existing, default=0) + 1
+    cv = cv or ("none" if instance == 1 else "pass")
+    relaxed = CanonicalizationPolicy.from_c_value(b"relaxed/relaxed")
+    aar_value = f" i={instance}; {authserv_id}; {results}"
+
+    ams_canon = CanonicalizationPolicy.from_c_value((ams_canonicalization or "simple/simple").encode())
+    body_hash = base64.b64encode(hashlib.sha256(ams_canon.canonicalize_body(parsed.body)).digest()).decode()
+    ams_tags = [("i", str(instance)), ("a", algorithm)]
+    if ams_canonicalization is not None:
+        ams_tags.append(("c", ams_canonicalization))
+    ams_tags += [("d", domain), ("s", selector)] + ([("t", str(t))] if t is not None else [])
+    ams_tags += [("h", ":".join(signed)), ("bh", body_hash), ("b", "")]
+    ams_value = " " + "; ".join(f"{k}={v}" for k, v in ams_tags)
+    hasher = hashlib.sha256()
+    dkim.hash_headers(
+        hasher,
+        ams_canon,
+        ams_canon.canonicalize_headers(parsed.headers),
+        [h.encode() for h in signed],
+        (b"ARC-Message-Signature", ams_value.encode()),
+        {},
+    )
+    ams_value += _sign_digest(key, hasher.digest())
+
+    as_tags = [("i", str(instance)), ("cv", cv), ("a", algorithm), ("d", domain), ("s", selector)]
+    as_tags += [("t", str(t))] if t is not None else []
+    as_tags += [*(seal_extra or {}).items(), ("b", "")]
+    as_value = " " + "; ".join(f"{k}={v}" for k, v in as_tags)
+    chain = [existing[j][name] for j in range(1, instance) for name in ARC_FIELDS]
+    chain += [(b"ARC-Authentication-Results", aar_value.encode()), (b"ARC-Message-Signature", ams_value.encode())]
+    data = b"".join(k + b":" + v for k, v in relaxed.canonicalize_headers(chain))
+    seal_name, seal_value = relaxed.canonicalize_headers([(b"ARC-Seal", as_value.encode())])[0]
+    as_value += _sign_digest(key, hashlib.sha256(data + seal_name + b":" + seal_value.rstrip()).digest())
+    fields = f"ARC-Seal:{as_value}\r\nARC-Message-Signature:{ams_value}\r\nARC-Authentication-Results:{aar_value}\r\n"
+    return fields.encode() + message
+
+
+def sealer_zone(key: RsaKey | ed25519.Ed25519PrivateKey, *, selector: str = ARC_SELECTOR, domain: str = SEALER) -> dict:
+    txt = ed25519_txt(key) if isinstance(key, ed25519.Ed25519PrivateKey) else rsa_txt(key)
+    return {f"{selector}._domainkey.{domain}": {"TXT": [txt]}}
+
+
 def deliver(
     message: bytes,
     *,
@@ -332,6 +421,20 @@ def deliver(
     )
     lines += list(below)
     return ("\r\n".join(lines) + "\r\n").encode() + message
+
+
+def sealed_delivery(
+    message: bytes,
+    *,
+    key: RsaKey | ed25519.Ed25519PrivateKey,
+    mail_from: str | None = "bounce@acme-supplies.co.uk",
+    seal: Mapping[str, object] | None = None,
+    **deliver_kwargs: object,
+) -> bytes:
+    """Delivery through our boundary MTA, which ARC-seals the message; Return-Path is added at final delivery."""
+    delivered = deliver(message, mail_from=None, **deliver_kwargs)  # type: ignore[arg-type]
+    sealed = arc_seal(delivered, key=key, **(seal or {}))  # type: ignore[arg-type]
+    return (f"Return-Path: <{mail_from}>\r\n".encode() if mail_from is not None else b"") + sealed
 
 
 def acme_zone(

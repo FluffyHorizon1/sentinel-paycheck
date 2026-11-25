@@ -75,12 +75,17 @@ function Brand({ to }: { to: string }) {
 
 function useFocusOnNavigation(): void {
   const { pathname, hash } = useLocation();
-  const first = useRef(true);
+  // Keyed on the location rather than a "first render" flag, so React StrictMode's double-run of
+  // effects in development cannot mistake the initial load for a navigation (which would steal focus
+  // from the skip link).
+  const previous = useRef<string | null>(null);
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
+    const location = `${pathname}${hash}`;
+    if (previous.current === null || previous.current === location) {
+      previous.current = location;
       return;
     }
+    previous.current = location;
     // A fragment link (e.g. /help#shortcuts) is handled by the page, which focuses that section.
     if (hash) return;
     focusMain();

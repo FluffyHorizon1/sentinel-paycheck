@@ -657,4 +657,11 @@ def _synthetic_row(
     r["hour_cos"] = math.cos(2.0 * math.pi * hour / 24.0)
     r["weekend"] = _bern(rng, 0.04 if benign or duplicate else 0.12)
     r["off_hours"] = 0.0 if 7.0 <= hour < 19.0 else 1.0
+
+    # --- fs-2 document features (drawn last so earlier draws keep their meaning) ---------------------------
+    visual = {FraudClass.DOCUMENT_TAMPERING: 0.3, FraudClass.VENDOR_ACCOUNT_TAKEOVER: 0.08}
+    r["pdf_visual_mismatch"] = _bern(rng, visual.get(c, 0.004 if benign else 0.03))
+    r["bank_details_invalid"] = _bern(rng, 0.08 if tamper else 0.04 if redirect else 0.005)
+    if r["bank_details_invalid"] and rng.random() < 0.7:
+        r["bank_details_changed"] = 0.0  # no usable account identity: nothing to compare with the mandate
     return r

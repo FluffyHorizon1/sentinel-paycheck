@@ -2,8 +2,10 @@
  * Split-screen extraction review.
  *
  * Left: the sandbox-rendered page image (`/api/invoices/{id}/pages/{n}` - the raw PDF never reaches the
- * browser) with an SVG overlay marking where each field was read. Bank-detail regions are covered by
- * opaque boxes until the user reveals (audited, time-limited), as protection against shoulder surfing.
+ * browser) with an SVG overlay marking where each field was read. The server blacks out the regions of
+ * bank and contact details (the fields encrypted at rest) in that image; the unredacted variant (`?view=revealed`) is requested only while an audited
+ * reveal is counting down, and dropped the moment it ends. The overlay also covers those regions while
+ * nothing is revealed - defence in depth should a redacted image ever arrive unredacted.
  * Right: extracted values with confidence meters; low-confidence fields and easily-confused characters
  * are marked with an icon and text as well as colour. Clerks can correct a field, giving a reason.
  */
@@ -11,7 +13,7 @@ import { useCallback, useState } from 'react';
 import type { SubmitEvent } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 import { isUuid } from '../../api/client';
-import { BANK_FIELDS } from '../../api/contracts';
+import { ENCRYPTED_FIELDS } from '../../api/contracts';
 import type { FieldName } from '../../api/contracts';
 import { api } from '../../api/endpoints';
 import type { ExtractedFieldView, InvoiceDetail } from '../../api/types';
@@ -30,6 +32,7 @@ import { FIELD_LABELS, FIELD_SOURCE_LABELS } from '../../lib/labels';
 import { displayFieldValue, FIELD_HINTS, inputTypeFor, normaliseCorrection } from './fieldValues';
 import { RevealBanner, RevealDialog } from './RevealControls';
 import { mergeRevealedFields, useReveal } from './useReveal';
+import { contradictsPage, needsEyesOn, visualCheckDescription, VisualCheckAlerts, VisualCheckBadge } from './VisualCheck';
 
 type Box = readonly [number, number, number, number];
 
@@ -45,29 +48,38 @@ function PageViewer({
   fields,
   page,
   selected,
-  revealed,
+  revealUntil,
 }: {
   invoice: InvoiceDetail;
   fields: readonly ExtractedFieldView[];
   page: number;
   selected: FieldName | null;
-  revealed: boolean;
+  /** Deadline of the running reveal (epoch ms), or null when nothing is revealed. */
+  revealUntil: number | null;
 }) {
-  const [failed, setFailed] = useState(false);
+  // The reveal (by its deadline) whose unredacted image the server refused, e.g. because its window
+  // closed a moment before ours: fall back to the redacted image instead of showing an error.
+  const [refusedReveal, setRefusedReveal] = useState<number | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const revealed = revealUntil !== null && refusedReveal !== revealUntil;
+  const src = api.pageImageUrl(invoice.id, page, revealed ? 'revealed' : 'redacted');
   const onPage = fields.filter((field) => (field.page ?? 0) === page && boxOf(field) !== null);
   const count = invoice.document?.page_count ?? 1;
   return (
     <figure className="page-viewer">
       <div className="page-viewer__canvas">
-        {failed ? (
+        {failedSrc === src ? (
           <p className="page-viewer__error">The page preview could not be loaded.</p>
         ) : (
           <img
             className="page-viewer__image"
-            src={api.pageImageUrl(invoice.id, page)}
-            alt={`Page ${page + 1} of ${count} of invoice ${invoice.invoice_number ?? ''}, as rendered by the analysis sandbox. The extracted values are listed beside it.`}
+            src={src}
+            alt={`Page ${page + 1} of ${count} of invoice ${invoice.invoice_number ?? ''}, as rendered by the analysis sandbox, with bank and contact details ${
+              revealed ? 'visible' : 'blacked out'
+            }. The extracted values are listed beside it.`}
             onError={() => {
-              setFailed(true);
+              if (revealed) setRefusedReveal(revealUntil);
+              else setFailedSrc(src);
             }}
           />
         )}
@@ -76,15 +88,17 @@ function PageViewer({
             const box = boxOf(field);
             if (!box) return null;
             const [x0, y0, x1, y1] = box;
-            const bank = BANK_FIELDS.has(field.name);
+            // Same set the server blacks out (paycheck.ingest.redaction.REDACTED_FIELDS = ENCRYPTED_FIELDS).
+            const confidential = ENCRYPTED_FIELDS.has(field.name);
             const classes = [
               'bbox',
               field.low_confidence ? 'bbox--low' : '',
+              contradictsPage(field) ? 'bbox--mismatch' : '',
               selected === field.name ? 'bbox--selected' : '',
             ].join(' ');
             return (
               <g key={field.name}>
-                {bank && !revealed ? (
+                {confidential && !revealed ? (
                   <rect className="redaction" x={x0 * 1000} y={y0 * 1000} width={(x1 - x0) * 1000} height={(y1 - y0) * 1000} />
                 ) : null}
                 <rect className={classes} x={x0 * 1000} y={y0 * 1000} width={(x1 - x0) * 1000} height={(y1 - y0) * 1000} vectorEffect="non-scaling-stroke" />
@@ -94,8 +108,9 @@ function PageViewer({
         </svg>
       </div>
       <figcaption className="page-viewer__caption">
-        <Icon name="info" /> Outlined boxes show where each value was read; dashed outlines mark low confidence. Bank details on the
-        page are {revealed ? 'visible until the reveal period ends' : 'covered until you reveal them'}.
+        <Icon name="info" /> Outlined boxes show where each value was read; dashed outlines mark low confidence and heavy broken
+        outlines mark values where the page and the PDF text disagree. Bank and contact details on the page are{' '}
+        {revealed ? 'visible until the reveal period ends' : 'blacked out until you reveal them'}.
       </figcaption>
     </figure>
   );
@@ -281,7 +296,7 @@ export function ExtractionReviewPage() {
   const fields = mergeRevealedFields(invoice.fields, reveal.revealed);
   const pageCount = Math.max(1, invoice.document?.page_count ?? 1);
   const canCorrect = invoice.allowed_actions.includes('correct_fields');
-  const lowCount = fields.filter((field) => field.low_confidence).length;
+  const lowCount = fields.filter((field) => field.low_confidence || contradictsPage(field) || needsEyesOn(field)).length;
 
   const select = (field: ExtractedFieldView) => {
     setSelected(field.name);
@@ -322,10 +337,11 @@ export function ExtractionReviewPage() {
         </Alert>
       ) : null}
       {notice ? <Alert tone="warning" live="alert" title={notice} /> : null}
+      <VisualCheckAlerts fields={fields} />
       <RevealBanner controller={reveal} />
       {!reveal.revealed && invoice.allowed_actions.includes('reveal') ? (
         <div className="reveal-cta">
-          <p>Bank details are masked in the list and covered on the page image.</p>
+          <p>Bank and contact details are masked in the list and blacked out on the page image.</p>
           <button
             type="button"
             className="button button--secondary"
@@ -363,7 +379,7 @@ export function ExtractionReviewPage() {
               </div>
             ) : null}
           </div>
-          <PageViewer invoice={invoice} fields={fields} page={page} selected={selected} revealed={reveal.revealed !== null} />
+          <PageViewer invoice={invoice} fields={fields} page={page} selected={selected} revealUntil={reveal.revealed?.deadline ?? null} />
         </section>
 
         <section className="review__fields" aria-labelledby="review-fields-title">
@@ -376,17 +392,21 @@ export function ExtractionReviewPage() {
               return (
                 <li
                   key={field.name}
-                  className={`field-card${field.low_confidence ? ' field-card--low' : ''}${selected === field.name ? ' field-card--selected' : ''}`}
+                  className={`field-card${field.low_confidence ? ' field-card--low' : ''}${contradictsPage(field) ? ' field-card--mismatch' : ''}${selected === field.name ? ' field-card--selected' : ''}`}
                 >
                   <div className="field-card__head">
                     <h3 className="field-card__title">{FIELD_LABELS[field.name]}</h3>
                     {field.low_confidence ? <FlagBadge icon="warning" label="Low confidence – check by eye" tone="warning" /> : null}
                     {field.validation === 'invalid' ? <FlagBadge icon="cross" label="Failed validation" tone="danger" /> : null}
                     {field.source === 'operator' ? <FlagBadge icon="user" label="Corrected" tone="info" /> : null}
+                    <VisualCheckBadge check={field.visual_check} />
                   </div>
                   <p className="field-card__value">
                     <FieldValue field={field} currency={invoice.currency} />
                   </p>
+                  {contradictsPage(field) || needsEyesOn(field) ? (
+                    <p className="field-card__visual">{visualCheckDescription(field.visual_check)}</p>
+                  ) : null}
                   <ConfidenceMeter value={field.confidence} low={field.low_confidence} />
                   <p className="field-card__meta">
                     {FIELD_SOURCE_LABELS[field.source]}

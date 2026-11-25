@@ -150,6 +150,56 @@
   max-width: 40rem;
 }
 
+/* Advisory password strength (ASVS 2.1.8). The words carry the level; the bar only reinforces it. */
+.model-score__figures strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.strength {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: calc(-1 * var(--space-2));
+}
+
+.strength__bar {
+  display: block;
+}
+
+.strength__track {
+  fill: var(--color-surface-sunken);
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+.strength__fill {
+  fill: var(--color-neutral);
+}
+
+.strength--predictable .strength__fill,
+.strength--contains-context .strength__fill {
+  fill: var(--color-danger);
+}
+
+.strength--fair .strength__fill {
+  fill: var(--color-warning);
+}
+
+.strength--strong .strength__fill,
+.strength--very-strong .strength__fill {
+  fill: var(--color-success);
+}
+
+.strength__text,
+.strength__count {
+  margin: 0;
+  font-size: 0.925rem;
+}
+
+.strength__count {
+  color: var(--color-text-muted);
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
@@ -674,6 +724,20 @@
   list-style: none;
 }
 
+.flag-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+.flag-list code {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Stat tiles ---------- */
 .summary {
   margin-bottom: var(--space-4);
@@ -718,9 +782,12 @@
 }
 
 .stat-tile__value {
-  font-size: 1.75rem;
+  font-size: clamp(1.35rem, 1.1rem + 0.8vw, 1.75rem);
   font-weight: 650;
   line-height: 1.15;
+  /* A money value must never wrap mid-number ("£17,675.4" / "0"). */
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .stat-tile__value--small {
@@ -734,7 +801,10 @@
 }
 
 /* ---------- Tables ---------- */
+/* position: relative makes the region the containing block of absolutely positioned descendants
+   (visually-hidden text), so they are clipped by its scroller instead of widening the page. */
 .table-region {
+  position: relative;
   overflow-x: auto;
   margin-bottom: var(--space-4);
   border: var(--border-width) solid var(--color-border-subtle);
@@ -951,6 +1021,10 @@
   color: var(--color-text);
   box-shadow: 0 20px 60px rgb(15 23 42 / 30%);
   overflow: auto;
+  /* The header is sticky inside this scroll container: keep a focused control from scrolling in
+     underneath it (WCAG 2.4.11 Focus Not Obscured). */
+  scroll-padding-top: 5.5rem;
+  scroll-padding-bottom: var(--space-4);
 }
 
 .dialog--small {
@@ -1175,18 +1249,6 @@
   padding: 0 1px;
 }
 
-.diff-marker {
-  display: inline-block;
-  margin-right: 1px;
-  font-weight: 800;
-  text-decoration: none;
-}
-
-.diff-gap {
-  color: var(--color-danger);
-  font-weight: 800;
-}
-
 .diff-legend {
   display: flex;
   flex-wrap: wrap;
@@ -1245,6 +1307,14 @@
 
 .reveal-banner__fill {
   fill: var(--color-warning-border);
+}
+
+.callback-numbers__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
 }
 
 .reveal-cta {
@@ -1353,6 +1423,13 @@
   stroke-dasharray: 6 4;
 }
 
+/* The page contradicted the PDF text here: heavier, double-dash outline (shape, not just colour). */
+.bbox--mismatch {
+  stroke: var(--color-danger);
+  stroke-width: 3;
+  stroke-dasharray: 2 2 8 2;
+}
+
 .bbox--selected {
   stroke-width: 4;
   fill: rgb(26 86 219 / 12%);
@@ -1408,6 +1485,16 @@
   margin: var(--space-1) 0 0;
   color: var(--color-text-muted);
   font-size: 0.8125rem;
+}
+
+.field-card__visual {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: 0.875rem;
+}
+
+.field-card--mismatch {
+  border-color: var(--color-danger-border);
+  border-left-width: 6px;
 }
 
 .confidence {
@@ -1716,6 +1803,7 @@
 
 /* The plot needs two dimensions (exempt from reflow); it scrolls in its own region on small screens. */
 .scatter-region {
+  position: relative;
   overflow-x: auto;
   margin-bottom: var(--space-2);
   border: var(--border-width) solid var(--color-border-subtle);
@@ -1727,6 +1815,7 @@
   display: block;
   width: 100%;
   min-width: 36rem;
+  max-width: 60rem;
   height: auto;
 }
 
