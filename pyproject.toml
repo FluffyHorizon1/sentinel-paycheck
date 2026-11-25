@@ -1,0 +1,93 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sentinel-paycheck"
+version = "0.9.0"
+description = "PayCheck: invoice mandate-fraud detection and dual-control payment approval (Team Sentinel, CITY2165)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary - academic project" }
+authors = [{ name = "Team Sentinel" }]
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "pydantic>=2.8",
+  "python-multipart>=0.0.9",
+  "psycopg[binary,pool]>=3.2",
+  "cryptography>=43",
+  "argon2-cffi>=23.1",
+  "pyotp>=2.9",
+  "segno>=1.6",
+  "dkimpy>=1.1",
+  "dnspython>=2.6",
+  "tldextract>=5.1",
+  "pdfplumber>=0.11",
+  "pypdf>=5.0",
+  "pypdfium2>=4.30",
+  "pytesseract>=0.3.10",
+  "Pillow>=10.4",
+  "numpy>=1.26",
+  "scikit-learn>=1.5",
+  "joblib>=1.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "hypothesis>=6.100",
+  "httpx>=0.27",
+  "ruff>=0.6",
+  "mypy>=1.11",
+  "bandit>=1.7",
+  "pip-audit>=2.7",
+  "reportlab>=4.2",
+  "matplotlib>=3.8",
+  "scipy>=1.13",
+  "pandas>=2.2",
+]
+
+[project.scripts]
+paycheck = "paycheck.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["paycheck*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+  "db: requires a PostgreSQL server (PAYCHECK_TEST_DSN)",
+  "slow: long-running test (corpus generation, OCR, training)",
+  "native: requires the compiled C++ scorer library",
+  "security: abuse-case / negative security test",
+]
+filterwarnings = ["error::DeprecationWarning:paycheck.*"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "UP", "N", "SIM", "RUF"]
+ignore = [
+  "S101",   # asserts are allowed in tests; production code uses explicit checks
+  "UP046",  # pydantic generic models keep typing.Generic for compatibility
+  "N818",   # exception names describe the condition (NotFound, StateConflict) rather than ending in Error
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B011"]
+"tools/**" = ["S311"]  # corpus generator uses seeded non-crypto PRNG deliberately
+"paycheck/contracts.py" = ["E501", "S105"]  # catalogue tables; AuthResult.PASS is not a password
+"paycheck/api/schemas.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict_optional = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "tools/corpus", "frontend", "native"]
