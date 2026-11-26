@@ -5,24 +5,22 @@
 `0005_payment_export_retention.sql`, `0006_mandate_activation.sql`, `0007_callback_separation_of_duties.sql`,
 `0010_password_change_stage.sql`, `0011_signing_key_certification.sql`, `0012_audit_checkpoint_slots.sql`,
 `0013_signed_callbacks.sql`, `0014_verified_callback_numbers.sql`, `0015_audit_checkpoint_anomalies.sql`,
-`0020_pin_function_search_path.sql`), applied in lexical order by `paycheck/db/migrate.py` as the owner role, which
+`0016_two_person_callback_numbers.sql`, `0020_pin_function_search_path.sql`), applied in lexical order by `paycheck/db/migrate.py` as the owner role, which
 then re-applies the database hardening (`harden_database`); reference data is synchronised from `paycheck/contracts.py`.
-This document describes the schema after these fourteen migrations: the fixes of the first security review (commit
-`fb6a7a9`) and of round 2 of the second (0013 signed call-backs and "paid before", N1 and variant A; 0014
+This document describes the schema after these fifteen migrations: the fixes of the first security review (commit
+`fb6a7a9`), of round 2 of the second (0013 signed call-backs and "paid before", N1 and variant A; 0014
 independently verified call-back numbers and the rejection of a never-paid mandate, N3 and N5; 0015 checkpoint format
-v2, N2). Appendix A is derived from the migration files and lists every column. The security reasoning behind the
+v2, N2) and of round 3 (0016 two-person verification of call-back numbers, R3-1). The header comments of 0014 and 0016
+name threat ids as their authors used them (0014: T02 for the ghost supplier; 0016: T03, T07, T41), where
+[`THREAT_MODEL.md`](THREAT_MODEL.md) files both under T45 and T58; they are left unchanged on purpose, because
+`paycheck/db/migrate.py` records the SHA-256 of every applied file, comments included, and refuses a database whose
+applied migration has changed. Appendix A is derived from the migration files and lists every column. The security reasoning behind the
 constraints is in [`SECURITY.md`](SECURITY.md) §10; roles and grants are summarised there in §10.1.*
-
-***Round-3 review: in progress (R3-1).** Migration `0016_two_person_callback_numbers.sql` (round 3: a call-back number needs two independent
-verifiers) landed in the working tree after this description and is not described here: it gives `contact_verification`
-a surrogate key (`verification_id`, one record per verifier, at most one import record), adds
-`supplier_contact.verifications_required`, redefines six functions and adds two (`contact_fully_verified`,
-`contact_verified_by_user`) and three indexes — 30 functions and 22 explicit indexes in all.*
 
 ## 1. Scope and conventions
 
-* **One schema**, `paycheck`, in PostgreSQL 16; 42 tables, 3 views, 29 triggers on 28 functions (trigger functions
-  and the four `STABLE` helpers), 19 explicit indexes.
+* **One schema**, `paycheck`, in PostgreSQL 16; 42 tables, 3 views, 29 triggers, 30 functions (the trigger
+  functions and six `STABLE` helpers), 22 explicit indexes.
   `PUBLIC` has no access to the schema and no `TEMPORARY` privilege on the database, and every function pins
   `search_path = paycheck, pg_temp` (0020, re-applied by `harden_database` on every migration run).
 * **Two identifiers per business entity.** An internal surrogate key `bigint GENERATED ALWAYS AS IDENTITY` used for
@@ -60,7 +58,7 @@ erDiagram
   SUPPLIER ||--o{ SUPPLIER_DOMAIN : "verified domain"
   SUPPLIER ||--o{ SUPPLIER_SENDER_ADDRESS : "verified sender"
   SUPPLIER ||--o{ SUPPLIER_CONTACT : "call-back number"
-  SUPPLIER_CONTACT ||--o| CONTACT_VERIFICATION : "verified by (signed)"
+  SUPPLIER_CONTACT ||--o{ CONTACT_VERIFICATION : "verified by (signed, one per verifier)"
   USER_SIGNING_KEY ||--o{ CONTACT_VERIFICATION : "signs"
   SUPPLIER ||--o{ BANK_MANDATE : "mandate version"
   BANK_MANDATE ||--o| MANDATE_ACTIVATION : "activated by (signed)"
@@ -107,8 +105,8 @@ so forged ones may exist beside the authentic one, and only rows whose signature
 | A supplier has at most one ACTIVE mandate; mandates are versioned per supplier | partial unique index `bank_mandate_one_active`; `UNIQUE (supplier_id, version)` |
 | A mandate becomes ACTIVE only together with one immutable activation record of the same activator and time (or the owner's import) | `mandate_activation` PK `mandate_id`; `mandate_activation_guard`, deferred `mandate_activation_required` (DB-8, 0006) |
 | An invoice has at most one live approval per stage, and stage 1 and stage 2 are by different people; the checker confirmed none of its call-backs and corrected none of its payment terms | `approval_one_live_per_stage`; `invoice_guard`, `approval_guard`, `approval_sod_guard` (DB-2, 0007) |
-| A call-back verifies one mandate and one amount, through a number on file of the same supplier that was verified before the call and is not retired; the uploader, the supplier's creator, the number's proposer and verifier and the payee mandate's proposer never confirm, nobody confirms the same payee twice, a payee change needs two confirmers | `callback_guard`, `callback_sod_guard`, `invoice_callback_guard` (DB-3, 0007); `callback_verified_number_guard`, `callback_sod_guard` redefined (0014) |
-| A call-back number is created pending; it becomes VERIFIED once, only together with one immutable verification record by a FINANCE_APPROVER other than its proposer (or the owner's import), and is retired at most once; it is never deleted | `contact_verification` PK `contact_id`; `supplier_contact_guard`, `contact_verification_guard` (DB-3, 0014) |
+| A call-back verifies one mandate and one amount, through a number on file of the same supplier that was verified before the call and is not retired; the uploader, the supplier's creator, the number's proposer and every one of its verifiers and the payee mandate's proposer never confirm, nobody confirms the same payee twice, a payee change needs two confirmers | `callback_guard`, `callback_sod_guard`, `invoice_callback_guard` (DB-3, 0007); `callback_verified_number_guard`, `callback_sod_guard` redefined (0014, 0016) |
+| A call-back number is created pending; it collects one immutable verification record per FINANCE_APPROVER other than its proposer (or one record of the owner's import) and becomes VERIFIED once, only together with the last of the `verifications_required` records it needs (default 2); it is retired at most once and never deleted | `contact_verification` PK `verification_id`, unique `(contact_id, verifier_id)` and at most one import record per number; `supplier_contact.verifications_required`; `supplier_contact_guard`, `contact_verification_guard`, `contact_fully_verified` (DB-3, 0014, 0016) |
 | An ACTIVE mandate becomes REJECTED only while it has never been paid, and only with a signed DENIED call-back on it | `mandate_rejection_guard` (DB-8, 0014) |
 | Every call-back carries its performer's signed statement, which describes exactly its row; record, signature and checks are immutable; unsigned rows never count | `callback_statement_guard`, `callback_check_guard`, `callback_statement_digest`; counting functions redefined (DB-3, 0013) |
 | An invoice is paid at most once | `payment_batch_item.invoice_id UNIQUE` (DB-5) |
@@ -151,8 +149,8 @@ Relations by subject area. **Bold** attributes form the primary key; *AK* marks 
 | `supplier` | **supplier_id**; AK public_id | created_by → app_user | legal_name, trading_name, companies_house_number, vat_number, is_sole_trader, status, created_at |
 | `supplier_domain` | **domain** | supplier_id → supplier, verified_by → app_user | verified_at |
 | `supplier_sender_address` | **address** | supplier_id → supplier, verified_by → app_user | verified_at |
-| `supplier_contact` | **contact_id**; AK public_id | supplier_id → supplier, proposed_by, verified_by, retired_by → app_user | label, contact_name_ct, phone_ct, phone_bidx, is_callback_number, source, source_note_ct, proposed_at, verified_at (NULL while pending), retired_at, retire_reason_ct (0014) |
-| `contact_verification` (0014) | **contact_id** (→ supplier_contact) | verifier_id → app_user, signing_key_id → user_signing_key | import_key_id (a root key id, for the owner-run import), source (the verifier's own), source_note_ct, statement, statement_sha256, signature, verified_at; either verifier and key, or import key (CHECK) |
+| `supplier_contact` | **contact_id**; AK public_id | supplier_id → supplier, proposed_by, verified_by, retired_by → app_user | label, contact_name_ct, phone_ct, phone_bidx, is_callback_number, source, source_note_ct, proposed_at, verified_at (NULL while pending), retired_at, retire_reason_ct (0014), verifications_required (0016) |
+| `contact_verification` (0014; several per number since 0016) | **verification_id** (0016; until then contact_id); AK (contact_id, verifier_id) where a verifier is named; at most one import record per contact | contact_id → supplier_contact, verifier_id → app_user, signing_key_id → user_signing_key | import_key_id (a root key id, for the owner-run import), source (the verifier's own), source_note_ct, statement, statement_sha256, signature, verified_at; either verifier and key, or import key (CHECK) |
 | `bank_mandate` | **mandate_id**; AK public_id; AK (supplier_id, version); AK supplier_id where status = 'ACTIVE' | supplier_id → supplier, proposed_by, activated_by → app_user | sort_code_ct, account_number_ct, iban_ct, account_name_ct, evidence_ct, account_bidx, status, source, proposed_at, activated_at, superseded_at |
 | `mandate_activation` (0006) | **mandate_id** (→ bank_mandate) | activator_id → app_user, signing_key_id → user_signing_key | import_key_id (a root key id, for an owner-run import), statement, statement_sha256, signature, activated_at; either activator and key, or import key (CHECK) |
 
@@ -260,7 +258,7 @@ and `user_session.client_hash` (a keyed digest, not an address).
 
 Primary keys and `UNIQUE` constraints create the implicit indexes (`public_id`, `sha256`, `token_hash`, `hash`,
 `storage_name`, `username`, `payment_batch_item.invoice_id`, `mandate_activation.mandate_id`, …); migration 0012
-dropped the implicit `audit_checkpoint_seq_key`. The 19 explicit indexes and the queries they serve:
+dropped the implicit `audit_checkpoint_seq_key`. The 22 explicit indexes and the queries they serve:
 
 | Index | Definition | Serves |
 |---|---|---|
@@ -268,6 +266,9 @@ dropped the implicit `audit_checkpoint_seq_key`. The 19 explicit indexes and the
 | `user_session_user` | (user_id) WHERE revoked_at IS NULL | revoking all of a user's sessions |
 | `supplier_domain_supplier`, `supplier_sender_address_supplier`, `supplier_contact_supplier` | (supplier_id) | supplier detail; the provenance directory |
 | `supplier_contact_phone` | (phone_bidx) | "is this number on file?" |
+| `contact_verification_contact` (0016) | (contact_id) | the verification records of a number (the primary key no longer serves this) |
+| `contact_verification_one_per_verifier` (0016) | UNIQUE (contact_id, verifier_id) WHERE verifier_id IS NOT NULL | nobody verifies the same number twice |
+| `contact_verification_one_import` (0016) | UNIQUE (contact_id) WHERE import_key_id IS NOT NULL | at most one import attestation per number |
 | `bank_mandate_one_active` | UNIQUE (supplier_id) WHERE status = 'ACTIVE' | at most one ACTIVE mandate (DB-8) |
 | `bank_mandate_account` | (account_bidx) | mule detection: the same account at another supplier (R7) |
 | `invoice_supplier_time` | (supplier_id, submitted_at DESC) | point-in-time supplier history (`history_for`) |
@@ -296,12 +297,12 @@ dropped the implicit `audit_checkpoint_seq_key`. The 19 explicit indexes and the
 | `mandate_activation_required` | `bank_mandate` AFTER INSERT OR UPDATE, constraint trigger, deferred | `mandate_activation_required` (0006) | a mandate becomes ACTIVE only with an activation record of the same activator and time, or the import's (DB-8) |
 | `mandate_activation_guard` | `mandate_activation` BEFORE INSERT OR UPDATE OR DELETE | `mandate_activation_guard` (0006) | the record describes a PROPOSED/ACTIVE mandate, uses the activator's own live key, activator holds FINANCE_APPROVER and ≠ proposer; import records only by the owner for imported mandates; immutable (DB-8, DB-9) |
 | `invoice_callback_guard` | `invoice` BEFORE UPDATE | `invoice_callback_guard` (0007) | VERIFIED / STAGE1_APPROVED / AUTHORISED need enough independent confirmed call-backs (two for a payee change); the checker is not a confirmer (DB-2, DB-3) |
-| `callback_sod_guard` | `callback_verification` BEFORE INSERT | `callback_sod_guard` (0007, redefined in 0014) | the uploader cannot confirm; nobody confirms the same payee twice; since 0014 neither the supplier's creator, the number's proposer or verifier nor the payee mandate's proposer (DB-3) |
+| `callback_sod_guard` | `callback_verification` BEFORE INSERT | `callback_sod_guard` (0007, redefined in 0014 and 0016) | the uploader cannot confirm; nobody confirms the same payee twice; since 0014 neither the supplier's creator, the number's proposer nor the payee mandate's proposer, and since 0016 none of the number's verifiers (`contact_verified_by_user`) (DB-3) |
 | `callback_statement_guard` | `callback_verification` BEFORE INSERT OR UPDATE OR DELETE | `callback_statement_guard` (0013) | a new call-back carries statement, hash and signature bound to the performer's live key, and its statement describes exactly this row; record and signature immutable except `invalidated_at` (once) and the retention purge of the free text (once); no deletes (DB-3) |
 | `callback_check_guard` | `callback_check` BEFORE INSERT OR UPDATE OR DELETE | `callback_check_guard` (0013) | each check row is written once and equals the value the signed statement records for it (DB-3) |
-| `callback_verified_number_guard` | `callback_verification` BEFORE INSERT | `callback_verified_number_guard` (0014) | the number dialled was VERIFIED, with its verification record, before the call and is not retired (DB-3) |
-| `supplier_contact_guard` | `supplier_contact` BEFORE INSERT OR UPDATE OR DELETE | `supplier_contact_guard` (0014) | created pending (`HISTORICAL_IMPORT` only by the owner role, without proposer); proposer with a finance role and a note; immutable but for one verification together with its record and one final retirement with who and why; never deleted (DB-3) |
-| `contact_verification_guard` | `contact_verification` BEFORE INSERT OR UPDATE OR DELETE | `contact_verification_guard` (0014) | written once for a pending, unretired number; `sha256(statement)`; an import only by the owner for an imported number; otherwise the verifier's own live key, FINANCE_APPROVER, verifier ≠ proposer; the statement describes exactly this number, its proposal and this verification; immutable (DB-3) |
+| `callback_verified_number_guard` | `callback_verification` BEFORE INSERT | `callback_verified_number_guard` (0014, redefined in 0016) | the number dialled was completely verified (`contact_fully_verified`: an import record, or enough distinct verifiers other than the proposer, and `verified_at` equal to a record's time) before the call and is not retired (DB-3) |
+| `supplier_contact_guard` | `supplier_contact` BEFORE INSERT OR UPDATE OR DELETE | `supplier_contact_guard` (0014, redefined in 0016) | created pending (`HISTORICAL_IMPORT` only by the owner role, without proposer); proposer with a finance role and a note; immutable — `verifications_required` included — but for the step to VERIFIED, which needs the last signed record and `verifications_required` distinct verifiers other than the proposer (or the import record), and one final retirement with who and why; never deleted, by any role (DB-3) |
+| `contact_verification_guard` | `contact_verification` BEFORE INSERT OR UPDATE OR DELETE | `contact_verification_guard` (0014, redefined in 0016) | written for a pending, unretired number, one record per verifier (0016); `sha256(statement)`; an import only by the owner for an imported number; otherwise the verifier's own live key, FINANCE_APPROVER, verifier ≠ proposer; the statement describes exactly this number, its proposal and this verification; immutable (DB-3) |
 | `mandate_rejection_guard` | `bank_mandate` BEFORE UPDATE OF status | `mandate_rejection_guard` (0014) | ACTIVE → REJECTED only without a BATCHED invoice or batch item and with a signed DENIED call-back on the mandate (DB-8, N5) |
 | `approval_sod_guard` | `approval` BEFORE INSERT | `approval_sod_guard` (0007) | a stage-2 APPROVE is refused from a call-back confirmer or a corrector of the payment terms (DB-2) |
 | `signing_key_guard` | `user_signing_key` BEFORE INSERT OR UPDATE | `signing_key_guard` (0011) | no pre-revoked insert; owner, public key, creation time and certificate immutable; revocation final (DB-11) |
@@ -315,7 +316,8 @@ Triggers of one table and timing fire in name order, which several guards rely o
 example `invoice_callback_guard` runs before `invoice_guard`, `callback_guard` before `callback_sod_guard`). Helper
 functions `confirmed_callback_by(invoice, mandate)`, `user_has_role(user, role)` (0001),
 `confirmed_callback_users(invoice, mandate, amount, supplier)` and `payee_changing(invoice, mandate, assessment)`
-(0007) (`STABLE`, SQL) are shared by the guards; 0013 redefined the first three so that unsigned call-back rows never
+(0007), `contact_fully_verified(contact)` and `contact_verified_by_user(contact, user)` (0016) (`STABLE`, SQL) are
+shared by the guards; 0013 redefined the first three so that unsigned call-back rows never
 count and the confirmed currency must match, and `payee_changing` so that only a BATCHED historical import or a
 payment-batch item makes a mandate "paid" (the workflow additionally verifies the batch manifest's signature,
 `paycheck/ledger/repository.py:mandate_paid_before`). 0014 redefined `confirmed_callback_by` and
@@ -323,13 +325,14 @@ payment-batch item makes a mandate "paid" (the workflow additionally verifies th
 fully checked CONFIRMED row of the invoice's payee, amount and currency, through a number of its supplier verified
 before the call and not retired then, by a performer who is none of the uploader (0001's version had counted the
 uploader), the supplier's creator, the number's proposer and verifier and the payee mandate's proposer, and whose
-signing key is still live. `callback_statement_guard` sorts after `callback_guard` and `callback_sod_guard`, and
+signing key is still live. 0016 redefined both again for several verification records per number: the number must
+have been completely verified before the call, and *every* verifier is excluded. `callback_statement_guard` sorts after `callback_guard` and `callback_sod_guard`, and
 `callback_verified_number_guard` after `callback_statement_guard`, so the earlier, more precise refusals still come
 first. Triggers are a backstop: the application performs the
 same checks first, so in the workflow tests their refusal branches are never reached;
 `tests/traceability/test_trace_db_backstops.py` exercises each one directly ([`TRACEABILITY.md`](TRACEABILITY.md)
 §3–§4), `tests/workflow/test_review_round2.py` the call-back guards of 0013 and `tests/db/test_verified_numbers_db.py`
-every guard and both counting functions of 0014.
+every guard and both counting functions of 0014 as redefined by 0016 (the file was updated for two verifiers).
 
 ### 4.5 Life-cycle columns instead of deletes
 
@@ -345,8 +348,10 @@ columns are final once set, even for the owner role: `user_signing_key.revoked_a
 number's verification and retirement (`supplier_contact_guard`, 0014); `mandate_activation` and
 `contact_verification` rows are never updated or deleted at all (`mandate_activation_guard`, 0006;
 `contact_verification_guard`, 0014), and since 0014 neither are `supplier_contact` rows — a number is retired, never
-deleted, even by the owner role (see the retention note in
-[`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md), R-12). The exceptions are
+deleted, and its ciphertext columns cannot be changed, even by the owner role. **Open action:** retention rule R-12
+can therefore not be executed for supplier contact data today; the intended design — an owner-run purge that nulls
+the ciphertext columns of retired numbers past retention and stamps a `pii_purged_at` column, which the guard would
+permit once — is not implemented ([`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md), R-12). The exceptions are
 sessions (deleted 30 days after ending), role assignments (revocation deletes the `user_role` row; the audit chain keeps
 the history), TOTP enrolments (deleted on an MFA reset), `extracted_field` rows (replaced on re-analysis; corrections keep
 the history in `field_correction`) and domain or sender-address verifications removed from the ledger.
@@ -403,7 +408,7 @@ checked against the relation that contains it.
 | `mandate_id → activator_id, activated_at` in `mandate_activation`, equal to `bank_mandate.activated_by, activated_at` | `mandate_activation` | checked redundancy (§5.3, E16) |
 | `(user_id, public_key, created_at) → certificate` | `user_signing_key` | derived, checked (§5.3, E17) |
 | `callback_id → statement` facts (mandate, account MAC, amount, currency, number, phone MAC, checks, performer, time) | `callback_verification` | checked redundancy (§5.3, E18) |
-| `contact_id → verifier_id, verified_at` in `contact_verification`, equal to `supplier_contact.verified_by, verified_at` | `contact_verification` | checked redundancy (§5.3, E19) |
+| `verification_id → contact_id, verifier_id, verified_at` in `contact_verification`; the last record's `verifier_id, verified_at` equal `supplier_contact.verified_by, verified_at` | `contact_verification` | checked redundancy (§5.3, E19) |
 | `plaintext → blind index` | `bank_mandate`, `supplier_contact` | derived attribute (§5.3, E9) |
 
 Every other relation is in BCNF: the only determinants are its candidate keys. The composite-key relations
@@ -441,7 +446,7 @@ the other, the opposite of the update anomaly normalisation guards against.
 | E16 | `mandate_activation.activator_id`, `activated_at` repeat `bank_mandate.activated_by`, `activated_at`; `mandate_activation.statement` repeats the mandate's public id, supplier, account blind index, version, source, proposer and activator (0006) | the signed statement is the evidence of who made the details payable and must be self-contained; the copies let the database tie the record to the status change and let Python compare what was signed with what is current | `mandate_activation_required` (same activator and time, at commit), `mandate_activation_guard` (`sha256(statement)`, live key of the activator, immutable); `paycheck/policy/activation.py:activation_problems` rebuilds the statement from the current rows and compares bytes |
 | E17 | `user_signing_key.certificate`, `cert_key_id` — a signature over the owner's public id, `public_key` and `created_at` (0011) | a stored public key proves nothing on its own; the certificate proves the server created the key for that user | `signing_key_guard` (the certified columns never change), CHECK `user_signing_key_live_is_certified`; `ApprovalSigningService.certificate_valid` re-checks it against the ring |
 | E18 | `callback_verification.statement` repeats the row's call-back, invoice, outcome, mandate, amount, currency, number, performer and time, the account and phone blind indexes and the six checks (0013) | the performer's signed attestation must be self-contained; the copies let the database tie it to its row and Python compare what was signed with what is current | `callback_statement_guard` (the statement describes the row; immutable), `callback_check_guard` (each check equals the signed value); `paycheck/policy/records.py:callbacks_for` rebuilds the statement and compares bytes |
-| E19 | `contact_verification.verifier_id`, `verified_at` repeat `supplier_contact.verified_by`, `verified_at`; the statement repeats the number's supplier, public id, phone blind index, label, source, proposer and times (0014) | the verification is the signed evidence that a second person checked the number independently | `supplier_contact_guard` (verification only together with a matching record), `contact_verification_guard` (hash, statement describes the number, immutable); `paycheck/policy/contact_statement.py:contact_problems` rebuilds the statement and compares bytes |
+| E19 | the `verifier_id`, `verified_at` of a number's last `contact_verification` record repeat `supplier_contact.verified_by`, `verified_at`; each statement repeats the number's supplier, public id, phone blind index, label, source, proposer and times (0014, 0016) | each verification is the signed evidence that another person checked the number independently; two are needed | `supplier_contact_guard` (verification only together with a matching record), `contact_verification_guard` (hash, statement describes the number, immutable); `paycheck/policy/contact_statement.py:contact_problems` rebuilds the statement and compares bytes |
 
 ### 5.4 What normalisation cannot do with encrypted data
 
@@ -695,9 +700,12 @@ Table constraints: `CHECK (idle_expires_at <= absolute_expires_at)`; `CONSTRAINT
 | `proposed_at` | timestamptz | no | `DEFAULT now()` | 0014 |
 | `retired_by` | bigint | yes | `REFERENCES app_user (user_id)` | 0014 |
 | `retire_reason_ct` | bytea | yes | `CHECK (… octet_length ≤ 8192)` **AES-256-GCM (PCE1)** | 0014 |
+| `verifications_required` | smallint | no | `DEFAULT 2`; `CHECK (verifications_required BETWEEN 1 AND 5)`; immutable (`supplier_contact_guard`) | 0016 |
 
 Table constraints (0014): `supplier_contact_verified_pair CHECK (verified_by IS NULL OR verified_at IS NOT NULL)`. Rows
-written before 0014 became pending: their `verified_at`/`verified_by` moved to `proposed_at`/`proposed_by`. Grants:
+written before 0014 became pending: their `verified_at`/`verified_by` moved to `proposed_at`/`proposed_by`. 0016 set
+`verified_at`/`verified_by` back to NULL for every unretired, non-imported number with fewer distinct verifiers than
+`verifications_required`; its existing record stays as the first verification. Grants:
 `paycheck_app` SELECT, INSERT, UPDATE (`retired_at`; since 0014 also `verified_at`, `verified_by`, `retired_by`,
 `retire_reason_ct`); trigger `supplier_contact_guard`.
 
@@ -705,7 +713,8 @@ written before 0014 became pending: their `verified_at`/`verified_by` moved to `
 
 | Column | Type | Null | Constraints, default | Since |
 |---|---|---|---|---|
-| `contact_id` | bigint | no | `PRIMARY KEY REFERENCES supplier_contact` | 0014 |
+| `verification_id` | bigint | no | `GENERATED ALWAYS AS IDENTITY PRIMARY KEY` | 0016 |
+| `contact_id` | bigint | no | `REFERENCES supplier_contact` (the primary key until 0016) | 0014/0016 |
 | `verifier_id` | bigint | yes | `REFERENCES app_user (user_id)` (NULL for a ledger import) | 0014 |
 | `signing_key_id` | bigint | yes | `REFERENCES user_signing_key` (the verifier's key) | 0014 |
 | `import_key_id` | text | yes | `CHECK (import_key_id ~ '^[A-Za-z0-9]{1,16}$')` (root key id of the `ledger-import-signing` key) | 0014 |
@@ -716,7 +725,7 @@ written before 0014 became pending: their `verified_at`/`verified_by` moved to `
 | `signature` | bytea | no | `CHECK (octet_length(signature) = 64)` **Ed25519** | 0014 |
 | `verified_at` | timestamptz | no |  | 0014 |
 
-Table constraints: `CHECK ((verifier_id IS NOT NULL AND signing_key_id IS NOT NULL AND import_key_id IS NULL AND source <> 'HISTORICAL_IMPORT' AND source_note_ct IS NOT NULL) OR (verifier_id IS NULL AND signing_key_id IS NULL AND import_key_id IS NOT NULL AND source = 'HISTORICAL_IMPORT' AND source_note_ct IS NULL))`. Grants: `paycheck_app` SELECT, INSERT; `paycheck_auditor` SELECT; trigger `contact_verification_guard`.
+Table constraints: `CHECK ((verifier_id IS NOT NULL AND signing_key_id IS NOT NULL AND import_key_id IS NULL AND source <> 'HISTORICAL_IMPORT' AND source_note_ct IS NOT NULL) OR (verifier_id IS NULL AND signing_key_id IS NULL AND import_key_id IS NOT NULL AND source = 'HISTORICAL_IMPORT' AND source_note_ct IS NULL))`. Indexes (0016): `contact_verification_contact (contact_id)`, `UNIQUE contact_verification_one_per_verifier (contact_id, verifier_id) WHERE verifier_id IS NOT NULL`, `UNIQUE contact_verification_one_import (contact_id) WHERE import_key_id IS NOT NULL`. Grants: `paycheck_app` SELECT, INSERT; `paycheck_auditor` SELECT; trigger `contact_verification_guard`.
 
 #### `bank_mandate`
 

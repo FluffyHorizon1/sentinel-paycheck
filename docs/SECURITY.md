@@ -1,15 +1,16 @@
 # PayCheck security architecture
 
 *Team Sentinel, CITY2165 (CITY2163 defensive application; CITY2162 risk treatment evidence). This document describes
-the security design **as implemented** on 25 November 2026, including the fixes F1–F9 of the first independent
-security review (commit `fb6a7a9`) and the round-2 and stream-B fixes of the second ([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)).
+the security design **as implemented** on 26 November 2026 (branch `round3-hardening`), including the fixes F1–F9 of
+the first independent security review (commit `fb6a7a9`), the round-2 and stream-B fixes of the second and the fixes
+of the third round — R3-1, R3-2 and B3-1–B3-8 ([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)).
 Every mechanism below is named by the file and function, trigger or setting that implements it; claims about
 verification point at [`TRACEABILITY.md`](TRACEABILITY.md). The threats (`T01`–`T65`), controls (`C01`–`C90`) and
 database invariants (`DB-1`–`DB-12`) are defined in [`THREAT_MODEL.md`](THREAT_MODEL.md).
 The vulnerability disclosure policy and the Semester 2 Rules of Engagement are in the repository-root
 [`SECURITY.md`](../SECURITY.md); container hardening is justified flag by flag in
-[`deploy/README.md`](../deploy/README.md). Round 3 of the review (a re-attack of every fix) is in progress; passages
-that its first fixes already change carry **Round-3 review: in progress (R3-1).***
+[`deploy/README.md`](../deploy/README.md). What the reviews do and do not establish is stated in
+[`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md) ("Limits of this assurance").*
 
 ## Contents
 
@@ -33,7 +34,7 @@ that its first fixes already change carry **Round-3 review: in progress (R3-1).*
 
 | Principle | How it shows up in PayCheck |
 |---|---|
-| **Controls that do not depend on detection.** APP fraud is defeated by verifying the payee, not by recognising the fraudster. | Every change of payee details is held for an out-of-band call-back to the number already on file (C06: rule `R1_BANK_CHANGE` plus payee policy P-1 in `paycheck/ingest/analysis.py:AssessmentOutcome.hold_required`), and so is the first payment to a mandate that has never been paid (C62, policy P-2; "paid before" only from provable payments, C71), whatever the model says; a payee change needs two independent confirmations (C63, C81), each its performer's signed attestation (C69), through a number that a second person verified from an independent source (C80). The ML score can raise risk but never lower a rule floor (C53, `paycheck/risk/engine.py:assess`). |
+| **Controls that do not depend on detection.** APP fraud is defeated by verifying the payee, not by recognising the fraudster. | Every change of payee details is held for an out-of-band call-back to the number already on file (C06: rule `R1_BANK_CHANGE` plus payee policy P-1 in `paycheck/ingest/analysis.py:AssessmentOutcome.hold_required`), and so is the first payment to a mandate that has never been paid (C62, policy P-2; "paid before" only from provable payments, C71), whatever the model says; a payee change needs two independent confirmations (C63, C81), each its performer's signed attestation (C69), through a number that two approvers other than its proposer each verified from an independent source (C80). The ML score can raise risk but never lower a rule floor (C53, `paycheck/risk/engine.py:assess`). |
 | **Defence in depth across trust boundaries.** | Each workflow rule is checked in Python first (precise error) and again by a PostgreSQL trigger (§10; each trigger's refusals are tested directly, [`TRACEABILITY.md`](TRACEABILITY.md) §3); approvals and the payee's mandate activation are additionally re-verified cryptographically at export (§5). |
 | **What the database cannot authenticate, the application signs.** The application role's credentials alone (ADV10) must not be enough to create trusted state. | The key ring never reaches PostgreSQL, so rows whose authenticity matters carry a signature or MAC made in the application tier and are re-verified in Python before they are trusted: mandate activations (C58), signing-key certificates (C59), audit events (C60), session tokens (C12), call-back outcomes (C69), call-back number verifications (C80) and the payment history behind P-2 (signed batch manifests, C71). The triggers enforce structure, consistency and immutability around them (§10). What the role can still do is block: a forged row is never counted, but the separation-of-duties exclusions look at every row (§14, R15). |
 | **Fail closed.** | Missing or unverifiable model → a strict deployment does not start, any other runs in explicit, audited rules-only mode (§9); a failing key-revocation listener aborts the revocation (§5.9); any sandbox anomaly → `ANALYSIS_FAILED` (§7); redaction errors never fall back to the unredacted image (§7); a refused re-verification refuses the *whole* payment batch (§5). |
@@ -179,7 +180,7 @@ the owner role ([`OPERATIONS.md`](OPERATIONS.md) §3).
 | `PAYCHECK-PAYMENT-BATCH-V1` | HKDF export key | `paycheck/export/manifest.py:verify_manifest`, and by anyone via `GET /api/exports/{id}/signature` |
 | `PAYCHECK-MODEL-MANIFEST-V1` | offline model key | `paycheck/ml/serving.py:load_model_bundle` |
 | `PAYCHECK-CALLBACK-V1` | the call-back performer's per-user key, after step-up, over the call-back statement (N1, C69; §5.5) | `paycheck/policy/records.py:callbacks_for` (→ `user_signature_valid`), on every load: views, recording, stage 1 and 2, activation evidence, export |
-| `PAYCHECK-CONTACT-VERIFICATION-V1` | the certified per-user key of the FINANCE_APPROVER who verifies a call-back number another user proposed (N3, C80; §5.7), or the HKDF `ledger-import-signing` key for a number of the owner-run import | `paycheck/policy/contact_statement.py:contact_problems`, before every call-back and in every view, reveal and history build |
+| `PAYCHECK-CONTACT-VERIFICATION-V1` | the certified per-user key of each FINANCE_APPROVER who verifies a call-back number another user proposed — one signed record per verifier, two required (N3, R3-1, C80; §5.7), or the HKDF `ledger-import-signing` key for a number of the owner-run import | `paycheck/policy/contact_statement.py:contact_problems`, before every call-back and in every view, reveal and history build |
 
 Every signature is over `domain ‖ 0x00 ‖ message`, so a signature made for one purpose can never be replayed as
 another even if the message bytes coincide (`tests/foundation/test_crypto_canonical.py::test_signature_domain_separation`).
@@ -194,7 +195,10 @@ another even if the message bytes coincide (`tests/foundation/test_crypto_canoni
 * **Policy (NIST SP 800-63B rev. 4):** at least 12 code points after NFKC normalisation, at most 1024; no composition
   rules or periodic expiry; a bundled blocklist of common/breached passwords matched on the whole password and its
   "core" (leetspeak undone, edge digits stripped) plus context words (service, organisation, username, display name);
-  trivially predictable structures refused (`paycheck/auth/passwords.py:PasswordPolicy`).
+  trivially predictable structures refused (`paycheck/auth/passwords.py:PasswordPolicy`). Since round 3 (B3-3) a new
+  password that has the form of a recovery code is refused too (`recovery_code_form`, `400`): the login throttle treats
+  attempts of that form differently (§3.5), which is safe only if no password can have it
+  (`tests/security/test_passwords.py::test_passwords_of_the_form_of_a_recovery_code_are_refused`).
 * **Enumeration resistance:** every login attempt that is not blocked costs exactly one Argon2 verification — against
   the real hash, or a dummy hash for unknown or inactive accounts (`PasswordService.verify(None, …)`, `burn`); errors
   are uniform. Real and unknown usernames share one in-memory throttle (an HMAC of the submitted name under the
@@ -204,7 +208,8 @@ another even if the message bytes coincide (`tests/foundation/test_crypto_canoni
 * **Administrator-issued credentials** (B2, C88): an administrator never chooses a password any more. Every MFA reset
   (`POST /api/admin/users/{id}/reset-mfa`) and password reset (`paycheck user reset-password`) replaces the password
   hash with Argon2id of a server-generated **recovery code** (`paycheck/auth/recovery.py:new_code`: 20 Crockford
-  base32 symbols, 100 bits, `XXXXX-XXXXX-XXXXX-XXXXX`, canonicalised on input), shown once and never stored, logged
+  base32 symbols, 100 bits, `XXXXX-XXXXX-XXXXX-XXXXX`, canonicalised on input — since B3-3 narrowly: four groups of
+  five symbols in any case, separators only between the groups, after NFKC), shown once and never stored, logged
   or audited in clear; so after an MFA reset the old password opens nothing
   (`tests/api/test_auth_round2_recovery.py::test_after_an_mfa_reset_the_old_password_opens_nothing`). The first
   successful sign-in redeems it under the user-row lock with a compare-and-swap of the hash, which is then bound to
@@ -285,6 +290,26 @@ Two budgets now never touch (`paycheck/auth/lockout.py`; C87):
   untrusted clients (`login_account_max_failures`, 20). Anonymous failures never write the in-session budget, so they
   cannot block step-up (`::test_anonymous_failures_never_block_step_up_inside_a_live_session`) or undo an
   administrator's unlock (`::test_an_administrator_unlock_is_no_longer_undone_by_the_attacker`).
+* **A recovery code can always be redeemed** (B3-3). Round 3 showed that an attacker who kept the account-wide counter
+  blocked also kept the victim from redeeming the recovery code an administrator had just issued. An attempt whose
+  password has the *form* of a recovery code is now neither refused by nor counted in the account-wide counter — it is
+  throttled per client only (five, then back-off: ample against 100 random bits). The form is decided on the submitted
+  text alone, so real, unknown and reset accounts behave identically, and the password policy refuses passwords of
+  that form (§3.1), so nothing of the form verifies against a policy-compliant password
+  (`tests/api/test_auth_round2_recovery.py::test_a_recovery_code_is_redeemable_while_the_account_wide_counter_is_kept_blocked`,
+  `::test_wrong_codes_block_their_sender_only_and_are_treated_alike_for_every_account`). Not covered: an
+  administrator-set *initial password* is not code-shaped and stays subject to the account-wide counter — issue a
+  recovery code (`reset-password`, `reset-mfa`) for an account under attack (§14, R11).
+* **Bounded memory and audit volume** (round 3, informational). A refusal is decided on existing entries and allocates
+  nothing, and an attempt that never ran (`503`) gives its entries back; ceilings of 50,000 accounts, 32 clients and 16
+  devices per account and 65,536 client counters overall (beyond them an attempt is counted account-wide only) bring
+  the worst case from about 2.8 GiB to 31 MiB measured
+  (`tests/security/test_lockout_policy.py::test_the_worst_case_memory_of_the_throttle_is_a_few_dozen_mebibytes`).
+  Refused logins are audited in aggregate: the first refusal of an account at once, then at most one
+  `auth.login.failed` per account per minute carrying `refused: <count>`, at most 30 such events per minute overall;
+  the remainder travels as `refused_before` on the account's next audited attempt, so a flood buys no audit writes
+  (`tests/api/test_auth_round2_lockout.py::test_refused_logins_do_not_buy_audit_writes`). Alerting must therefore sum
+  `refused`, not count events ([`OPERATIONS.md`](OPERATIONS.md) §9).
 * **Progressive blocks**, one `BackoffPolicy` for every counter: `login_max_failures` (5) free failures, then a block
   of `lockout_minutes` (15) doubling up to `login_backoff_cap_minutes` (24 h), one attempt after each block; blocked
   attempts are refused unchecked (`423 ACCOUNT_LOCKED` + `Retry-After`, identical for real and unknown usernames, no
@@ -293,10 +318,25 @@ Two budgets now never touch (`paycheck/auth/lockout.py`; C87):
   then about one a day — a rate, which the auth hand-off documents as its equivalence to NIST SP 800-63B §3.2.2's cap
   of 100 consecutive failures. An administrator's unlock clears both budgets of the account in this process.
 * **Argon2 memory** (B3, C89; `paycheck/auth/argon2gate.py`): every Argon2id computation — login, dummy `burn`,
-  step-up, password change, rehash, signing-key wrap and unwrap, recovery codes — passes one process-wide weighted FIFO
+  step-up, password change, rehash, signing-key wrap and unwrap, recovery codes — passes one process-wide weighted
   gate: `argon2_memory_budget_mib` (256 = four 64 MiB computations), at most `argon2_max_waiting` (16) waiters for at
   most `argon2_wait_seconds` (2), otherwise `503 SERVICE_BUSY` + `Retry-After` at once; a busy refusal costs the user
-  nothing from either budget. Parameters read from the database (stored hashes, key-envelope `kdf_params`) are checked
+  nothing from either budget. Since round 3 (B3-1) the gate has **two lanes**, because a flood of anonymous logins
+  could fill it and starve step-up, and a sign-off could meet `503` after its TOTP step was spent. *Anonymous* is the
+  password check of a login without a valid device cookie, for real and unknown usernames alike: at most
+  `argon2_anonymous_share_percent` (50 %) of the budget and `argon2_anonymous_max_waiting` (4) waiting places; when
+  those are full such a login is answered `503` before the database is asked — no lookup, no counter, no audit event,
+  no Argon2. *Session* is everything else (step-up, signing, password change, logins from a trusted device,
+  administration): it may use the whole budget, so the other half is always its own, and its waiters go first. A
+  step-up reserves `max(password check, signing-key unwrap)` once, before anything is spent, and the reservation stays
+  with the request (`gate.request_scope()` in the API middleware) for the signature that follows until the response
+  starts; a failed step-up keeps nothing. A configuration whose anonymous share cannot hold one computation is refused
+  in every environment, and production also requires the remainder to hold one
+  (`tests/api/test_auth_round2_argon2.py::test_an_anonymous_login_flood_cannot_starve_step_up`,
+  `::test_a_saturated_anonymous_lane_refuses_logins_before_any_work_but_not_trusted_devices`,
+  `::test_a_sign_off_over_http_asks_the_gate_exactly_once_and_returns_everything`). Residual: during such a flood a
+  sign-in from a browser *without* a device cookie can itself meet `503` — the newcomer and the flood share the
+  anonymous lane, and the edge's per-client limits are what thins the flood (§14, R11). Parameters read from the database (stored hashes, key-envelope `kdf_params`) are checked
   against a ceiling (memory within the budget, t ≤ 10, p ≤ 16) before computing, so a planted `m = 4 GiB` hash costs one
   dummy verification. At start-up the budget plus the upload spool must fit in half the container's memory limit
   (refused in production, warned elsewhere); compose sets `MALLOC_ARENA_MAX=2`. The production cost (m = 64 MiB, t = 3,
@@ -350,14 +390,13 @@ hierarchy, no wildcard):
   checker excluded from the confirmers, a payee change involves at least four distinct recorded identities: uploader,
   two confirmers, checker. Since round 2 a confirmation counts only as its performer's signed attestation (C69, §5.5),
   so rows written with the application role's credentials never count (N1); the number dialled must have been
-  verified by a second person (C80), and the supplier's creator, the proposer and verifier of that number and the
-  proposer of the payee mandate never confirm (C81, §5.7) — so paying new bank details takes at least four distinct
-  **people**, not only identities — five through a number added in the application since round 3
+  verified by two approvers other than its proposer (C80), and the supplier's creator, the proposer and every verifier
+  of that number and the proposer of the payee mandate never confirm (C81, §5.7) — so paying new bank details takes
+  four distinct **people**, not only identities, and five through a number added in the application
   (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`).
-* **Call-back numbers** (N3, C80): proposed by a finance user, verified by a FINANCE_APPROVER who is not the proposer
-  (`supplier.contact.verify`; the proposer gets an audited `403` before any step-up), retired by any finance user;
-  `paycheck/policy/contacts.py`, §5.7. **Round-3 review: in progress (R3-1).** Since migration 0016 a number added in the application needs two
-  such approvers.
+* **Call-back numbers** (N3, R3-1; C80): proposed by a finance user, verified by two FINANCE_APPROVERs, neither of them
+  the proposer (`supplier.contact.verify`; the proposer and a repeat verifier get an audited `403` before any
+  step-up — `supplier.contact.verification_denied`), retired by any finance user; `paycheck/policy/contacts.py`, §5.7.
 * **Mandate dual control** (DB-8): the activator of new bank details differs from the proposer and holds
   FINANCE_APPROVER; details taken from an invoice become ACTIVE only through that invoice's call-back-verified stage-2
   approval (`mandate_guard`). Every activation is also a **signed act** (F1, C58, §5.4): the database accepts the status
@@ -566,29 +605,37 @@ them is unproven — the fail-safe direction, more call-backs, never fewer
 backstop `payee_changing` (redefined in 0013) no longer counts BATCHED uploads; it cannot verify the manifest signature,
 so the Python check is authoritative at analysis, call-back, stage 1, stage 2 and export.
 
-### 5.7 Independently verified call-back numbers and independent confirmers (C80, C81, N3)
+### 5.7 Independently verified call-back numbers and independent confirmers (C80, C81; N3, R3-1)
 
 A call-back is only as independent as the number it dials. Until round 2 a supplier's first number was whatever its
 creator typed, recorded as verified by that same person: one malicious clerk could onboard a supplier (or add a "new
 accounts line") ringing a phone they control, and every honest colleague's genuine, signed call-back reached the
-fraudster (the "ghost supplier"). Now (migration 0014, `paycheck/policy/contacts.py`,
+fraudster (the "ghost supplier"). Round 2 required one independent verifier; round 3 showed that one dishonest
+approver was then enough (R3-1, below) and made it two. Now (migrations 0014 and 0016, `paycheck/policy/contacts.py`,
 `paycheck/policy/contact_statement.py`):
 
-* **Proposed, then verified by someone else.** A number is proposed `PENDING_VERIFICATION` — at supplier creation
+* **Proposed, then verified by two others.** A number is proposed `PENDING_VERIFICATION` — at supplier creation
   (`callback_source`, `callback_source_note`) or with `POST /api/suppliers/{id}/contacts` — with its proposer, time,
   `ContactSource` (`SIGNED_CONTRACT`, `OFFICIAL_WEBSITE`, `PUBLIC_DIRECTORY`, `PRIOR_VERIFIED_CORRESPONDENCE`, `OTHER`)
-  and an encrypted note of where it was found; a number already on file for another supplier is refused. It becomes
-  VERIFIED only when a FINANCE_APPROVER other than the proposer looks it up in an independent source of their own
-  and, after step-up, signs the canonical statement (domain `PAYCHECK-CONTACT-VERIFICATION-V1`: supplier, contact,
-  phone MAC, label, both sources and note digests, proposer, verifier, times, nonce). Numbers of the owner-run ledger
-  import (`HISTORICAL_IMPORT`) are attested with the ring's `ledger-import-signing` key (`import_contact`, owner role
-  only); numbers written before 0014 became pending. **Round-3 review: in progress (R3-1).** Since migration 0016 a number added in the
-  application needs `callback_number_verifiers_required` (default 2; production refuses fewer) distinct verifying
-  approvers, each excluded from confirming through it.
-* **Re-verified wherever it is used.** `contact_problems` checks the record (present, matching `verified_at` and
-  `verified_by`), the hash, the statement rebuilt from the current rows (only the nonce from the stored bytes), the
-  signature (verifier's certified key valid at `verified_at`, or the import key), the rules (verifier ≠ proposer; the
-  import attests only imported numbers) and that the ciphertext still decrypts to the number its blind index names —
+  and an encrypted note of where it was found; a number already on file for another supplier is refused. Each
+  verification is one FINANCE_APPROVER other than the proposer looking the number up in an independent source of
+  their own and, after step-up, signing the canonical statement (domain `PAYCHECK-CONTACT-VERIFICATION-V1`: supplier,
+  contact, phone MAC, label, both sources and note digests, proposer, verifier, times, nonce). The number becomes
+  VERIFIED only with the last of the verifications it needs: `callback_number_verifiers_required` distinct approvers
+  (default 2, range 1–5; `Settings.validate_for_production` refuses fewer than 2), fixed on the row as
+  `verifications_required` when the number is proposed; the workflow requires the larger of the setting and the row
+  (`contact_statement.required_verifiers`), so neither a later change of the setting nor a row written with a lower
+  value lowers the floor. A half-verified number counts for nothing: it is not dialled, not revealed and reported as
+  `contact_verifications_missing`. Numbers of the owner-run ledger import (`HISTORICAL_IMPORT`) are attested with the
+  ring's `ledger-import-signing` key alone (`import_contact`, owner role only); numbers written before 0014 became
+  pending, and 0016 returned to pending every unretired number that a single approver had verified under 0014 — its
+  record stays as the first of the two now needed
+  (`tests/workflow/test_review_round3.py::test_r3_a_number_becomes_dialable_with_its_second_independent_verification`,
+  `::test_r3_imported_numbers_need_no_user_verification`, `::test_r3_production_refuses_a_single_verifier`).
+* **Re-verified wherever it is used.** `contact_problems` checks every record (present, enough of them, the last
+  matching `verified_at` and `verified_by`), the hash, the statement rebuilt from the current rows (only the nonce from
+  the stored bytes), the signature (each verifier's certified key valid at the time of their verification, or the
+  import key), the rules (no verifier is the proposer, no verifier twice; the import attests only imported numbers) and that the ciphertext still decrypts to the number its blind index names —
   before every call-back, in every view (`CallbackContactView.signature_valid`), in every reveal and when the history
   features are built. Only a VERIFIED, unretired number whose attestation verifies is dialled or revealed; a VERIFIED
   number whose attestation fails is refused with `400` and a `security.signature_invalid` (`stage: contact`). A
@@ -596,32 +643,53 @@ fraudster (the "ghost supplier"). Now (migration 0014, `paycheck/policy/contacts
   ciphertext was made without the ring), never revealed and refused with an alert
   (`tests/workflow/test_review_round2_phase2.py::test_n3_a_number_planted_in_the_database_is_unusable`).
 * **Retirement** (`.../retire`, reason encrypted, never audited) is final; confirmations made through a number before
-  it was retired stay valid evidence (`CallbackRow.number_valid`).
+  it was retired stay valid evidence (`CallbackRow.number_valid`). Retiring a supplier's last verified number is
+  allowed — the number may be compromised — but raises the critical alert `security.callback_number_retired`
+  (`supplier.contact.retired` carries `last_verified`), because it is also the second step of the sequence below.
+* **A recent change of numbers must be acknowledged** (R3-1; policy floor in `paycheck/ingest/analysis.py:assess_invoice`,
+  re-derived by `paycheck/policy/acknowledgements.py:stage2_acknowledgements`). An invoice that changes who is paid
+  (P-1 or P-2) and whose supplier had any call-back number proposed, verified or retired within
+  `callback_number_change_window_days` (30; 0 disables) before the upload carries the critical reason
+  `CALLBACK_NUMBER_RECENTLY_CHANGED` — the business e-mail compromise sequence "please call our new number", then
+  new bank details. The checker must acknowledge it in the signed stage-2 statement; because it is re-derived up to
+  the stage-2 signature and re-checked at export (`acknowledgement_missing`), a number changed *after* the analysis is
+  caught too (`tests/workflow/test_review_round3.py::test_r3_a_recent_number_change_must_be_acknowledged_at_stage_2`,
+  `::test_r3_no_reason_without_a_payee_change_or_outside_the_window`). It is a policy floor, not a model feature:
+  feature schema `fs-2` is unchanged.
 * **Independent confirmers** (C81): CONFIRMED is refused from — and never counted for — the uploader, the supplier's
-  creator, the proposer and the verifier of the number dialled, the proposer of the payee mandate and a repeat
+  creator, the proposer and every verifier of the number dialled, the proposer of the payee mandate and a repeat
   confirmer; the checker is never a confirmer. Python (`records.counts_towards`, `callbacks.record_callback`) and SQL
   (`callback_sod_guard` and both counting functions, which since 0014 also exclude the uploader) apply exactly the same
-  rules (`tests/db/test_verified_numbers_db.py::test_sql_counts_mirror_counts_towards`).
-* **The database's part** (0014): `supplier_contact_guard` (created pending, imports owner-only, immutable but for one
-  verification together with its record and one final retirement, never deleted), `contact_verification_guard` (hash,
-  the verifier's own live key, FINANCE_APPROVER, verifier ≠ proposer, the statement describes exactly this number;
-  immutable), `callback_verified_number_guard` (the number dialled was verified, with its record, before the call and
-  is not retired). As everywhere, the database cannot verify the Ed25519 signature; Python is authoritative.
+  rules (`tests/db/test_verified_numbers_db.py::test_sql_counts_mirror_counts_towards`). A verifier may still be the
+  checker: verifying a number is not a confirmation (ADR-011, decision 12).
+* **The database's part** (0014, redefined by 0016): `supplier_contact_guard` (created pending, imports owner-only,
+  immutable but for the step to VERIFIED together with its last required record and one final retirement, never
+  deleted; `verifications_required` between 1 and 5 and immutable), `contact_verification_guard` (hash, the verifier's
+  own live key, FINANCE_APPROVER, verifier ≠ proposer, one record per verifier and at most one import record, the
+  statement describes exactly this number; immutable), `callback_verified_number_guard` (the number dialled was
+  completely verified — `contact_fully_verified` — before the call and is not retired). As everywhere, the database cannot verify the Ed25519 signature; Python is authoritative.
 
-**Minimum people.** With every overlap the rules permit and one verifier per number (the round-2 design), paying a new
-supplier or new bank details takes four distinct people: a maker who creates the supplier, proposes its number and
-mandate, uploads and gives stage 1; an approver who activates the mandate, verifies the number and gives stage 2 (none
-of which is a confirmation); and two confirmers who are neither of them nor each other. The ghost-supplier attack of
-one clerk with deceived colleagues fails at the first call-back: nobody can dial the clerk's number until another
-approver has verified it
-(`tests/workflow/test_review_round2_phase2.py::test_n3_one_clerk_cannot_pay_a_ghost_supplier_through_deceived_colleagues`).
-**Round-3 review: in progress (R3-1).** Round 3 showed that a lone verifying approver was still enough with an outside fraudster (a number
-proposed in good faith from a compromised mailbox, verified alone, the genuine number retired); the fix in the working
-tree requires two verifiers per number added in the application, which makes paying through such a number take five
-people (`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`). What remains
-then is stated in the threat model's §6: two colluding insiders, or an external compromise — a supplier phone line
-taken over, or a fully fabricated supplier whose "independent" sources the fraudster controls — which only
-Confirmation of Payee and supplier due diligence address (§14, R7 and R25).
+**Minimum people — no single insider suffices.** With every overlap the rules permit, paying new bank details takes
+four distinct people — a maker who uploads and gives stage 1, a checker, and two confirmers who are neither of them
+nor each other — and **five** whenever the call-back uses a number added in the application, which is every new
+supplier and every replacement number: a maker who creates the supplier, proposes its number and mandate, uploads and
+gives stage 1; an approver who activates the mandate, gives one verification of the number and stage 2 (none of which
+is a confirmation); a second approver who gives the other verification; and two confirmers who are none of the three
+(`tests/workflow/test_review_round2_phase2.py::test_n3_minimum_people_is_five_for_a_new_number`). Four is reached only
+through a number of the owner-run ledger import. The ghost-supplier attack of one clerk with deceived colleagues
+fails at the first call-back
+(`tests/workflow/test_review_round2_phase2.py::test_n3_one_clerk_cannot_pay_a_ghost_supplier_through_deceived_colleagues`),
+and so does the attack round 3 found against the one-verifier design — an honest clerk proposes the fraudster's "new
+direct line" from a compromised supplier mailbox, one dishonest approver verifies it alone, retires the genuine number
+and gives stage 2: the number stays pending without a second verifier, the payee change carries
+`CALLBACK_NUMBER_RECENTLY_CHANGED`, and the retirement of the last number is alerted
+(`tests/workflow/test_review_round3.py::test_r3_one_dishonest_approver_is_no_longer_enough`; verified again in
+round 4). What remains is stated in the threat model's §6 and pinned by a test where it can be: **two colluding
+approvers** who both verify a number the fraudster answers still succeed
+(`tests/workflow/test_review_round3.py::test_r3_two_colluding_approvers_still_succeed`), as do two confirmers who both
+lie — leaving two signed verifications, an audited retirement and a signed acknowledgement behind; and an external
+compromise — a supplier phone line taken over, or a fully fabricated supplier whose "independent" sources deceive two
+honest verifiers — which only Confirmation of Payee and supplier due diligence address (§14, R7 and R25).
 
 ### 5.8 DENIED on a never-paid payee, and the first-payment cooling-off (C82, C85; N5, G)
 
@@ -664,8 +732,12 @@ envelope fails (reasons in `paycheck/auth/hooks.py:REVOCATION_REASONS`). Two rul
    (`paycheck/policy/invalidation.py:restate`: AUTHORISED → REJECTED, STAGE1_APPROVED → HELD or VERIFIED or READY,
    VERIFIED → HELD). A listener exception rolls the revocation back — fail closed, the key stays live
    (`tests/workflow/test_review_round2_phase2.py::test_c_revoking_a_key_restates_the_invoices_it_signed_for`, `tests/workflow/test_review_round2_phase2.py::test_c_a_failing_listener_aborts_the_revocation`).
-   A process without a workflow context for the database — the `paycheck user reset-password` CLI — revokes without
-   restating: rule 1 still applies, and stage 2 and export refuse those invoices with an alert (§14, R26).
+   Since round 3 the CLI does the same: `paycheck/cli.py:CliContext.workflow` builds a workflow context (no model is
+   loaded) — and with it the listener — before `paycheck user reset-password` or any other command that revokes a key
+   (`tests/workflow/test_review_round3.py::test_r26_a_cli_password_reset_invalidates_what_the_revoked_key_signed`,
+   `::test_r26_cli_commands_that_revoke_a_key_register_the_listener_first`). Only a process that uses the security
+   core directly without building a workflow context (a maintenance script) still revokes without restating: rule 1
+   applies there, and stage 2 and export refuse those invoices with an alert (§14, R26).
 
 **Forced states** (E, C84): stage 1 of a VERIFIED and stage 2 of a STAGE1_APPROVED invoice re-derive what the state
 claims from authentic, counting evidence (`verification.callback_evidence_problems`, `stage1_problems`). An invoice whose
@@ -877,8 +949,36 @@ vouch for (turned, stylised) is **painted whole**, with the warning `drawn-conte
 `visual-check-unavailable` without tesseract). Pages with neither images nor annotations do no extra work. Tests:
 `tests/document/test_document_unaccounted.py` (27).
 
-Residual: redaction does not cover details drawn as vector outlines or inside tiling patterns, Type 3 glyph
-procedures or soft-mask groups; content OCR can neither read nor recognise as text (isoluminant colours on a
+**Glyphs that differ from their text layer** (R3-2, C74; `paycheck/document/glyphs.py`). The text layer is what a
+font's ToUnicode map or encoding *claims* each glyph is; an embedded font program draws whatever shapes it contains.
+Round 3's proof of concept used a font whose letters "A"–"J" draw the digits: the page showed a sort code and an
+account number, the text layer held letters, there was no image and no annotation — so nothing was extracted,
+cross-checked or redacted. Nothing about a font program is trusted now, only what it draws. Vouched for
+(`paycheck/document/textlayer.py:glyphs_vouched`) is only a non-embedded standard Type 1 text font whose ToUnicode, if
+any, agrees with its encoding — PDFium draws those from its own glyphs; embedding is judged on the document's own font
+dictionary, and a font name is vouched for only if every font of that name is. Lines drawn by any other font
+(embedded Type 1, TrueType or CFF, CID/Identity-H, Type 3, a lying map) are rendered at 120 DPI (`GLYPH_CHECK_DPI`)
+and read in one tesseract run. A sort code, account number, IBAN, phone number or e-mail address the text layer does
+not explain at that place, or a labelled total it does not show, is re-read at two sharper sizes; if both still show
+it, the page is read from its rendering, as a page with hidden text is — extraction, sensitive regions, phone numbers
+and the cross-checks then work on what is drawn — with the flag `text-layer-visual-mismatch` (rule R13) and the
+warnings `text-layer-visual-mismatch:<field>` and `hidden-text-layer-ignored`. It fails closed: unvouched text beyond
+`GLYPH_CHECK_MAX_PIXELS` (0.6 MP per document) is reported as `drawn-content-not-read`, a failing or missing tesseract
+as `visual-check-unavailable`, and values the detection read saw but the confirming reads could not check are painted.
+An honest embedded-font invoice raises nothing, and a letter O typed for a zero is no mismatch. Tests:
+`tests/document/test_document_glyphs.py` (11 test functions, e.g.
+`::test_letters_drawn_as_digits_are_read_flagged_and_redacted_end_to_end`,
+`::test_a_lying_tounicode_on_a_standard_font_is_caught`, `::test_an_honest_embedded_font_invoice_raises_nothing`).
+Cost: invoices in the standard fonts — the whole synthetic corpus — are not read back and are unchanged (0.56 s);
+an invoice set entirely in an embedded font took 1.23 s end to end, about 0.5 s more per page read, bounded by the
+cap at about +1.1 s (`docs/handoff/document.md` §8.3; [`REQUIREMENTS.md`](REQUIREMENTS.md) NFR-03).
+
+Residual: the glyph check looks only for values a reader would act on, so a font that draws an account *name*
+differently from its text layer is not detected, an unlabelled value drawn over a different text-layer value is
+painted but keeps its text-layer reading, unvouched text beyond 0.6 MP per document is reported rather than read, and
+glyphs OCR cannot read are missed; round 4 confirmed the fix against the reviewer's embedded-font variant and did not
+exercise CID/Identity-H and Type 3 fonts separately. Redaction does not cover details drawn as vector outlines or
+inside tiling patterns, Type 3 glyph procedures or soft-mask groups; content OCR can neither read nor recognise as text (isoluminant colours on a
 background, handwriting, QR codes and other 2-D barcodes); turned or stylised text on pages OCR'd as a whole; an
 account name printed without any label; values in formats the sandbox does not parse; and values an operator types.
 A redacted preview is therefore never presented as "fully redacted". The parent cannot confirm without decoding that
@@ -898,6 +998,21 @@ PayCheck computes SPF, DKIM and DMARC itself (C01) and trusts only what our own 
   genuine top field (a backup or renamed MX, a front-end). Every MX and internet-facing front-end therefore belongs in
   `boundary_mta_hosts`. Client IP and HELO come from the MTA's own TCP-info comment, never from the HELO token. A valid
   ARC seal is bound to the boundary field this walk finds and never stands in for a missing one.
+* **Re-injection** (B3-2). When the boundary field recorded an internal client, the walk used to descend into the next
+  field "by" a boundary host. Behind a source-NAT load balancer or proxy the MX records an internal address for
+  *every* sender, so that next field was the attacker's forged one and SPF and DMARC passed for the supplier. The walk
+  now descends only when the client is in `Settings.reinjection_clients` (`PAYCHECK_REINJECTION_CLIENTS`,
+  comma-separated addresses or CIDRs; default `127.0.0.0/8, ::1/128`; empty disables descent; unparseable or `/0`
+  entries are ignored), only into a field by the *same host*, at most five times, and every descent is a
+  `HEADER_ANOMALY`. Any other internal-looking boundary client (RFC 1918, link-local, ULA, or loopback when not
+  configured) means the boundary is **absent**: SPF `none` and an anomaly
+  (`tests/provenance/test_boundary_walk.py::test_b3_2_spoof_through_a_snat_front_end_is_not_authenticated`,
+  `::test_b3_2_configured_reinjection_is_followed_and_flagged`). **Deployment requirement:** a load balancer or proxy
+  in front of the MX must hand it the real client address — PROXY protocol (Postfix
+  `smtpd_upstream_proxy_protocol = haproxy`, Exim `hosts_proxy`) or XCLIENT; list an address in `reinjection_clients`
+  only if nothing but the organisation's own re-injection can connect from it, and set it empty if inbound mail
+  reaches the MX through a local proxy on loopback. Residual: with the default, a field by the MX from loopback is
+  still followed (and flagged) — only a process on the MX itself can produce it.
 * **Authentication-Results** (RFC 8601 §5) are honoured only from `trusted_authserv_ids` *above* the boundary, and even
   then only as corroboration; every other A-R field is counted in `untrusted_auth_results_ignored` (C08).
 * **The `.eml` is uploaded by a user**, so a whole message — boundary `Received` and `Return-Path` included — can be
@@ -939,12 +1054,30 @@ deviations); DKIM `rsa-sha1` → fail (RFC 8301), keys < 1024 bits → fail, `l=
 discovery per RFC 7489 §6.6.3 with an offline Public Suffix List; a per-message DNS budget with per-stage reservations so
 an expensive SPF record cannot starve the DMARC lookup (C42); DNSSEC is not validated (use a local validating resolver).
 
-**DMARC temperror.** A transient failure of the `_dmarc` lookup yields `DMARC_TEMPERROR` (severity MEDIUM, "DMARC could
-not be checked"; `paycheck/provenance/dmarc.py`), without a hold floor: a temperror cannot make a spoof *pass*, a
-payee change is held anyway (R1/P-1) and a first payment by P-2, and a hold on every temperror would hold every
-invoice during a resolver outage (accepted residual, §14 R18). An ambiguous From (several mailboxes) is `permerror`
-even when the lookup fails, because a sender could otherwise pick a first mailbox whose lookup fails to turn
-`DMARC_FAIL` into a temporary error.
+**DMARC errors: two policy floors** (round 3; `paycheck/ingest/analysis.py:assess_invoice`). Rule R3 holds "DMARC
+fail + known sender", but the frozen feature `dmarc_fail` means "result == fail", so two results stepped around it.
+Both are now held by floors that sit beside the model, like P-1 and P-2 — the feature schema is unchanged:
+
+* **Temporary error from a known sender.** A transient failure of the `_dmarc` lookup yields `DMARC_TEMPERROR`
+  (severity MEDIUM, "DMARC could not be checked"; `paycheck/provenance/dmarc.py`). When the provenance match names a
+  known supplier as the sender, the invoice is held for one call-back; no acknowledgement is required. Before, a spoof
+  sent from a supplier (sub)domain whose policy lookup fails was unauthenticated and not held
+  (`tests/workflow/test_review_round3.py::test_r3_a_known_sender_whose_dmarc_policy_cannot_be_fetched_is_held`). The
+  price is availability: while the resolver is failing, every e-mailed invoice from a known sender waits for a
+  call-back, and the hold does not lift when the resolver recovers. Uploads without an e-mail and senders that match no
+  supplier are unaffected.
+* **Permanent error.** DMARC ends in `permerror` when the From header cannot be evaluated — several mailboxes in one
+  From (RFC 7489 §6.6.1), no usable From domain, or the analyser's fail-closed fallback; an ambiguous From is
+  `permerror` even when the lookup fails, so a sender cannot pick a first mailbox whose lookup fails to turn a failure
+  into a temporary error. Provenance reports it as `DMARC_FAIL`; the invoice is held and the checker must acknowledge
+  `DMARC_FAIL`, as under R3, whichever mailbox the analyser took as the sender
+  (`::test_r3_a_second_mailbox_in_from_no_longer_steps_around_the_dmarc_rule`). A From with several mailboxes is legal
+  but practically unused for invoices; neither synthetic corpus contains one.
+
+Two gaps are accepted (§14, R18): a supplier domain that publishes **no** DMARC record evaluates to `none` and is held
+by neither floor — DMARC cannot fail without a policy — and mail from an unknown or unauthenticated sender that does
+not change who is paid is scored by the model only: there is no hard rule, because genuine suppliers send from
+third-party invoicing domains. In both cases a payee change is held regardless (P-1; a first payment by P-2).
 
 **Lookalikes** (B10, C76). `paycheck/provenance/lookalike.py:skeleton` applies the full UTS #39 skeleton
 (`paycheck/provenance/confusables.py`: NFD, default-ignorable code points removed, all prototypes) to every non-ASCII
@@ -953,6 +1086,7 @@ scored as a typo between the two skeletons, so folded homoglyphs plus one unlist
 is `confusables.txt` 13.0.0, vendored hash-pinned (`tests/provenance/data/confusables-13.0.0.txt.gz`), generated into
 `paycheck/provenance/confusables_data.py` (a `check` command fails on drift) and verified equal to ICU 74.2's
 `uspoof_getSkeleton` for every code point assigned in Unicode 15.1 ([`REUSE_DECLARATION.md`](REUSE_DECLARATION.md)).
+The confusables revised in Unicode 16.0 and 17.0 (B3-8) are covered by 68 additional keys in `DOMAIN_PROTOTYPES` (83 in all): 22 from review round 3 (thorn, wynn and Greek sho → `p`, eng → `n`, Cyrillic dzhe → `u`, Armenian ghad → `n` and yiwn → `i`, twelve Coptic letters and others) and 46 added at integration (two Coptic letters that render as a hyphen, and letters, digits and symbols first encoded in Unicode 16.0/17.0). The first 22 came from a third-party transcription; all 68 are now **verified against, or derived from, the official Unicode 17.0.0 file as shipped in ICU 78.3 (unicode-org/icu `release-78.3`, SHA-256 `091c7f82…f22a`; full reference in `paycheck/provenance/confusables.py`)**. The check is repeatable: `python -m paycheck.provenance.confusables_build compare` runs the product's own key pipeline over every code point and fails if the given release gives any code point a plain-ASCII key the deployed keys do not give; it reports none for 17.0.0 (`tests/provenance/test_confusables.py::test_compare_reports_a_look_alike_that_only_a_newer_release_knows`, `tests/provenance/test_lookalike.py::test_official_unicode_17_keys`, `::test_b3_8_unicode_17_confusables_are_held`, `::test_domain_prototypes_never_touch_ascii`). All keys are non-ASCII, so ASCII domains are unaffected. What is not carried over is stated in §14, R20.
 
 ## 9. Model supply chain
 
@@ -1003,6 +1137,16 @@ missing bundle is never silent (B7, C86; `paycheck/policy/context.py:load_model_
 In every rules-only case the hard rules keep every mandate change on hold (C53). Model files are confidential
 (0640/0750): a tree dump is an evasion recipe.
 
+**Build and CI supply chain** (C50, T37; detail in [`deploy/README.md`](../deploy/README.md) §6). Python and npm
+dependencies are exact, hash-pinned locks, checked for drift by `scripts/check_locks.py` and audited on every push and
+weekly. Since round 3 (commit `608dfb1`) every third-party action in `.github/workflows/ci.yml` is pinned to a full
+commit SHA with its version as a comment, and the scanner images run by the pipeline are pinned by digest: a tag can
+be moved to other code by whoever controls the action's repository, a commit cannot. The workflow token is read-only
+and there is no `pull_request_target` trigger. `tests/ops/test_ci_pinning.py` fails the build if a tag-only reference
+comes back. **The trade-off left on purpose:** the Dockerfile base images and the CI service container stay on
+patch-tracking tags, so that a rebuild picks up the distribution's security fixes; a rebuild therefore trusts the tag
+and is not reproducible bit for bit (§14, R30). Images are not signed.
+
 ## 10. Database least privilege and invariants
 
 ### 10.1 Roles
@@ -1039,7 +1183,7 @@ passwords are set as SCRAM-SHA-256 verifiers computed on the client (`paycheck d
 |---|---|---|
 | DB-1 | `invoice_guard` (BEFORE INSERT OR UPDATE ON `invoice`) | uploads start RECEIVED/0; historical rows are BATCHED; immutable columns; terminal states final; `state_version` + 1 exactly (`serialization_failure` otherwise); transition must exist in `invoice_state_transition` (synchronised from `contracts.INVOICE_TRANSITIONS`); `hold_required` changes only with a transition |
 | DB-2 | `invoice_guard` (AUTHORISED branch), `approval_guard` (BEFORE INSERT OR UPDATE ON `approval`); `approval_sod_guard` (BEFORE INSERT ON `approval`, 0007) and the AUTHORISED branch of `invoice_callback_guard` (0007) | supplier, amount, payee present; live stage-1 and stage-2 APPROVE by different users; checker ≠ uploader; checker holds FINANCE_APPROVER; for held invoices checker ≠ call-back performer; stage-1 approver holds a finance role; approval references the current assessment, a live key of the approver and `sha256(statement)`; approvals immutable, invalidation irreversible; a stage-2 APPROVE is refused from anyone who confirmed one of the invoice's call-backs (F4) or corrected a payee, amount or supplier field (F5) |
-| DB-3 | `callback_guard` (BEFORE INSERT OR UPDATE ON `callback_verification`), `confirmed_callback_by` used by `invoice_guard`; `callback_sod_guard` (BEFORE INSERT), `confirmed_callback_users`, `payee_changing` and `invoice_callback_guard` (BEFORE UPDATE ON `invoice`) (0007); `callback_statement_guard` (BEFORE INSERT OR UPDATE OR DELETE ON `callback_verification`), `callback_check_guard` (ON `callback_check`) and the counting functions redefined to ignore unsigned rows (0013); `supplier_contact_guard` (BEFORE INSERT OR UPDATE OR DELETE ON `supplier_contact`), `contact_verification_guard` (ON `contact_verification`), `callback_verified_number_guard` (BEFORE INSERT ON `callback_verification`), `callback_sod_guard` and the counting functions redefined again (0014) | call-backs only for HELD invoices, for the invoice's payee mandate and exact amount, to a non-retired call-back number of the same supplier that was verified, with its immutable verification record, before the call, by a finance role; numbers created pending and verified once by a FINANCE_APPROVER other than the proposer; the uploader, the supplier's creator, the number's proposer and verifier and the payee mandate's proposer cannot confirm and nobody confirms the same payee twice; call-backs whose signing key has been revoked do not count; VERIFIED and held STAGE1_APPROVED/AUTHORISED require live CONFIRMED call-backs with all six checks passed whose amount still equals the invoice amount — two by different users other than the uploader when the payee is PROPOSED, never paid, or recorded `UNPROVEN_MANDATE` (P-1/P-2), otherwise one — and at AUTHORISED the checker is none of the confirmers |
+| DB-3 | `callback_guard` (BEFORE INSERT OR UPDATE ON `callback_verification`), `confirmed_callback_by` used by `invoice_guard`; `callback_sod_guard` (BEFORE INSERT), `confirmed_callback_users`, `payee_changing` and `invoice_callback_guard` (BEFORE UPDATE ON `invoice`) (0007); `callback_statement_guard` (BEFORE INSERT OR UPDATE OR DELETE ON `callback_verification`), `callback_check_guard` (ON `callback_check`) and the counting functions redefined to ignore unsigned rows (0013); `supplier_contact_guard` (BEFORE INSERT OR UPDATE OR DELETE ON `supplier_contact`), `contact_verification_guard` (ON `contact_verification`), `callback_verified_number_guard` (BEFORE INSERT ON `callback_verification`), `callback_sod_guard` and the counting functions redefined again (0014); the same four guards and two counting functions redefined for several verification records per number, with the helpers `contact_fully_verified` and `contact_verified_by_user` (0016) | call-backs only for HELD invoices, for the invoice's payee mandate and exact amount, to a non-retired call-back number of the same supplier that was verified, with its immutable verification record, before the call, by a finance role; numbers created pending, verified by FINANCE_APPROVERs other than the proposer (one record per verifier) and VERIFIED only with the last of the `verifications_required` records (default 2; an import record stands alone); the uploader, the supplier's creator, the number's proposer, every one of its verifiers and the payee mandate's proposer cannot confirm and nobody confirms the same payee twice; call-backs whose signing key has been revoked do not count; VERIFIED and held STAGE1_APPROVED/AUTHORISED require live CONFIRMED call-backs with all six checks passed whose amount still equals the invoice amount — two by different users other than the uploader when the payee is PROPOSED, never paid, or recorded `UNPROVEN_MANDATE` (P-1/P-2), otherwise one — and at AUTHORISED the checker is none of the confirmers |
 | DB-4 | `invoice_guard` (terms block) | supplier, amount, payee mandate, currency cannot change once AUTHORISED or while a live approval exists |
 | DB-5 | `payment_batch_item.invoice_id UNIQUE`, `batch_item_guard` | one batch per invoice; item mandate and amount equal the authorised terms; mandate is the supplier's ACTIVE one; BATCHED requires a matching item (`invoice_guard`) |
 | DB-6 | `audit_append_guard`, `forbid_mutation` ×5, `checkpoint_guard` | see §6.1; a checkpoint must match the stored hash at its `seq` |
@@ -1103,11 +1247,17 @@ X-Frame-Options: DENY                   Cache-Control: no-store (all /api respon
   with the session's **stored** MAC before a body byte is read (`401` and the stale cookie cleared / `403
   CSRF_FAILED`); round 1 compared only the cookie-derived token there, so a self-made cookie passed and a whole
   13 MiB multipart body was parsed and spooled before the route answered `401`. A multipart body also needs stage
-  `mfa_verified` (`403 MFA_REQUIRED` / `PASSWORD_CHANGE_REQUIRED`) and an upload slot — two per user (`429`),
-  `upload_max_concurrent` (4) per process (`503`), with `Retry-After`. The multipart limit applies only to such
-  pre-authenticated requests (login and logout keep 1 MiB whatever `Content-Type` they declare), and every body must
+  `mfa_verified` (`403 MFA_REQUIRED` / `PASSWORD_CHANGE_REQUIRED`) and an upload slot — one per user (`429`),
+  `upload_max_concurrent` (4) per process (`503`), with `Retry-After`. Since round 3 (B3-7) it is also **authorised
+  before the body**: `multipart/form-data` is accepted on `POST /api/invoices` only, and only from a holder of that
+  route's permission (`invoice.upload`) — any other signed-in user gets `403 FORBIDDEN` (audited `access.denied`)
+  before a body byte is read and without taking a slot, so users who may not upload can no longer hold the upload
+  slots; on every other unsafe request multipart is `415 UNSUPPORTED_MEDIA_TYPE`, login and logout included. The
+  13 MiB limit exists on the upload route only, and every body must
   arrive within `request_body_timeout_seconds` (120) of the request head (`408 REQUEST_TIMEOUT`, answered by the
-  middleware itself) (`tests/api/test_auth_round2_uploads.py`).
+  middleware itself) (`tests/api/test_auth_round2_uploads.py`, e.g.
+  `::test_users_who_may_not_upload_cannot_hold_the_upload_slots`,
+  `::test_multipart_is_refused_everywhere_but_on_the_upload_route`).
 * **Request ids and client addresses** are adopted from `X-Request-ID`/`X-Forwarded-For` only when the TCP peer is a
   trusted proxy; the API's request log and nginx's JSON access log (`log_format paycheck_json`, field `client_net`)
   record only the client's /24 (IPv4) or /48 (IPv6) network and never the query string — the full address is used
@@ -1123,9 +1273,17 @@ X-Frame-Options: DENY                   Cache-Control: no-store (all /api respon
   size of the in-memory body buffer, so they never spill to disk; uploads are **streamed** to the API
   (`proxy_request_buffering off`), which authenticates before reading, with `Content-Length` required and no
   `Transfer-Encoding` (`411`); `client_body_timeout` is 10 s per read and responses never go to temp files
-  (`proxy_max_temp_file_size 0`). nginx was not available in the project's environment: the configuration is
-  checked as text (`tests/traceability/test_trace_round2_auth.py`), not executed. The round-2 step-up routes (call-back,
-  number verification) fall under the general zone, not the step-up zone ([`TRACEABILITY.md`](TRACEABILITY.md) §6).
+  (`proxy_max_temp_file_size 0`). Round 3 added: every limit zone keyed on `$client_key` — the IPv4 address or the
+  IPv6 /64, as the API's own limiter keys clients; the step-up zone and `limit_conn authconn 2` on all five step-up
+  routes (call-backs and number verifications included); slow readers absorbed at the edge (buffers of 272 KiB per
+  connection hold every JSON answer, so the API connection is released at once; the console's hashed bundles under
+  `/assets/` are served from an nginx cache; page previews get about 1 MiB of buffers and are capped at 6 per client
+  and 32 overall); and `limit_conn perip 30` repeated in every location that declares a limit of its own, which nginx
+  does not inherit otherwise. The proxy container has a 48 MiB tmpfs and `mem_limit` 512 MiB. nginx was not available
+  in the project's environment: the configuration is checked as text
+  (`tests/traceability/test_trace_round2_auth.py`, `tests/security/test_edge_config.py` — which executes the `map`
+  regular expressions against a port of nginx's address printing), **never parsed or run by an nginx binary**; run
+  `nginx -t` in the image before release (§14, R29).
 
 ## 12. Secrets in deployment
 
@@ -1159,11 +1317,22 @@ X-Frame-Options: DENY                   Cache-Control: no-store (all /api respon
 * Backups never contain keys. `scripts/backup.sh` signs each archive (CMS SignedData with the backup host's key) and
   then encrypts it (CMS AuthEnvelopedData, AES-256-GCM) to a recipient certificate whose private key is offline, and
   signs a manifest of the set (B5, C77); `scripts/restore-test.sh` verifies the manifest and the inner signatures
-  against a *pinned* signer certificate (certificates embedded in the messages ignored) before any plaintext is used,
-  checks the dump's object types against an allow-list, and restores into a scratch database as an ephemeral
+  against a *pinned* signer certificate bundle (certificates embedded in the messages ignored) before any plaintext is
+  used, checks the dump's object types against an allow-list, and restores into a scratch database as an ephemeral
   non-superuser role (random password sent only as a client-computed SCRAM verifier, valid one hour) that cannot run
   programs or read server files, then runs `paycheck audit verify` (`tests/ops/test_backup_restore.py`;
-  [`OPERATIONS.md`](OPERATIONS.md) §8). The key ring is
+  [`OPERATIONS.md`](OPERATIONS.md) §8). Round 3 hardened the restore (B3-4–B3-6, commit `fcb18de`): the role is a
+  member of **no** role and owns only the scratch database, and `pg_restore` runs with `--no-owner --no-privileges`
+  under statement (`PAYCHECK_RESTORE_STATEMENT_TIMEOUT`, default 15 min), lock and idle timeouts, so a validly signed
+  but malicious dump can no longer alter another database or role on the cluster
+  (`::test_validly_signed_malicious_dump_cannot_alter_other_databases`) and the restore cluster no longer needs the
+  PayCheck cluster roles; a signer certificate's validity is judged at the set's own time stamp (`-attime`), so a
+  genuine backup stays restorable after its signer certificate expires — which means a retired signer certificate
+  must stay in the pinned bundle for as long as its backups are retained, and only that long
+  (`::test_set_signed_with_a_since_expired_certificate_still_restores`); every archive the signed manifest names
+  must be present (`::test_every_archive_the_signed_manifest_names_is_required`); and each archive is copied once
+  into a private work directory (regular files only), and that copy is hashed and used, so the bytes checked are the
+  bytes restored. The key ring is
   escrowed separately: without it a restored database cannot decrypt fields or verify MACs, certificates,
   activations and checkpoints.
 
@@ -1203,28 +1372,31 @@ Consolidated from the handoffs and the analysis above; the threat model's own ta
 | R4 | Key ring held by the application; field, blind-index, checkpoint, export, key-certification, import-signing, audit-MAC and session-MAC keys all derive from it | KMS/HSM envelope encryption, separate keys per purpose |
 | R5 | Plaintext bank details at rest in files: quarantined originals and `.eml` files, and the unredacted page previews (payment CSVs are encrypted since the review, C68) | encrypted volumes (LUKS) or per-file AEAD for the quarantine and page stores |
 | R6 | Uploaded e-mail headers forgeable (T43); production runs `uploaded-headers` | deploy ARC sealing and switch to `arc-required`, or ingest from the mailbox |
-| R7 | Two colluding insiders, or an administrator minting two finance identities (T41, T36) — since round 2 the minimum for any internal path to new bank details: two approvers who both verify a number the fraudster answers (with one verifier per number, a single approver sufficed: round 3, R3-1 **Round-3 review: in progress (R3-1).**), or two confirmers who both lie ([`THREAT_MODEL.md`](THREAT_MODEL.md) §6) | dual control on privileged grants; HR-driven provisioning; periodic sampling of call-backs and number verifications; review of recurring approver, verifier and confirmer pairs |
+| R7 | Two colluding insiders, or an administrator minting two finance identities (T41, T36) — since round 3 the minimum for any internal path to new bank details: two approvers who both verify a number the fraudster answers (`tests/workflow/test_review_round3.py::test_r3_two_colluding_approvers_still_succeed`; with one verifier per number a single approver sufficed, R3-1), or two confirmers who both lie ([`THREAT_MODEL.md`](THREAT_MODEL.md) §6) | dual control on privileged grants; HR-driven provisioning; periodic sampling of call-backs and number verifications; review of every acknowledged `CALLBACK_NUMBER_RECENTLY_CHANGED`, every `security.callback_number_retired` alert and recurring approver, verifier and confirmer pairs |
 | R8 | Trust-on-first-use MFA enrolment: whoever holds a new account's initial password or a recovery code first enrols the authenticator | deliver codes out of band (phone or in person), never by e-mail to the account; they expire after 24 h and are single use (C88); verify enrolment with the user |
 | R9 | *Closed:* every database backstop's refusal branches are now tested directly (`tests/traceability/test_trace_db_backstops.py`); the few branches still untested are listed in [`TRACEABILITY.md`](TRACEABILITY.md) §4 | — |
-| R10 | Redaction does not cover vector-outline text, patterns and Type 3 glyphs, content OCR cannot read or recognise (isoluminant colours, handwriting, QR codes), turned text on fully OCR'd pages, unlabelled account names, unparsed formats (§7); the reveal window is per user, not per session | label the image "redacted where located"; bind the window to the session id |
-| R11 | Per-process rate-limit and anonymous login-throttle state: a restart resets it, instances do not share it, and during a distributed attack a genuine user on a new device can be blocked (B1); a password holder guessing TOTP can block the account's step-up (deliberate: it also revokes their session) | a shared store behind `LoginThrottle` for multi-instance deployments; nginx limits persist at the edge; admin unlock clears the process's state |
+| R10 | Redaction does not cover vector-outline text, patterns and Type 3 glyphs, content OCR cannot read or recognise (isoluminant colours, handwriting, QR codes), turned text on fully OCR'd pages, unlabelled account names, unparsed formats (§7); the glyph check (R3-2) compares bank-shaped values only — an account name drawn differently from its text layer is not detected — and reports rather than reads unvouched text beyond 0.6 MP per document; the reveal window is per user, not per session | label the image "redacted where located"; bind the window to the session id |
+| R11 | Per-process rate-limit and anonymous login-throttle state: a restart resets it, instances do not share it, and during a distributed attack a genuine user on a new device can be blocked (B1) — or, during an anonymous login flood, answered `503`, because newcomers share the Argon2 gate's anonymous lane with the flood (B3-1; known browsers and signed-in users are unaffected); an administrator-set initial password stays subject to the account-wide counter, unlike a recovery code (B3-3); a password holder guessing TOTP can block the account's step-up (deliberate: it also revokes their session) | a shared store behind `LoginThrottle` for multi-instance deployments; nginx limits persist at the edge; admin unlock clears the process's state |
 | R12 | Synthetic training data (T40, A6) | re-train and re-evaluate on consented, de-identified real data |
 | R13 | *Closed:* the compose `parser` service now passes `--allowed-uid 10001` (`deploy/docker-compose.yml`); not yet executed end to end (no Docker daemon in the project's environment) | run `scripts/compose-smoke.sh` on the first host |
 | R14 | Telephone-number takeover at the supplier defeats the call-back | Confirmation of Payee at the bank as an independent check |
 | R15 | Availability against the application role (ADV10): forged call-back or approval rows are never counted (C69, C70, C71), but the separation-of-duties exclusions look at every row, so a forged CONFIRMED "by" a clerk stops that clerk confirming, and invalidating a committed call-back refuses that invoice's export; recovery needs the owner role. A planted call-back number is likewise shown invalid and refused with an alert | accepted for availability (fails loudly) |
 | R16 | Whoever holds the key ring *and* database write access can certify a planted key (C59), sign an activation with the import key (C58), MAC events (C60) and mint sessions (C12) | KMS/HSM for the certification and import-signing keys first; keep the ring off any host that holds the owner or migrator DSN |
 | R17 | The container's first-start script sets the initial role passwords with plaintext `ALTER ROLE … PASSWORD` (statement logging switched off for its session) — accepted | rotate all three role passwords with `paycheck db set-role-password` after the first start |
-| R18 | A transient `_dmarc` failure yields `DMARC_TEMPERROR` (MEDIUM) without a hold floor (§8) — accepted for availability | a policy floor "re-analyse before approval" if wanted |
-| R19 | Boundary hosts are matched by exact name; front-ends whose names change per message cannot be listed (their mail: SPF `none` plus an anomaly, DKIM only) | list every MX and front-end; `arc-required` with the organisation's own seal |
-| R20 | `confusables.txt` 13.0.0: four letters revised in Unicode 16.0/17.0 are not yet folded | refresh from the official file and repeat the ICU comparison |
+| R18 | DMARC floors (§8): since round 3 a known sender whose `_dmarc` lookup fails temporarily is held, at the price that every e-mailed invoice from a known sender waits for a call-back while the resolver fails. Accepted gaps: a supplier domain that publishes no DMARC record evaluates to `none` and is held by neither floor (DMARC cannot fail without a policy), and mail from an unknown or unauthenticated sender that does not change who is paid is scored by the model only (no hard rule: genuine suppliers send from third-party invoicing domains) | a payee change is held regardless (P-1, P-2); monitor the resolver and the rate of `DMARC_TEMPERROR` holds; ask suppliers to publish a DMARC policy |
+| R19 | Boundary hosts are matched by exact name; front-ends whose names change per message cannot be listed (their mail: SPF `none` plus an anomaly, DKIM only). An MX behind a load balancer or proxy that hides the client address gets the same result for all mail since B3-2 (fail closed) | list every MX and front-end; pass the real client address to the MX (PROXY protocol or XCLIENT) and keep `reinjection_clients` to addresses only the organisation's own re-injection uses; `arc-required` with the organisation's own seal |
+| R20 | `confusables.txt` is 13.0.0 (equal to ICU's Unicode 15.1 data); what Unicode 16.0/17.0 added for look-alikes of ASCII is covered by 68 `DOMAIN_PROTOTYPES` keys verified against the official 17.0.0 file (B3-8), but 217 code points whose key changed between two non-ASCII prototypes are not carried over — they matter only for a supplier whose own domain is a non-ASCII IDN — and the table itself is not regenerated from 17.0.0 | run `confusables_build compare` against each new Unicode release; regenerate from the official file once an ICU with that data is available for the every-code-point comparison |
 | R21 | The model output bound guarantees finiteness, not plausibility: a holder of the model-signing key can still sign any finite model | keep the signing key offline; rule floors do not depend on the model (C53) |
 | R22 | Library-loading checks trust kernel-reported ownership: a user-controlled FUSE mount with `allow_other` defeats them; developers with `umask 002` get group-writable build directories (refused, Python fallback) | no user FUSE mounts on the API host; `chmod g-w` the build directory |
-| R23 | The backup host holds the backup signing key, so a compromised host could sign a malicious dump | the restore runs as a non-superuser role with an object-type allow-list (C77); keep the signing key on the backup host only |
+| R23 | The backup host holds the backup signing key, so a compromised host could sign a malicious dump | the restore runs with an object-type allow-list as an ephemeral role that is a member of no role and owns only the scratch database, without owners or privileges from the dump and under timeouts (C77, B3-4); keep the signing key on the backup host only; keep a retired signer certificate in the pinned bundle only as long as its backups are retained |
 | R24 | Forged audit events and forged checkpoint rows stay in the append-only tables for ever | `verify` exit 4 for recorded anomalies; alert on exit 3 and on increases of `unrecorded_total` |
-| R25 | A supplier phone line taken over, or a fully fabricated supplier whose "independent" sources (website, directory entry) the fraudster controls: the number is genuinely verified and still reaches the fraudster; a number's verification proves an independent person attested an independent source, not that the source was genuine (§5.7) | external controls only: Confirmation of Payee at the bank before the first payment to new details; supplier due diligence at onboarding; the cooling-off (C85) leaves time to notice |
-| R26 | A revocation in a process without a workflow context (the `paycheck user reset-password` CLI) does not restate the invoices the key signed for — they no longer count, and stage 2 and export refuse them with an alert; verifications of call-back numbers by a since-revoked key stay valid; a revocation racing a sign-off, or two simultaneous DENIED call-backs, can deadlock and fail one request | review the user's unpaid invoices after a CLI reset ([`OPERATIONS.md`](OPERATIONS.md) §3.5); retire the numbers a compromised key verified; retry |
+| R25 | A supplier phone line taken over, or a fully fabricated supplier whose "independent" sources (website, directory entry) the fraudster controls: the number is genuinely verified and still reaches the fraudster; a number's verification proves that two independent people each attested an independent source, not that the sources were genuine (§5.7) | external controls only: Confirmation of Payee at the bank before the first payment to new details; supplier due diligence at onboarding; the cooling-off (C85) leaves time to notice |
+| R26 | *Closed for the CLI in round 3* (it registers the revocation listener before it revokes, §5.9). Remaining: a process that uses the security core directly without a workflow context (a maintenance script) revokes without restating the invoices the key signed for — they no longer count, and stage 2 and export refuse them with an alert; verifications of call-back numbers by a since-revoked key stay valid; a revocation racing a sign-off, or two simultaneous DENIED call-backs, can deadlock and fail one request (not exercised by round 4) | revoke through the API or the CLI only ([`OPERATIONS.md`](OPERATIONS.md) §3.5); retire the numbers a compromised key verified; retry |
 | R27 | A DENIED call-back pulls back every unpaid invoice of the rejected payee, all or nothing — AUTHORISED invoices can only become REJECTED | accepted: the genuine supplier's denial outweighs; genuine invoices are uploaded again once new details are verified |
-| R28 | An authenticated insider can hold two upload slots for the 120 s body deadline; under load the Argon2 gate answers `503 SERVICE_BUSY` instead of queueing (about 2–4 credential checks per second per API instance with `cpus: 1.0`) | accepted: bounded and audited; scale API instances; nginx's 6 r/min per client on credential endpoints sits far below the gate's rate |
+| R28 | An authenticated holder of `invoice.upload` can hold one upload slot for the 120 s body deadline (one per user since B3-7; users without the permission hold none); under load the Argon2 gate answers `503 SERVICE_BUSY` instead of queueing (about 2–4 credential checks per second per API instance with `cpus: 1.0`); a signed-in client reading an answer larger than the edge's buffers (a page preview above about 1 MiB, a JSON answer above 272 KiB) holds one API connection while it reads — bounded per client (30) and, for previews, overall (32 of the API's 100) | accepted: bounded and audited; scale API instances; nginx's 6 r/min per client on credential endpoints sits far below the gate's rate |
+| R29 | The edge configuration has never been parsed or run by nginx: `deploy/nginx/nginx.conf` is checked as text by Python tests only (C90, C40), and round 3 added directives that such a check cannot validate (`map` with named captures, `proxy_cache_path`, `proxy_buffers`, `limit_conn_zone $server_name`) | run `nginx -t` in the image, and `scripts/compose-smoke.sh`, before any release |
+| R30 | CI actions are pinned to commit SHAs and the scanner images to digests (round 3), but the Dockerfile base images and the CI service container deliberately stay on patch-tracking tags so that rebuilds pick up distribution security fixes: a compromised or mistaken tag update would be pulled | accepted trade-off; Dependabot and the image scan report changes; pin by digest with automated digest updates if the build must be reproducible |
+| R31 | Retired call-back numbers cannot be erased: `supplier_contact_guard` refuses deletion and any change of the ciphertext columns for every role, the owner included, so retention rule R-12 cannot be executed for supplier contact data today | open action ([`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md), [`governance/DPIA.md`](governance/DPIA.md)): an owner-run purge that nulls the ciphertext columns of retired numbers past retention and stamps `pii_purged_at`, permitted by the guard once — designed, not implemented |
 
 ## 15. References
 

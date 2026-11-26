@@ -220,3 +220,49 @@ def test_default_ignorable_ranges_match_icu() -> None:
     _, has_property = ICU  # type: ignore[misc]
     for code in range(0x110000):
         assert has_property(code) == is_default_ignorable(chr(code)), hex(code)
+
+
+# --- data-version comparison (`confusables_build compare`) ---------------------------------------------------------
+
+
+def _pinned_source() -> confusables_build.ConfusablesSource:
+    return confusables_build.load_pinned(confusables_build.DEFAULT_SOURCE, PINNED)
+
+
+def test_compare_finds_nothing_the_pinned_release_knows_and_we_miss() -> None:
+    """Against the pinned release itself the deployed keys can only know *more* (the added prototypes), never less."""
+    assert confusables_build.domain_key_differences(_pinned_source()) == []
+    assert confusables_build.main(["compare"]) == 0  # the command, over every code point
+
+
+def test_compare_reports_a_look_alike_that_only_a_newer_release_knows() -> None:
+    """A release that maps one more letter to an ASCII look-alike: the comparison must name exactly that code point
+    (and its capital, which case-folds to it) - this is how the 46 Unicode 17.0.0 entries were found."""
+    from dataclasses import replace
+
+    from paycheck.provenance import lookalike
+
+    pinned = _pinned_source()
+    code = next(c for c in range(0xA722, 0xA7FF)  # Latin Extended-D: a letter the pinned data leaves alone
+                if c not in pinned.mappings and unicodedata.category(chr(c)) == "Ll"
+                and lookalike.skeleton(chr(c)) == chr(c))
+    newer = replace(pinned, version="99.0.0", mappings={**pinned.mappings, code: "o"})
+    missed = confusables_build.domain_key_differences(newer)
+    assert (code, chr(code), "o") in missed
+    assert {chr(c).casefold() for c, _, _ in missed} == {chr(code)}
+    # ... and an entry for it closes the gap, exactly as DOMAIN_PROTOTYPES' later groups do.
+    lookalike.DOMAIN_PROTOTYPES[code] = "o"
+    try:
+        assert confusables_build.domain_key_differences(newer) == []
+    finally:
+        del lookalike.DOMAIN_PROTOTYPES[code]
+        lookalike.skeleton.cache_clear()
+
+
+def test_compare_ignores_changes_between_non_ascii_keys() -> None:
+    """Only keys that are plain LDH can make a label match an ASCII supplier domain; other changes are not reported."""
+    from dataclasses import replace
+
+    pinned = _pinned_source()
+    newer = replace(pinned, version="99.0.0", mappings={**pinned.mappings, 0xA723: "\u03bb"})  # -> Greek lambda
+    assert confusables_build.domain_key_differences(newer, code_points=[0xA722, 0xA723]) == []

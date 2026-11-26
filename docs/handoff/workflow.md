@@ -1005,7 +1005,7 @@ stream B's DMARC-temperror hold for known senders; residual R26 (the CLI registe
     `schema_migration.sha256` on those databases as the owner.
 16. ~~**docs/adr/README.md** (lead): add the index row for ADR-011.~~ Done; in round 3 its threats read T45, T58
     (not T02) and its status "Accepted, amended".
-17. **THREAT_MODEL.md, wording recommended for round 3** (lead; replaces the "Round-3 review: in progress" passages):
+17. ~~**THREAT_MODEL.md, wording recommended for round 3**~~ (applied by the documentation owner in the round-3 pass; kept for the record):
     * §6, "What the tree establishes", first paragraph: end the bold sentence at "...whose "independent" sources the
       fraudster controls**. Precisely:" (drop "with round 3's first fix ... in the working tree" and the sentence
       about the round-2 design).

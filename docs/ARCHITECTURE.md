@@ -4,8 +4,9 @@
 flowcharts so that they render anywhere. Every component is named by its package or file; the security mechanisms are
 specified in [`SECURITY.md`](SECURITY.md), the schema in [`DATA_MODEL.md`](DATA_MODEL.md), the decisions in
 [`adr/`](adr/README.md) and the threats in [`THREAT_MODEL.md`](THREAT_MODEL.md). Behaviour described here is taken
-from the code on 25 November 2026, after the fixes F1–F9 of the first security review (commit `fb6a7a9`) and the
-round-2 and stream-B fixes of the second ([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)).*
+from the code on 26 November 2026 (branch `round3-hardening`), after the fixes F1–F9 of the first security review
+(commit `fb6a7a9`), the round-2 and stream-B fixes of the second and the fixes of the third round
+([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)).*
 
 ## 1. Purpose and quality goals
 
@@ -99,12 +100,12 @@ uvicorn.
 | Component | Package / path | Responsibility |
 |---|---|---|
 | Application shell | `paycheck/api/app.py:create_app`, `middleware.py`, `deps.py`, `errors.py`, `routes/` | ASGI app, security middleware (request id, body limits, Origin/Fetch-Metadata/CSRF, headers), guards, start-up route audit, uniform errors, SPA serving |
-| Security core | `paycheck/auth/` (`core.py:SecurityCore.build`) | passwords, TOTP, staged sessions, the in-session budget and the anonymous login throttle with device cookies (`lockout.py`, `devices.py`), rate limits, the process-wide Argon2 memory gate (`argon2gate.py`), RBAC, step-up, approval signing keys and their revocation hook (`hooks.py`), user provisioning with single-use recovery codes (`recovery.py`), security notices (`notifications.py`) |
+| Security core | `paycheck/auth/` (`core.py:SecurityCore.build`) | passwords, TOTP, staged sessions, the in-session budget and the anonymous login throttle with device cookies (`lockout.py`, `devices.py`), rate limits, the process-wide Argon2 memory gate with its anonymous and session lanes (`argon2gate.py`), RBAC, step-up, approval signing keys and their revocation hook (`hooks.py`), user provisioning with single-use recovery codes (`recovery.py`), security notices (`notifications.py`) |
 | Audit | `paycheck/audit/` | hash-chained append (`chain.py`), checkpoints and witness (`checkpoints.py`), verifier (`verify.py`), PII guard (`pii.py`), queries |
 | Cryptography | `paycheck/crypto/`, `paycheck/canonical.py` | key ring and HKDF purposes, field AEAD, blind indexes, Ed25519 with domains, canonical JSON |
 | Database access | `paycheck/db/` | connection pool bound to schema `paycheck`, migrations, reference-data sync and database hardening (`migrate.py:harden_database`), SCRAM verifiers for role passwords (`set_role_password`), security-core repositories |
-| Document pipeline | `paycheck/document/` (parent side: `sandbox.py`, `validate.py`, `sniff.py`; service: `service.py`; sandboxed: `worker.py`, `triage.py`, `textlayer.py`, `ocr.py`, `render.py`, `extract.py`, `visual.py`, `regions.py`, `unaccounted.py`, `redact.py`) | hostile-document analysis: triage, visible-text extraction, OCR, field extraction, visual cross-check, sensitive regions, PNG previews and their redacted twins; runs in the sandbox zone |
-| Provenance | `paycheck/provenance/` (`analyse_message`) | boundary walk (`received.py:find_boundary`, `internal_mta_hosts`), boundary trust, ARC, SPF, DKIM, DMARC, header and language findings, lookalike detection with the full UTS #39 skeleton (`confusables.py`), domain age, supplier match |
+| Document pipeline | `paycheck/document/` (parent side: `sandbox.py`, `validate.py`, `sniff.py`; service: `service.py`; sandboxed: `worker.py`, `triage.py`, `textlayer.py`, `ocr.py`, `render.py`, `extract.py`, `visual.py`, `regions.py`, `unaccounted.py`, `glyphs.py`, `redact.py`) | hostile-document analysis: triage, visible-text extraction, OCR, field extraction, visual cross-check, content drawn without a text layer and glyphs that differ from their text layer (read back from the rendering), sensitive regions, PNG previews and their redacted twins; runs in the sandbox zone |
+| Provenance | `paycheck/provenance/` (`analyse_message`) | boundary walk (`received.py:find_boundary`, `internal_mta_hosts`, `reinjection_clients`), boundary trust, ARC, SPF, DKIM, DMARC, header and language findings, lookalike detection with the full UTS #39 skeleton (`confusables.py`; Unicode 16.0/17.0 additions in `lookalike.py`), domain age, supplier match |
 | Ingestion | `paycheck/ingest/` | upload validation, quarantine and page stores, the two-transaction upload, field encryption, payee resolution, assessment persistence |
 | Ledger | `paycheck/ledger/` | suppliers, domains, contacts, mandates (encrypted, blind-indexed), supplier matching, leakage-free history, owner connection |
 | Features and ML | `paycheck/features/`, `paycheck/ml/` | 49-feature schema `fs-2`; training and evaluation (offline); signed bundle loading (`serving.py`), Python and native scorers, explanations |
@@ -183,7 +184,11 @@ Steps in code (`paycheck/ingest/service.py:ingest_invoice`):
    the assessment holds **or** the payee is PROPOSED — policy P-1 — **or** the payee is an ACTIVE mandate that has
    never been paid — policy P-2, reason `UNPROVEN_MANDATE`, F3; "paid" only through a BATCHED historical import or an
    item of a payment batch whose manifest signature verifies, `paycheck/ledger/repository.py:mandate_paid_before`,
-   variant A).
+   variant A). Three further policy floors of round 3 sit beside the model in `assess_invoice` (the feature schema is
+   unchanged): a payee-changing invoice within `callback_number_change_window_days` of a change to the supplier's
+   call-back numbers carries `CALLBACK_NUMBER_RECENTLY_CHANGED` for the checker to acknowledge (R3-1); an e-mail from
+   a known sender whose DMARC lookup fails temporarily is held for a call-back (`DMARC_TEMPERROR`); and a DMARC
+   permanent error is held with `DMARC_FAIL` to acknowledge.
 7. Failure — any exception after transaction 1 moves the invoice to ANALYSIS_FAILED with a `FailureReason`
    (`timeout`, `resource_limit`, `schema_violation`, `bad_preview`, `model_integrity`, `internal_error`, …); only the
    exception type and SQLSTATE are logged.
@@ -192,10 +197,13 @@ Steps in code (`paycheck/ingest/service.py:ingest_invoice`):
 
 Since round 2 every call-back outcome is its performer's signed attestation, made after step-up (N1, C69), and only
 authentic call-backs count; the sign-offs commit to the call-backs they relied on (approval statement v2, C70). The
-number dialled is one that a FINANCE_APPROVER other than its proposer verified from an independent source and signed
-for (N3, C80), re-verified before each call-back; the supplier's creator, the number's proposer and verifier and the
-payee mandate's proposer never confirm (C81). **Round-3 review: in progress (R3-1).** Two verifying approvers per number since migration 0016. Until an invoice is paid, a sign-off by a key revoked since does not
-count, and the revocation itself restates the invoice (round 2, C; C83).
+number dialled is one that two FINANCE_APPROVERs other than its proposer each verified from an independent source and
+signed for (N3, R3-1; C80, migration 0016), re-verified before each call-back; the supplier's creator, the number's
+proposer and every one of its verifiers and the payee mandate's proposer never confirm (C81). At stage 2 the checker
+acknowledges every reason the assessment requires, including `CALLBACK_NUMBER_RECENTLY_CHANGED`, which is re-derived
+then and at export (`paycheck/policy/acknowledgements.py`). Until an invoice is paid, a sign-off by a key revoked
+since does not count, and the revocation itself restates the invoice (round 2, C; C83) — from the CLI too since
+round 3.
 
 ```mermaid
 sequenceDiagram
@@ -355,6 +363,7 @@ that the clerk sees the outcome at once and no queue or worker fleet has to be s
 | Validation, sniffing, SHA-256, transaction 1 | milliseconds | — |
 | Document sandbox, text-layer PDF (spawn, triage, visibility model, visual check, preview, validation) | 0.55–0.65 s worker CPU (median); 0.57–1.1 s wall on the shared host | [`handoff/document.md`](handoff/document.md) §8.3 |
 | Document sandbox, scanned page (render, deskew, OCR) | 1.62 s CPU (1-page PDF), 1.37 s (PNG); about 1.4 s per extra page | same |
+| Document sandbox, glyph check (round 3, R3-2) | invoices in the standard PDF fonts — the whole synthetic corpus — are not read back: 0.56 s, unchanged; an invoice set entirely in an embedded font: 1.23 s end to end (glyph check 0.45–0.64 s); about 1.4 s of OCR per megapixel of lines at 120 DPI, capped at 0.6 MP per document (about +1.1 s at worst) | same. **The corpus figures below therefore do not include this cost**; most real invoices embed their fonts and pay about 0.5 s more per page read |
 | Provenance (fixture DNS) | 2.5–6.6 ms median per message; ARC validation adds about 4.5 ms | [`handoff/provenance.md`](handoff/provenance.md) §5 |
 | Feature vector + model (GB 300 trees + Isolation Forest) | 79 µs native vs 937 µs Python per invoice | [`handoff/serving.md`](handoff/serving.md) §6 |
 | Upload to decision through the real sandbox | 1.34–1.46 s (3 uploads) | [`handoff/workflow.md`](handoff/workflow.md) §6 |
@@ -365,7 +374,8 @@ that the clerk sees the outcome at once and no queue or worker fleet has to be s
 
 * *Bounded credential checks.* Every Argon2id computation passes one process-wide memory gate (256 MiB = four
   64 MiB computations, 16 waiters, 2 s), so a flood of logins or step-ups gets `503 SERVICE_BUSY` at once instead of
-  exhausting memory; one production verification takes about 0.26 s on the 2-vCPU host, so an instance with
+  exhausting memory; since round 3 logins without a device cookie are confined to half of it (two computations, four
+  waiting places), so such a flood cannot starve step-up or signed-in users (B3-1); one production verification takes about 0.26 s on the 2-vCPU host, so an instance with
   `cpus: 1.0` sustains roughly 2–4 credential checks per second (`docs/handoff/auth-round2.md` §1, B3).
 * *Nothing slow inside a transaction.* The sandbox, the step-up Argon2 and DNS run with no transaction open; the
   database terminates sessions idle in a transaction after 30 s (`paycheck/db/__init__.py:Database`). The two-transaction

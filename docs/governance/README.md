@@ -3,7 +3,7 @@
 This folder is Team Sentinel's governance pack for **PayCheck**. It covers CITY2162 *Ethics, Legal and Management* and the governance deliverables of CITY2165 *Team Project*.
 
 **Ground rules for every document:**
-- Grounded in the code as of 25 November 2026, after the fixes F1–F9 of the first security review (commit `fb6a7a9`) and the round-2 and stream-B fixes of the second (`../SECURITY_REVIEWS.md`). Every control claim names the file, migration or test that implements it. Anything not implemented is labelled **Recommendation**.
+- Grounded in the code as of 26 November 2026 (branch `round3-hardening`), after the fixes F1–F9 of the first security review (commit `fb6a7a9`), the round-2 and stream-B fixes of the second and the fixes of the third round (`../SECURITY_REVIEWS.md`, which also states the limits of that assurance: AI reviewers, no production deployment tested). Every control claim names the file, migration or test that implements it. Anything not implemented is labelled **Recommendation**.
 - Every legal statement cites its source, checked on that date.
 - Written in British English, with a Harvard reference list at the end of each document.
 - Owner (per the proposal's role table): Security Lead, governance (Cameron). Reviewers: Finnian and Dawid.
@@ -63,12 +63,13 @@ python docs/governance/scripts/heatmap.py   # matplotlib (Agg); prints counts be
 3. **Gaps found in the code, recorded as recommendations:**
    - backups: the tooling now exists (`scripts/backup.sh`, `scripts/restore-test.sh`), but no restore has been demonstrated on a deployment and the off-site copy is a schedule outside the code (R19);
    - no retention for invoice rows, extracted fields, ledger, staff accounts or proxy logs (`RETENTION_SCHEDULE.md` R-7, R-9 to R-12). Payment export files are now purged after 90 days and stored encrypted (R-8, closed);
+   - **open action:** supplier contact data cannot be purged by any role — `supplier_contact` rows are immutable and undeletable even for the owner (migrations 0014, 0016) — so R-12 cannot be executed for it today; the owner-run purge of retired numbers is designed (`RETENTION_SCHEDULE.md` R-12) but not built;
    - no SAR export or staff-anonymisation command;
    - a PECR storage notice for UI preferences.
 
    Closed since the first draft: the API-side Pillow import (redaction now runs inside the document sandbox; `REUSE_DECLARATION.md` §4).
 4. **Measurable goals** (figures from `../../README.md` §Evaluation; synthetic corpora only).
-   - < 3 s: **met**: median 0.71 s, p95 1.61 s; worst case 3.44 s (an OCR scan).
+   - < 3 s: **met**: median 0.71 s, p95 1.61 s; worst case 3.44 s (an OCR scan). These corpus figures exclude the round-3 glyph check, which the standard-font corpus never triggers; invoices that embed their fonts pay about 0.5 s more per page read (`../REQUIREMENTS.md` NFR-03).
    - ≥ 95 % detection: **met**: 100 % (120/120) on corpus B, 95 % CI [96.9 %, 100 %] (Clopper-Pearson lower bound 97.0 %); 100 % (42/42) on the corpus-A test block.
    - < 5 % false-positive holds: **met**: 4.9 % (42/850) on corpus B, of which 29 are mandatory verification holds; discretionary false alarms 1.5 %; 2.4 % on the corpus-A test block. The team must still decide with the client whether a mandatory call-back for a genuine bank change counts as a false positive before any real-data evaluation (R21).
 5. **Twelve Moderate residual risks need signatures** from Harbourside's risk owners (`RISK_ASSESSMENT_ISO27005.md` §8), among them R25: a fully fabricated supplier whose "independent" sources the fraudster controls, or a supplier phone line taken over, which only Confirmation of Payee and supplier due diligence address. No High or Very High risk remains; forgery with the application's database credentials alone (R24) is Low since the reviews.
@@ -80,6 +81,9 @@ python docs/governance/scripts/heatmap.py   # matplotlib (Agg); prints counts be
 - The maximum penalty under POCA 2002 s.334.
 - The licences of the upstream ShellCheck and hadolint binaries, and of face and peewee in the Semgrep lock.
 - The wording of the Unicode licence for the vendored `confusables.txt` 13.0.0 (`../REUSE_DECLARATION.md` §1.5: to be confirmed by the module team), and the exact source lists of the password blocklist.
+- The Unicode 16.0/17.0 confusable mappings behind 68 `DOMAIN_PROTOTYPES` keys (round 3, B3-8) were checked against the official Unicode 17.0.0 file at integration (`../REUSE_DECLARATION.md` §1.5); not verified: keys that changed between two non-ASCII prototypes, which are not carried over.
+- The edge configuration (`deploy/nginx/nginx.conf`) and the container stack: never parsed by nginx or started under Docker in the project's environment.
+- The security reviews were carried out by AI agents directed by the integrator, not by accredited human testers (`../SECURITY_REVIEWS.md`, "Limits of this assurance").
 - Proposal figures not repeated anywhere in the pack: "£2.3 billion" annual cyber-crime losses, "over £170 million" phishing/smishing, "87 % financially motivated".
 - No published NIS penalty notice and no DSE-specific prosecution were found in our searches.
 

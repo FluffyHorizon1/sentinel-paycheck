@@ -71,3 +71,25 @@ def test_a_superseded_payee_strands_its_invoice_and_the_simulated_batch_is_skipp
     simulator = Simulator(workflow, clock, [_sim_user(u) for u in (clerk, clerk2, approver)], rows=[])
     simulator._batch(0)
     assert dict(simulator.summary.errors) == {} and simulator.summary.batches == 0  # was {"batch:STATE_CONFLICT": 1}
+
+
+def test_the_finance_manager_can_make_call_backs_but_never_uploads_or_approves(workflow, clerk, clerk2, approver,
+                                                                              clock):
+    """Final corpus-B replay: three invoices stayed HELD with ``callback:no_independent_clerk``. A payee change needs
+    two confirmers, neither the uploader nor the proposer of the payee mandate, so three clerks are one person short
+    when a second invoice to a newly proposed mandate is uploaded by another clerk. Anyone who holds the clerk role
+    (the seeded finance manager) may make a call-back; the pools for uploading and approving are unchanged, so the
+    system's decisions at analysis are not affected."""
+    from paycheck.contracts import Role
+
+    manager = SimUser(username="manager.isla", user_id=10_001, public_id="00000000-0000-4000-8000-000000000001",
+                      display_name="Isla Grant", roles=frozenset({Role.FINANCE_APPROVER, Role.FINANCE_CLERK}),
+                      password="unused", totp_secret="unused")
+    auditor = SimUser(username="auditor.grace", user_id=10_002, public_id="00000000-0000-4000-8000-000000000002",
+                      display_name="Grace Lindqvist", roles=frozenset({Role.SECURITY_AUDITOR}), password="unused",
+                      totp_secret="unused")
+    users = [_sim_user(clerk), _sim_user(clerk2), manager, _sim_user(approver), auditor]
+    simulator = Simulator(workflow, clock, users, rows=[])
+    assert [u.username for u in simulator.clerks] == [clerk.username, clerk2.username]
+    assert [u.username for u in simulator.approvers] == [approver.username]
+    assert [u.username for u in simulator.callers] == [clerk.username, clerk2.username, "manager.isla"]

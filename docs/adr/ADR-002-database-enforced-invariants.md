@@ -1,6 +1,6 @@
 # ADR-002: Enforce the workflow invariants in the database as well as the application
 
-* **Status:** Accepted (amended 2026-11-25 after the first and the second security review; see the amendments at the end)
+* **Status:** Accepted (amended 2026-11-25 after the first and the second security review and 2026-11-26 after round 3; see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-005 (re-verification at export), ADR-006; invariants DB-1 to DB-12; threats T10, T12, T16, T35,
@@ -107,3 +107,27 @@ assumes a database insider (ADV5) who may act outside the application altogether
   `SET search_path = paycheck, pg_temp` itself (DB-12).
 * **Testing.** `tests/workflow/test_review_round2.py` (0013) and `tests/db/test_verified_numbers_db.py` (every guard of
   0014 and both counting functions, through SQL alone); `tests/traceability/test_trace_round2.py` (0015).
+
+## Amendment 2026-11-26: security review round 3 (R3-1)
+
+* **DB-3, two-person verification of call-back numbers (0016).** `contact_verification` now holds one record per
+  verifier (surrogate key `verification_id`; unique `(contact_id, verifier_id)`; at most one import record) and
+  `supplier_contact.verifications_required` (1–5, default 2, immutable) says how many the number needs.
+  `supplier_contact_guard` lets a number become VERIFIED only together with its last required record;
+  `callback_verified_number_guard` requires the number to be completely verified before the call
+  (`contact_fully_verified`); `callback_sod_guard` and both counting functions exclude *every* verifier
+  (`contact_verified_by_user`). Unretired numbers that one approver had verified under 0014 became pending again.
+* **The floor is the application's, the backstop the database's.** The database enforces the per-row number; the
+  workflow requires the larger of that and `callback_number_verifiers_required`, and production refuses a setting
+  below 2 ([`SECURITY.md`](../SECURITY.md) §5.7). Decision 5 stands: the triggers cannot verify the Ed25519
+  signatures, Python re-verifies every one.
+* **A consequence for retention.** Since 0014 `supplier_contact` rows can be neither deleted nor rewritten by any
+  role, the owner included, and 0016 kept that. Retention rule R-12 can therefore not be executed for supplier
+  contact data; the purge that would allow it — owner-run, once per retired number, stamping `pii_purged_at` — is
+  designed, not implemented ([`governance/RETENTION_SCHEDULE.md`](../governance/RETENTION_SCHEDULE.md)).
+* **Migration comments are frozen.** The headers of 0014 and 0016 name threat ids as their authors used them (T02;
+  T03, T07, T41) where the threat model says T45 and T58. They stay as they are: the drift check of
+  `paycheck/db/migrate.py` hashes each applied file, comments included.
+* **Testing.** `tests/db/test_verified_numbers_db.py` (the guards and counts as redefined by 0016) and
+  `tests/workflow/test_review_round3.py`; round 4 attacked the control through SQL (a forged second verification, a
+  lowered `verifications_required`) and found it sound ([`SECURITY_REVIEWS.md`](../SECURITY_REVIEWS.md) §6).

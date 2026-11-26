@@ -2,10 +2,10 @@
 
 | Item | Value |
 |---|---|
-| Document | `docs/governance/LEGAL_OBLIGATIONS_REGISTER.md`, version 1.0 |
+| Document | `docs/governance/LEGAL_OBLIGATIONS_REGISTER.md`, version 1.1 (26 November 2026) |
 | Module mapping | CITY2162 component C1 (LO1 laws and regulations for organisations that store information digitally; LO2 implications of non-compliance). Also feeds CITY2165 deliverables 2 and 3. |
 | Owner (per the proposal's role table) | Security Lead: governance, data modelling and risk (Cameron). Reviewers: Offensive Lead (Finnian) and Lead Developer (Dawid). |
-| System version assessed | Repository state of 25 November 2026: migrations `0001`–`0004` and `0010`, and the handoff notes in `docs/handoff/` |
+| System version assessed | Repository state of 26 November 2026: migrations `0001`–`0007`, `0010`–`0016` and `0020`, and the handoff notes in `docs/handoff/` (version 1.0 assessed migrations `0001`–`0004` and `0010`; the later migrations add no new legal obligation, and the one retention gap they create — supplier contact data cannot be purged, `RETENTION_SCHEDULE.md` R-12 — is recorded as an open action) |
 | Status | Draft for client review. **Not legal advice.** Harbourside should confirm the conclusions with its own adviser before production use. |
 | Law stated as at | 25 November 2026. Every legal statement was checked against the source cited next to it on that date. |
 
@@ -265,7 +265,7 @@ This is the economic justification for PayCheck's *preventive* controls, and for
 |---|---|---|---|---|
 | 1 | Adopt the DPIA, LIA and ROPA. Publish a supplier privacy notice covering fraud screening, call-backs and retention | L1 | Harbourside data protection lead | Before go-live |
 | 2 | Appropriate policy document for criminal-offence data | L1 | Harbourside DP lead, with Cameron drafting | Before go-live |
-| 3 | Add retention rules for `invoice` / `extracted_field` / `field_correction` rows, the supplier ledger and staff accounts (`RETENTION_SCHEDULE.md` §4) | L1, L10 | Workflow / schema owner | High |
+| 3 | Add retention rules for `invoice` / `extracted_field` / `field_correction` rows, the supplier ledger and staff accounts (`RETENTION_SCHEDULE.md` §4). For supplier contact data the rule cannot be executed at all today — `supplier_contact` rows can be neither deleted nor purged, even by the owner role: build the owner-run purge of retired call-back numbers designed in `RETENTION_SCHEDULE.md` R-12 (open action) | L1, L10 | Workflow / schema owner | High |
 | 4 | Complaints procedure: facilitate, acknowledge within 30 days, log | L1 (s.164A) | Harbourside | Before go-live |
 | 5 | Incident-response runbook: owners for `security.*` events, the 72-hour notification decision and evidence export | L1 | Harbourside IT, Finnian | High |
 | 6 | Manual screen-reader pass | L7 | Dawid | Before onboarding users who need it |

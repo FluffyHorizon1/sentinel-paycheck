@@ -6,11 +6,20 @@ package data nor a third-party package::
 
     python -m paycheck.provenance.confusables_build generate   # rewrite confusables_data.py from the source
     python -m paycheck.provenance.confusables_build check      # exit 1 unless the module matches the source
+    python -m paycheck.provenance.confusables_build compare --source confusables-17.0.0.txt --sha256 <digest>
+                                                               # exit 1 if that release maps a code point to a
+                                                               # plain-ASCII key the deployed keys do not give
 
-Both commands default to the pinned source ``tests/provenance/data/confusables-13.0.0.txt.gz`` and refuse any
-other file unless ``--sha256`` names its digest: replacing the data is a reviewed change (new digest in
-:data:`PINNED_SHA256`, regenerated module, ``tests/provenance/test_confusables.py`` re-run against ICU).
+The first two commands default to the pinned source ``tests/provenance/data/confusables-13.0.0.txt.gz``; every
+command refuses any other file unless ``--sha256`` names its digest: replacing the data is a reviewed change (new
+digest in :data:`PINNED_SHA256`, regenerated module, ``tests/provenance/test_confusables.py`` re-run against ICU).
 Provenance of the pinned file and the reasoning behind it: :mod:`paycheck.provenance.confusables`.
+
+``compare`` answers "does a newer release of the data know a look-alike of an ASCII domain that we would miss?"
+without replacing the pinned file: it runs the product's own key pipeline
+(:func:`paycheck.provenance.lookalike.skeleton_with`) over every code point twice - once with the deployed data,
+once with the given release plus only the version-1 prototypes - and lists the code points whose key under the
+given release is a plain LDH string that the deployed key does not equal (:func:`domain_key_differences`).
 
 The verbatim file is stored gzip-compressed so that no tool rewrites it: 4,617 of its lines end in a space and it
 ends in two newlines, which the repository's ``.editorconfig`` (``trim_trailing_whitespace``) and the
@@ -27,7 +36,7 @@ import re
 import sys
 import textwrap
 import zlib
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -238,9 +247,40 @@ def load_pinned(path: Path, expected_sha256: str) -> ConfusablesSource:
     return parse_confusables(data)
 
 
+_LDH = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def domain_key_differences(source: ConfusablesSource, *, code_points: Iterable[int] | None = None) -> list[tuple[int, str, str]]:
+    """``(code point, deployed key, key under source)`` wherever ``source`` knows a look-alike we would miss.
+
+    The key under ``source`` is computed with ``source``'s mappings and only the version-1 domain prototypes, i.e.
+    what the product would compute had it been generated from that release. A row is reported when that key is a
+    non-empty LDH string (so the code point imitates part of an ASCII label) and the deployed key - pinned data
+    plus every entry of ``DOMAIN_PROTOTYPES`` - differs. Differences between two non-ASCII keys are not reported:
+    they cannot make a label match an ASCII supplier domain. An empty list means the deployed keys cover
+    ``source`` for ASCII domains. ``code_points`` defaults to every non-ASCII scalar value.
+    """
+    from paycheck.provenance import confusables, lookalike
+
+    table = confusables.translation_for(source.mappings, map_ascii=False)
+    version_1 = {code: lookalike.DOMAIN_PROTOTYPES[code] for code in lookalike.V1_PROTOTYPE_KEYS}
+    candidates = range(0x80, 0x110000) if code_points is None else code_points
+    missed: list[tuple[int, str, str]] = []
+    for code in candidates:
+        if code < 0x80 or 0xD800 <= code <= 0xDFFF:
+            continue  # ASCII is folded by the version-1 rules, not by the data; surrogates are not characters
+        char = chr(code)
+        expected = lookalike.skeleton_with(char, table=table, prototypes=version_1)
+        if expected and _LDH.issuperset(expected):
+            deployed = lookalike.skeleton_with(char)
+            if deployed != expected:
+                missed.append((code, deployed, expected))
+    return missed
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m paycheck.provenance.confusables_build", description=__doc__.split("\n")[0])
-    parser.add_argument("command", choices=("generate", "check"))
+    parser.add_argument("command", choices=("generate", "check", "compare"))
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE, help="verbatim confusables.txt")
     parser.add_argument("--sha256", default=PINNED_SHA256, help="expected SHA-256 of --source")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -251,6 +291,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError, EOFError, zlib.error) as exc:  # truncated/corrupt gzip; bad UTF-8 is a ValueError
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if args.command == "compare":
+        missed = domain_key_differences(source)
+        for code, deployed, expected in missed:
+            print(f"U+{code:04X}: deployed key {deployed!r}, Unicode {source.version} key {expected!r}")
+        if missed:
+            print(f"{len(missed)} code point(s) imitate ASCII under Unicode {source.version} data but not under the "
+                  f"deployed keys; add them to DOMAIN_PROTOTYPES or regenerate from this file", file=sys.stderr)
+            return 1
+        print(f"deployed keys cover Unicode {source.version} confusables for ASCII domains "
+              f"({len(source.mappings)} mappings, SHA-256 {source.sha256})")
+        return 0
     text = render_data_module(source, origin=args.origin)
     if args.command == "generate":
         args.output.write_text(text, encoding="utf-8", newline="\n")

@@ -3,7 +3,7 @@
   "summary": {
     "title": "PayCheck - invoice mandate-fraud detection and dual-control payment approval",
     "owner": "Team Sentinel",
-    "description": "Level-1 data-flow diagram of PayCheck with STRIDE-per-element threats T01-T65 and controls C01-C90 from docs/THREAT_MODEL.md, from which this file is generated. Severity follows the inherent risk R = L x I (High >= 15, Low <= 7, otherwise Medium); status is Open where the residual rating is Medium. Controls are traced to code and tests in docs/TRACEABILITY.md. Findings of the security reviews behind T44-T65: docs/SECURITY_REVIEWS.md. Mitigations marked 'Round-3 review: in progress (R3-1)' describe a design the third review round is changing.",
+    "description": "Level-1 data-flow diagram of PayCheck with STRIDE-per-element threats T01-T65 and controls C01-C90 from docs/THREAT_MODEL.md, from which this file is generated. Severity follows the inherent risk R = L x I (High >= 15, Low <= 7, otherwise Medium); status is Open where the residual rating is Medium. Controls are traced to code and tests in docs/TRACEABILITY.md. Findings of the security reviews behind T44-T65: docs/SECURITY_REVIEWS.md. Updated for the third review round (R3-1, R3-2, B3-1 to B3-8), which strengthened existing controls and added no threat.",
     "id": 0
   },
   "detail": {
@@ -496,7 +496,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Request bodies read, parsed or stored before authentication: the API parsed and spooled whole 13 MiB multipart bodies for a self-made cookie, and nginx buffered uploads into its /tmp, so three trickling unauthenticated uploads blocked every upload (B6) (THREAT_MODEL.md element P1/P2; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C90 session and stored CSRF MAC checked before a body byte is read; multipart bodies need a completed second factor and an upload slot; a total body deadline (408); the edge streams uploads (Content-Length required, 411), keeps JSON bodies ≤ 128 KiB in memory and caps concurrent credential and upload connections. Residual rating after controls: Low (an authenticated insider can hold two upload slots for the deadline, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C90 session and stored CSRF MAC checked before a body byte is read; multipart bodies are accepted on POST /api/invoices only, from a fully authenticated holder of invoice.upload (otherwise 403 before the body and without a slot; 415 on every other route — B3-7), with one upload slot per user; a total body deadline (408); the edge streams uploads (Content-Length required, 411), keeps JSON bodies ≤ 128 KiB in memory and caps concurrent credential and upload connections. Residual rating after controls: Low (an authenticated uploader can hold one upload slot for the deadline; the edge configuration is checked as text only, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -744,7 +744,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Lockout as denial of service: five anonymous wrong passwords for a known username locked an approver out of step-up inside a live session and undid an administrator's unlock; and a correct password reset the second-factor budget, so a holder of the password could alternate logins and TOTP guesses without ever being locked (B1) (THREAT_MODEL.md element P2; likelihood 4, impact 3, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C87 two budgets that never touch — the in-session budget (second factor, step-up, password change) and the anonymous login throttle keyed by an HMAC of the username: per trusted device, per (account, client) and account-wide for untrusted clients — with progressive blocks from 15 min doubling to 24 h; 423 + Retry-After without Argon2 work; C41. Residual rating after controls: Low (per-process anonymous counters; a new device can be blocked during a distributed attack, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C87 two budgets that never touch — the in-session budget (second factor, step-up, password change) and the anonymous login throttle keyed by an HMAC of the username: per trusted device, per (account, client) and account-wide for untrusted clients — with progressive blocks from 15 min doubling to 24 h; 423 + Retry-After without Argon2 work; since B3-3 an attempt whose password has the form of a recovery code is counted per client only, so a recovery code stays redeemable while the account-wide counter is kept blocked; C41. Residual rating after controls: Low (per-process anonymous counters; a new device can be blocked during a distributed attack; an administrator-set initial password stays under the account-wide counter, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "772faa6e-a0fa-5ac3-96d9-df80d0c5bc41",
@@ -771,8 +771,8 @@
                   "score": "9",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Memory exhaustion: concurrent Argon2id computations (64 MiB each — logins, step-ups, key unwraps) or a hash planted with huge parameters push the API out of memory and into restarts (B3) (THREAT_MODEL.md element P2; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C89 one process-wide weighted Argon2 gate (256 MiB, 16 waiters, 2 s, otherwise 503 SERVICE_BUSY); stored parameters checked against a ceiling before computing; start-up memory check; MALLOC_ARENA_MAX=2. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Memory exhaustion: concurrent Argon2id computations (64 MiB each — logins, step-ups, key unwraps) or a hash planted with huge parameters push the API out of memory and into restarts (B3); once the gate bounded them, an anonymous login flood could fill it and starve step-up, and a sign-off could meet 503 after its TOTP step was spent (B3-1); the login throttle's own memory ceiling was about 2.8 GiB (round 3, informational) (THREAT_MODEL.md element P2; likelihood 3, impact 3, inherent risk 9 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C89 one process-wide weighted Argon2 gate (256 MiB, 16 waiters, 2 s, otherwise 503 SERVICE_BUSY) with two lanes since B3-1: logins without a valid device cookie get at most argon2_anonymous_share_percent (50 %) of the budget and argon2_anonymous_max_waiting (4) places and are refused 503 before any lookup, counter, audit event or Argon2 work when those are full; session-bound work may use the whole budget, goes first, and a step-up reserves once for password check and key unwrap; stored parameters checked against a ceiling before computing; start-up memory check; MALLOC_ARENA_MAX=2; C87 throttle ceilings (measured 31 MiB). Residual rating after controls: Low (during an anonymous flood a sign-in from a new device can itself meet 503, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -824,7 +824,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Exact-domain spoof of a supplier's From address (ADV1) (THREAT_MODEL.md element P3; likelihood 5, impact 5, inherent risk 25 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C01 independent SPF/DKIM/DMARC evaluation — a transient _dmarc lookup failure is reported as DMARC_TEMPERROR (MEDIUM, no hold floor, §8); C02 rule R3 (DMARC fail + known sender → hold, score ≥ 85); C75 boundary walk. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C01 independent SPF/DKIM/DMARC evaluation; C02 rule R3 (DMARC fail + known sender → hold, score ≥ 85) and, since round 3, two policy floors in paycheck/ingest/analysis.py:assess_invoice: a known sender whose _dmarc lookup fails temporarily is held for a call-back (DMARC_TEMPERROR), and a DMARC permanent error (several mailboxes in From, no usable From domain) is held with DMARC_FAIL to acknowledge; C75 boundary walk. Residual rating after controls: Low (a supplier domain that publishes no DMARC record evaluates to none, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "d31aad9d-5d71-584f-a945-6b954c23bf29",
@@ -838,7 +838,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Lookalike / cousin / homoglyph / IDN domain (ADV1) (THREAT_MODEL.md element P3; likelihood 5, impact 5, inherent risk 25 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C03 skeleton + edit-distance + TLD-swap + embedding detection — since B10 the full UTS #39 skeleton (C76); C04 rule R4; C05 domain-age feature. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C03 skeleton + edit-distance + TLD-swap + embedding detection — since B10 the full UTS #39 skeleton (C76), since B3-8 with the Unicode 16.0/17.0 confusables; C04 rule R4; C05 domain-age feature. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "14762cd2-2e74-5686-b26a-470de1b7faeb",
@@ -852,7 +852,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Genuine supplier mailbox compromised (ADV2) — authentication passes (THREAT_MODEL.md element P3/P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3); C07 behavioural model; C62 the first payment to a never-paid mandate is held too (P-2), \"never paid\" decided only from provable payments (C71); C63 a payee change needs two independent call-backs; C69 each call-back is its performer's signed attestation; C80 the number dialled was verified by a second person from an independent source; C81 independent confirmers. Residual rating after controls: Low–Med (a compromised supplier phone line or a social-engineered supplier, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C06 mandatory out-of-band callback on any mandate change, to the number on file (R1 + DB-3); C07 behavioural model; C62 the first payment to a never-paid mandate is held too (P-2), \"never paid\" decided only from provable payments (C71); C63 a payee change needs two independent call-backs; C69 each call-back is its performer's signed attestation; C80 the number dialled was verified by two approvers other than its proposer, each from an independent source, and a payee change shortly after a change of numbers must be acknowledged (CALLBACK_NUMBER_RECENTLY_CHANGED); C81 independent confirmers. Residual rating after controls: Low–Med (a compromised supplier phone line or a social-engineered supplier, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "209b9cfa-b0c6-5da6-9d96-1de3017c8841",
@@ -922,7 +922,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "An external spoof passes SPF and DMARC because a receiving host (backup or renamed MX, front-end) is missing from boundary_mta_hosts: the attacker's own forged by mx… field below the genuine top field was taken as the boundary (B4) (THREAT_MODEL.md element P3; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C75 boundary walk: from the top, only hosts in internal_mta_hosts are skipped and the first other field must be by a listed boundary host, otherwise the boundary is absent (SPF none, header anomaly, Authentication-Results and Return-Path untrusted); C06. Residual rating after controls: Low (front-ends whose names change per message cannot be listed, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C75 boundary walk: from the top, only hosts in internal_mta_hosts are skipped and the first other field must be by a listed boundary host, otherwise the boundary is absent (SPF none, header anomaly, Authentication-Results and Return-Path untrusted); since B3-2 the walk descends below a boundary field only when its client is in reinjection_clients (default loopback), so an MX behind a source-NAT front-end no longer hands the boundary to the attacker's forged field; C06. Residual rating after controls: Low (front-ends whose names change per message cannot be listed; a front-end must pass the real client address, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -1054,7 +1054,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Callback to the fraudster's number printed on the invoice (THREAT_MODEL.md element P6; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 PHONE_MISMATCH warning; C80 \"verified\" means attested by a second person from an independent source, re-verified before every call-back. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C13 callback contact must be a verified callback number of the same supplier (DB trigger), UI shows only numbers on file; C14 PHONE_MISMATCH warning; C80 \"verified\" means attested by two approvers other than the proposer, each from an independent source, re-verified before every call-back. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "1b694a49-af4d-5c95-be3e-f44e9b9e033f",
@@ -1124,7 +1124,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Clerk + fraudster collusion (fake CONFIRMED callback) (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C55 callback performer ≠ checker (DB-2); checker sees callback evidence and must acknowledge critical reasons; C63 a payee-changing invoice needs two CONFIRMED call-backs by two different users, neither of them the uploader, and the checker may have confirmed neither — at least four distinct recorded identities (uploader, two confirmers, checker); C69 each confirmation is its performer's signature; C70 the sign-offs commit to them; C64; C80 the number dialled was independently verified; C81 the creator, the number's proposer and verifier and the payee's proposer never confirm — a payee change takes at least four distinct people. Residual rating after controls: Med (two colluding insiders defeat any dual control, and since round 2 every internal path to new bank details needs at least two: §6). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C55 callback performer ≠ checker (DB-2); checker sees callback evidence and must acknowledge critical reasons; C63 a payee-changing invoice needs two CONFIRMED call-backs by two different users, neither of them the uploader, and the checker may have confirmed neither — at least four distinct recorded identities (uploader, two confirmers, checker); C69 each confirmation is its performer's signature; C70 the sign-offs commit to them; C64; C80 the number dialled was independently verified; C81 the creator, the number's proposer and every verifier and the payee's proposer never confirm — a payee change takes four distinct people, five through a number added in the application. Residual rating after controls: Med (two colluding insiders defeat any dual control, and since round 3 every internal path to new bank details needs at least two: §6). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "c4c244db-d27e-5ee5-ae63-cd87b73ea6a1",
@@ -1193,8 +1193,8 @@
                   "score": "15",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "The call-back reaches the fraudster through the number on file: one insider onboards a supplier — or adds a \"new accounts line\" — whose call-back number rings a phone they control (a ghost supplier), or a number is planted with the application role's credentials, so every honest colleague's genuine, signed call-back confirms the mule account (ADV3, ADV10; N3) (THREAT_MODEL.md element P6/D1; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C80 numbers are proposed PENDING_VERIFICATION and become VERIFIED only when a FINANCE_APPROVER other than the proposer signs an attestation after looking the number up in an independent source of their own, re-verified before every call-back, view and reveal; C81 the uploader, the supplier's creator, the proposer and verifier of the number and the proposer of the payee mandate never confirm; C62/C63 the first payment is held for two independent call-backs; C82; C85. Round-3 review: in progress (R3-1). Two verifiers per number since migration 0016. Residual rating after controls: Low–Med (two colluding insiders; a compromised supplier phone line; a fully fabricated supplier whose \"independent\" sources the fraudster controls — §6, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "The call-back reaches the fraudster through the number on file: one insider onboards a supplier — or adds a \"new accounts line\" — whose call-back number rings a phone they control (a ghost supplier), or a number is planted with the application role's credentials, so every honest colleague's genuine, signed call-back confirms the mule account (ADV3, ADV10; N3); or one approver alone verifies a fraudster's \"new direct line\", proposed by an honest clerk from a compromised supplier mailbox, and retires the genuine number (R3-1) (THREAT_MODEL.md element P6/D1; likelihood 3, impact 5, inherent risk 15 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C80 numbers are proposed PENDING_VERIFICATION and become VERIFIED only when two FINANCE_APPROVERs other than the proposer (callback_number_verifiers_required, default 2; production refuses fewer) have each signed an attestation after looking the number up in an independent source of their own, re-verified before every call-back, view and reveal; a payee change within callback_number_change_window_days (30) of a change to the supplier's numbers carries CALLBACK_NUMBER_RECENTLY_CHANGED for the checker to acknowledge, and retiring a supplier's last verified number raises a critical alert; C81 the uploader, the supplier's creator, the proposer and every verifier of the number and the proposer of the payee mandate never confirm; C62/C63 the first payment is held for two independent call-backs; C82; C85. Residual rating after controls: Low–Med (two colluding approvers, or two lying confirmers; a compromised supplier phone line; a fabricated supplier whose sources deceive two honest verifiers — §6, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "69881d21-0e36-5f3c-8d07-91cc339388d5",
@@ -1222,7 +1222,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "A sign-off by a key revoked afterwards — a departed employee, a reset authenticator, a compromised account — keeps counting for invoices not yet paid (round 2, C) (THREAT_MODEL.md element P6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C83 until an invoice is BATCHED, an approval or call-back by a since-revoked key does not count (views, stage 1 and 2, export; the SQL counts); the revocation invalidates what the key signed on unpaid invoices and restates them in the revoking transaction, failing closed. Residual rating after controls: Low (a revocation in a process without a workflow context, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C83 until an invoice is BATCHED, an approval or call-back by a since-revoked key does not count (views, stage 1 and 2, export; the SQL counts); the revocation invalidates what the key signed on unpaid invoices and restates them in the revoking transaction, failing closed. Residual rating after controls: Low (a revocation by a process that uses the security core without the workflow's listener — the CLI registers it since round 3, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -1405,7 +1405,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Genuine PDF edited to change bank details (ADV1/2) (THREAT_MODEL.md element P4; likelihood 4, impact 5, inherent risk 20 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C17 PDF forensics (incremental updates, producer change, metadata) and a visual cross-check of the text layer against the rendered page (rule R13 PDF_VISUAL_MISMATCH); C18 IBAN ↔ sort-code consistency (R6) and bank-detail validity (R12); C06. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C17 PDF forensics (incremental updates, producer change, metadata) and a visual cross-check of the text layer against the rendered page (rule R13 PDF_VISUAL_MISMATCH) — since R3-2 also for text whose font draws other glyphs than its text layer claims (C74); C18 IBAN ↔ sort-code consistency (R6) and bank-detail validity (R12); C06. Residual rating after controls: Low. Implementation and tests per control: docs/TRACEABILITY.md."
                 },
                 {
                   "id": "88cf69b4-c847-5520-97d2-be862a20b039",
@@ -1446,8 +1446,8 @@
                   "score": "12",
                   "modelType": "STRIDE",
                   "new": false,
-                  "description": "Bank details drawn without a text layer on a text-layer page — a pasted image of the bank-details box, an annotation appearance — are never OCR'd, extracted or redacted: legible in the \"redacted\" preview, and able to show the human new details while the text layer keeps the genuine ones for the fraud checks (N4) (THREAT_MODEL.md element P4; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C74 render-diff detection of every region the text layer does not account for; OCR, extraction, visual cross-check (text-layer-visual-mismatch, rule R13) and redaction; anything not read is painted whole (drawn-content-not-read); C32. Residual rating after controls: Low (what redaction does not cover, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "description": "Bank details drawn without a text layer on a text-layer page — a pasted image of the bank-details box, an annotation appearance — are never OCR'd, extracted or redacted: legible in the \"redacted\" preview, and able to show the human new details while the text layer keeps the genuine ones for the fraud checks (N4); the same through an embedded font whose glyphs differ from its text layer — letters drawn as digits (R3-2) (THREAT_MODEL.md element P4; likelihood 3, impact 4, inherent risk 12 on the NIST SP 800-30 Rev. 1 five-point scales.)",
+                  "mitigation": "C74 render-diff detection of every region the text layer does not account for; OCR, extraction, visual cross-check (text-layer-visual-mismatch, rule R13) and redaction; anything not read is painted whole (drawn-content-not-read); since R3-2 text drawn by any font that cannot be vouched for is read back from the rendering and a bank-shaped value the text layer does not explain makes the page be read as drawn; C32. Residual rating after controls: Low (what redaction does not cover, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "handlesCardPayment": false,
@@ -1588,7 +1588,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "A forged or malicious backup set is restored: the recipient certificate is public, so anyone could encrypt an archive that decrypts with a valid GCM tag, and the restore test ran pg_restore as a superuser on the host that holds the offline key and the key ring (B5) (THREAT_MODEL.md element backups; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C77 sign-then-encrypt with a signed manifest; the restore verifies against a pinned signer certificate before decrypting, checks the dump's object types against an allow-list and restores as an ephemeral non-superuser role. Residual rating after controls: Low (a compromised backup host holds the signing key; its dumps still cannot run programs, §8). Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C77 sign-then-encrypt with a signed manifest; the restore verifies against a pinned signer certificate before decrypting, checks the dump's object types against an allow-list and restores as an ephemeral non-superuser role — since round 3 (B3-4–B3-6) a role that is a member of no role and owns only the scratch database, with --no-owner --no-privileges and timeouts; signer certificates judged at the set's stamp; every archive the signed manifest names required and copied once before use. Residual rating after controls: Low (a compromised backup host holds the signing key; its dumps still cannot run programs, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ],
               "isALog": false,
@@ -2848,7 +2848,7 @@
                   "modelType": "STRIDE",
                   "new": false,
                   "description": "Malicious dependency or CI action (ADV8) (THREAT_MODEL.md element TB6; likelihood 2, impact 5, inherent risk 10 on the NIST SP 800-30 Rev. 1 five-point scales.)",
-                  "mitigation": "C50 hash-pinned lock files (the lock consistency gate passes since the round-2 lock fix), pip-audit/npm audit, SBOM, Dependabot, minimal dependencies, a reviewed sdist allow-list; gitleaks catches root-key entries with any key id. Residual rating after controls: Low–Med. Implementation and tests per control: docs/TRACEABILITY.md."
+                  "mitigation": "C50 hash-pinned lock files (the lock consistency gate passes since the round-2 lock fix), pip-audit/npm audit, SBOM, Dependabot, minimal dependencies, a reviewed sdist allow-list; gitleaks catches root-key entries with any key id; since round 3 every CI action is pinned to a commit SHA (its version as a comment) and the scanner images to digests, checked by tests/ops/test_ci_pinning.py. Residual rating after controls: Low–Med (base images and the CI service container track patch tags on purpose, §8). Implementation and tests per control: docs/TRACEABILITY.md."
                 }
               ]
             }

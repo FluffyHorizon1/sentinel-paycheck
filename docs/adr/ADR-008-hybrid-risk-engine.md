@@ -1,6 +1,6 @@
 # ADR-008: Hybrid risk engine — monotone rule floors combined with a calibrated model
 
-* **Status:** Accepted (amended 2026-11-25 after the first and the second security review; see the amendments at the end)
+* **Status:** Accepted (amended 2026-11-25 after the first and the second security review and 2026-11-26 after round 3; see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165; CITY2161)
 * **Related:** ADR-007, ADR-009; threats T01–T03, T09, T40, T42; controls C02, C04, C07, C53, C54, C56; results in
@@ -86,13 +86,42 @@ verified model:
   a BATCHED historical import (owner-only, DB-9) or an item listed in a payment-batch manifest whose export-key
   signature verifies; at most `PAID_PROOF_CANDIDATES` (100) items are examined, beyond that the mandate is unproven
   (the fail-safe direction: more call-backs, never fewer).
-* **A new reason, `DMARC_TEMPERROR`** (stream B, ADR-010 amendment): a transient `_dmarc` lookup failure is MEDIUM
-  with no hold floor — accepted for availability. The catalogue has 47 codes after the second review
-  (`paycheck/contracts.py:REASON_CATALOG`); round 3 (in progress) adds `CALLBACK_NUMBER_RECENTLY_CHANGED` (48).
+* **A new reason, `DMARC_TEMPERROR`** (stream B, ADR-010 amendment): a transient `_dmarc` lookup failure is MEDIUM,
+  at the time with no hold floor (superseded: round 3 holds a known sender, amendment of 2026-11-26 below). The
+  catalogue had 47 codes after the second review (`paycheck/contracts.py:REASON_CATALOG`); round 3 added
+  `CALLBACK_NUMBER_RECENTLY_CHANGED` (48).
 * **Rules-only only on purpose (B7, C86).** "Without a verified model the engine runs rules-only" now holds only for
   deployments without a rollback allow-list outside production, or under the explicit break-glass setting; a strict
   deployment refuses to start (ADR-007 amendment). The rule floors and holds are unchanged either way (C53).
 * **The engine's holds feed stricter call-back rules** (N3, N5; ADR-011): a P-1 or P-2 hold now needs two confirmers
   who are independent of the uploader, the supplier's creator, the number dialled and the payee's proposer, through a
-  number someone else verified; a DENIED call-back rejects a never-paid payee; and the first payment to a never-paid
+  number someone else verified (two others since round 3); a DENIED call-back rejects a never-paid payee; and the first payment to a never-paid
   mandate waits `new_payee_cooling_off_hours` (24) at export (C85).
+
+## Amendment 2026-11-26: security review round 3 — three policy floors beside the model
+
+Round 3 added three holds. All three are **policy floors** in `paycheck/ingest/analysis.py:assess_invoice`, like P-1
+and P-2: they are applied after the engine has scored, they can only add a hold or an acknowledgement, and they are
+not model features — feature schema `fs-2`, its hash and the trained bundles are unchanged, so the model's own
+metrics cannot move. Whether the floors change the hold counts on the evaluation corpora is settled by the
+integrator's confirmation run (`README.md`, Evaluation), not asserted here. The reason catalogue has 48 codes.
+
+* **`CALLBACK_NUMBER_RECENTLY_CHANGED`** (R3-1; ADR-011). A payee-changing invoice (P-1 or P-2) uploaded within
+  `callback_number_change_window_days` (30) of any proposal, verification or retirement of the supplier's call-back
+  numbers carries this critical reason, which the checker must acknowledge. It is re-derived at stage 2 and at
+  export, so it does not depend on what the assessment stored.
+* **DMARC temporary error from a known sender** (stream B, INFO). Rule R3 holds "DMARC fail + known sender", but the
+  frozen feature `dmarc_fail` means "result == fail": a spoof from a supplier (sub)domain whose policy lookup failed
+  was unauthenticated and not held. Such an invoice is now held for a call-back (`DMARC_TEMPERROR`). The earlier
+  objection — a hold on every temperror holds every invoice during a resolver outage — is accepted as the price, and
+  narrowed: only e-mailed invoices from senders the provenance match knows are held.
+* **DMARC permanent error** (found at integration). A second mailbox added to a spoofed From makes DMARC end in
+  `permerror`; provenance reports `DMARC_FAIL`, the feature does not, and R3 was stepped around. Such an invoice is
+  held and `DMARC_FAIL` must be acknowledged.
+
+Why floors and not features: a feature would need a new schema, new bundles and a new evaluation, and the model could
+weigh it away; a floor cannot be lowered by the model (C53) and is tested as a rule
+(`tests/workflow/test_review_round3.py`). **Not held by any hard rule, by decision:** mail from a supplier domain
+that publishes no DMARC record (the result is `none`; DMARC cannot fail without a policy), and mail from an unknown
+or unauthenticated sender that does not change who is paid — genuine suppliers send from third-party invoicing
+domains, so a rule would hold ordinary traffic. Both are scored by the model, and a payee change is held regardless.

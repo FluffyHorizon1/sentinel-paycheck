@@ -237,6 +237,12 @@ class Simulator:
         self.approvers = [u for u in users if u.roles == frozenset({Role.FINANCE_APPROVER})]
         if len(self.clerks) < 2 or len(self.approvers) < 1:
             raise ValueError("the replay needs at least two finance clerks and one finance approver")
+        # Who may make a call-back: the clerks first, then anyone else who holds the clerk role (the seeded finance
+        # manager, who never uploads or approves here). Separation of duties bars the uploader, the proposer of the
+        # payee mandate and anyone who already confirmed, and a payee change needs two confirmers - so when a second
+        # invoice to a newly proposed mandate is uploaded by a different clerk, three clerks are one person short
+        # (seen on the 1,000-invoice corpus: three invoices stayed HELD with `callback:no_independent_clerk`).
+        self.callers = self.clerks + [u for u in users if Role.FINANCE_CLERK in u.roles and u not in self.clerks]
         self.summary = ReplaySummary()
         self._queue: list[tuple[datetime, int, str, Any]] = []
         self._seq = 0
@@ -331,7 +337,7 @@ class Simulator:
             if invoice.supplier_id is not None:  # verified numbers on file whose attestation verifies (N3)
                 contacts = [c for c in repo.contacts_for(conn, invoice.supplier_id, callback_only=True)
                             if contact_dialable(conn, self.context, c, invoice.supplier_id)]
-        callers = [c for c in self.clerks if c.user_id != uploader.user_id and c.user_id not in confirmed_by
+        callers = [c for c in self.callers if c.user_id != uploader.user_id and c.user_id not in confirmed_by
                    and c.user_id not in excluded
                    and not any(c.user_id in (n.proposed_by, n.verified_by) for n in contacts[:1])]
         if not callers:

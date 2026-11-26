@@ -20,6 +20,7 @@ from paycheck.provenance.lookalike import (
     DOMAIN_PROTOTYPES,
     HOLD_THRESHOLD,
     REPORT_THRESHOLD,
+    V1_PROTOTYPE_KEYS,
     classify_single_edit,
     find_lookalike,
     osa_distance,
@@ -433,5 +434,33 @@ def test_unicode_17_prototype_keys(code: int) -> None:
 
 
 def test_domain_prototypes_never_touch_ascii() -> None:
-    assert len(DOMAIN_PROTOTYPES) == 37 and all(code >= 0x80 for code in DOMAIN_PROTOTYPES)
-    assert all(value.isascii() and value.isalnum() and len(value) == 1 for value in DOMAIN_PROTOTYPES.values())
+    # 15 version-1 keys + 22 from review round 3 + 46 completed from the official Unicode 17.0.0 file
+    assert len(DOMAIN_PROTOTYPES) == 83 and all(code >= 0x80 for code in DOMAIN_PROTOTYPES)
+    assert len(V1_PROTOTYPE_KEYS) == 15 and set(DOMAIN_PROTOTYPES) >= V1_PROTOTYPE_KEYS
+    assert all(value.isascii() and len(value) == 1 and (value.isalnum() or value == "-")
+               for value in DOMAIN_PROTOTYPES.values())
+    assert [code for code, value in DOMAIN_PROTOTYPES.items() if value == "-"] == [0x2CB3, 0x2CBB]
+
+
+# Code points whose official Unicode 17.0.0 key is plain ASCII and that the pinned 13.0.0 data does not map there
+# (the third group of DOMAIN_PROTOTYPES; the complete list is re-derived by `confusables_build compare`).
+OFFICIAL_17_KEYS = {
+    0x2CB2: "-", 0x2CB3: "-", 0x2CBA: "-", 0x2CBB: "-",  # Coptic dialect-P alef and ni (capital and small)
+    0x11DDA: "l", 0x11DE0: "o", 0x11DE1: "l",  # Tolong Siki sign hecaka, digits zero and one
+    0x16EA6: "n", 0x16EAA: "l", 0x16EB6: "b", 0x16EC1: "n", 0x16ED1: "b",  # Beria Erfe
+    0x1CCD6: "a", 0x1CCDE: "l", 0x1CCE1: "l", 0x1CCEF: "z",  # outlined Latin capitals A, I, L, Z
+    0x1CCF0: "o", 0x1CCF1: "l", 0x1CCF5: "s", 0x1CCF9: "9",  # outlined digits 0, 1, 5 (the 5/s class), 9
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("code", sorted(OFFICIAL_17_KEYS))
+def test_official_unicode_17_keys(code: int) -> None:
+    assert skeleton(chr(code)) == OFFICIAL_17_KEYS[code], hex(code)
+
+
+@pytest.mark.parametrize("domain", ["acme\u2cbbsupplies.co.uk", "acme\u2cb3supplies.com",
+                                    "acme-supp\U0001ccdeies.co.uk"])
+def test_look_alikes_known_only_to_unicode_17_are_held(domain: str) -> None:
+    match = find_lookalike(domain, SUPPLIERS)
+    assert match is not None and match.score >= HOLD_THRESHOLD, domain
+    assert find_lookalike("acme-supplies.co.uk", SUPPLIERS) is None  # the genuine domain is no look-alike of itself

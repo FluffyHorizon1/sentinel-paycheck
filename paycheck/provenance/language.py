@@ -125,7 +125,7 @@ def _merge_bigrams(tokens: list[str]) -> list[str]:
     while i < len(tokens):
         pair = (tokens[i], tokens[i + 1]) if i + 1 < len(tokens) else None
         if pair in _BIGRAMS:
-            merged.append(_BIGRAMS[pair])  # type: ignore[index]
+            merged.append(_BIGRAMS[pair])
             i += 2
         else:
             merged.append(tokens[i])

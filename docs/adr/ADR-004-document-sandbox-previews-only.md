@@ -1,6 +1,6 @@
 # ADR-004: Analyse documents in a hostile-content sandbox; serve only sandbox-rendered previews
 
-* **Status:** Accepted (amended 2026-11-25: redacted previews are painted inside the sandbox; parser allow-list fixed; content drawn without a text layer is read or painted — see the amendments at the end)
+* **Status:** Accepted (amended 2026-11-25: redacted previews are painted inside the sandbox; parser allow-list fixed; content drawn without a text layer is read or painted; amended 2026-11-26: glyphs that differ from their text layer are read back — see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-001; threats T21, T26, T28, T33; controls C32, C37, C39, C44; [`SECURITY.md`](../SECURITY.md) §7
@@ -87,3 +87,27 @@ details to staff who have not asked to see them (T21).
   OCR'd as a whole; unlabelled account names; formats the sandbox does not parse; and a compromised worker could
   return an unpainted preview. A redacted preview is therefore never presented as "fully redacted"
   ([`SECURITY.md`](../SECURITY.md) §7, §14 R10).
+
+## Amendment 2026-11-26: security review round 3 (R3-2)
+
+* **Glyphs that differ from their text layer** (T53, C74). The amendment above assumed that the text layer says what
+  the page shows wherever no image or annotation is involved. An embedded font breaks that: its ToUnicode map claims
+  letters while its glyph program draws digits, so a sort code and an account number were shown to the human, absent
+  from the text layer, and neither extracted, cross-checked nor redacted. The worker now trusts nothing about a font
+  program, only what it draws (`paycheck/document/glyphs.py`): text drawn by any font other than a non-embedded
+  standard Type 1 text font whose ToUnicode agrees with its encoding is rendered at 120 DPI and read back; a
+  bank-shaped value the text layer does not explain is confirmed at two sharper sizes, and the page is then read from
+  its rendering, as a page with hidden text is (`text-layer-visual-mismatch`). Beyond 0.6 MP of such text per
+  document the page is reported (`drawn-content-not-read`), and an OCR failure is reported too
+  (`tests/document/test_document_glyphs.py`).
+* **Why read back rather than inspect the font.** Comparing glyph names or charstrings with ToUnicode works only for
+  fonts that have names; CID/Identity-H fonts have none, Type 3 glyphs are content streams, and a subset can be built
+  to look consistent. What a font draws cannot be faked.
+* **Cost, stated honestly.** Invoices in the standard PDF fonts — every document of the synthetic corpus — are not
+  read back, so the published latency figures do not include this check. An invoice that embeds its fonts, as most
+  real invoices do, pays about 0.5 s more per page read; the cap bounds the addition at about 1.1 s
+  ([`REQUIREMENTS.md`](../REQUIREMENTS.md) NFR-03).
+* **Still not covered:** a font that draws something other than its text layer without showing a bank-shaped value
+  the text layer lacks — an account *name*, for instance; unvouched text beyond the cap; glyphs OCR cannot read.
+  Round 4 confirmed the fix against the reviewer's embedded-font variant and did not exercise CID/Identity-H and
+  Type 3 fonts separately.

@@ -1,6 +1,6 @@
 # ADR-001: Python/FastAPI, PostgreSQL and a React/TypeScript console
 
-* **Status:** Accepted (amended 2026-11-25 after the first security review; see the amendment at the end)
+* **Status:** Accepted (amended 2026-11-25 after the first security review and 2026-11-26 after round 3; see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-002, ADR-004, ADR-006, ADR-007; threats T25, T34, T37, T38
@@ -72,3 +72,18 @@ supply-chain liability (T37).
 * Lesson for the stack choice: PostgreSQL can check that a row is *consistent*, but not *who* wrote it — an identity
   column is whatever the writing role asserts. Where authorship matters, the application signs with keys the database
   never holds and re-verifies outside it (ADR-002 amendment; [`SECURITY.md`](../SECURITY.md) §1).
+
+## Amendment 2026-11-26: security review round 3 (supply chain and edge)
+
+* **CI actions are pinned to commit SHAs** (stream B, INFO; C50, T37; commit `608dfb1`). Every `uses:` in
+  `.github/workflows/ci.yml` names a 40-character commit with its version as a comment, and the scanner images run
+  in `docker run` steps are pinned by digest; `tests/ops/test_ci_pinning.py` fails on a tag-only reference. A tag can
+  be moved to other code by whoever controls an action's repository; a commit cannot. **Deliberately not pinned by
+  digest:** the Dockerfile base images and the CI service container stay on patch-tracking tags, so that a rebuild
+  picks up the distribution's security fixes — the price is that a rebuild is not bit-for-bit reproducible and trusts
+  the tag ([`SECURITY.md`](../SECURITY.md) §14, R30; pinning by digest at release is described in
+  [`deploy/README.md`](../../deploy/README.md) §6).
+* **The reverse proxy remains unexecuted.** Round 3 added edge directives (limits keyed per IPv4 address or IPv6 /64,
+  response buffering for slow readers, a cache for the console's bundles, caps on page previews;
+  [`SECURITY.md`](../SECURITY.md) §11), but the project's environment has neither nginx nor Docker: the configuration is
+  checked as text only and must pass `nginx -t` in the image before any release (R29).

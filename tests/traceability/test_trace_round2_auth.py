@@ -4,7 +4,8 @@ The component suites (``tests/security``, ``tests/api/test_auth_round2_*.py``) t
 elements of the controls as worded in ``docs/THREAT_MODEL.md`` were not pinned there:
 
 * C87/C88/C89 - a production start-up refuses weak values of the new settings (``Settings.validate_for_production``:
-  device-cookie prefix, credential lifetime, back-off cap, Argon2 budget);
+  device-cookie prefix, credential lifetime, back-off cap, Argon2 budget; since review round 3 also the two lanes of
+  the Argon2 gate, B3-1, and - C80, R3-1 - fewer than two verifiers per call-back number);
 * C88 - the recovery code's format: 20 Crockford base32 symbols (100 bits), canonicalised on input, and the
   redemption binding that makes it single use;
 * C90 and the informational Host finding - the edge configuration (``deploy/nginx/nginx.conf``). nginx is not
@@ -54,6 +55,11 @@ def test_c87_c88_c89_production_refuses_weak_round2_authentication_settings():
         ({"temporary_credential_ttl_hours": 73}, "temporary_credential_ttl_hours above 72 h"),
         ({"login_backoff_cap_minutes": 14}, "login_backoff_cap_minutes is shorter than lockout_minutes"),
         ({"argon2_memory_budget_mib": 32}, "smaller than one Argon2id computation"),
+        # Round 3 (B3-1): each lane of the gate must hold one computation (64 MiB of the default 256 MiB budget).
+        ({"argon2_anonymous_share_percent": 10}, "anonymous share of the Argon2 budget is smaller than one computation"),
+        ({"argon2_anonymous_share_percent": 90}, "reserved for session-bound work is smaller than one computation"),
+        # Round 3 (R3-1): one approver alone must never be able to vouch for a call-back number.
+        ({"callback_number_verifiers_required": 1}, "callback_number_verifiers_required below 2"),
     ]
     for override, problem in cases:
         with pytest.raises(ConfigurationError) as refused:

@@ -91,15 +91,30 @@ header anomaly each (`header_anomaly_count` +1 for them); no corpus message is r
 are unchanged. Residual: with the default, a field by the MX from loopback is still followed (flagged) - by
 construction only a process on the MX itself can produce it.
 
-**B3-8 - Unicode 16.0/17.0 confusables.** `DOMAIN_PROTOTYPES` gained 22 keys (37 in total): thorn (whose 13.0.0 class
+**B3-8 - Unicode 16.0/17.0 confusables.** `DOMAIN_PROTOTYPES` gained 22 keys (37 in total at that point; 83 after the completion described below): thorn (whose 13.0.0 class
 holds wynn and Greek sho) -> `p`, eng -> `n`, Cyrillic dzhe -> `u`, Armenian ghad -> `n` and yiwn -> `i`, twelve Coptic
 small letters, Devanagari (and Gujarati) digit three, Malayalam tta, two Myanmar letters and Khmer zero. The set was
 derived systematically: it is exactly what makes every code point's key equal the key the 17.0 data would give (49
 code points changed, all to the 17.0 key). Round 2's list of four was incomplete - it missed letters whose 17.0
-prototype carries a combining mark, and Coptic. The 17.0 mappings come from a third-party transcription with that
-project's own amendments removed, i.e. an **unverified** source, used only because these entries can add holds and
-never remove one; regenerate from the official file when possible. ASCII keys are untouched (all keys are non-ASCII;
+prototype carries a combining mark, and Coptic. The 17.0 mappings came from a third-party transcription with that
+project's own amendments removed, i.e. an unverified source. ASCII keys are untouched (all keys are non-ASCII;
 property test unchanged). `acme-su` + wynn/thorn/sho + `lies` now score 0.97-0.99 and hold.
+
+**Verified and completed at integration (2026-11-26).** GitHub is reachable from the build host, and the Unicode
+Consortium publishes the data there with ICU, so the 22 keys were checked against the official Unicode 17.0.0 `confusables.txt` as shipped in ICU 78.3 (github.com/unicode-org/icu, tag `release-78.3`, commit `21d1eb0f306e1141c10931e914dfc038c06121da`, `icu4c/source/data/unidata/confusables.txt`, SHA-256 `091c7f82fc39ef208faf8f94d29c244de99254675e09de163160c810d13ef22a`).
+All 22 agree with the official data and none makes a match the official data would not make. The check also showed
+the set was **not** complete, contrary to the claim above: 48 further code points have a plain-ASCII key under the
+official 17.0.0 data - Coptic dialect-P alef and ni (they render as a hyphen) and letters, digits and symbols first
+encoded in Unicode 16.0/17.0 (Tolong Siki, Beria Erfe, the outlined Latin capitals and digits). A third group of 46
+keys covers them (`DOMAIN_PROTOTYPES` now has 83), and the check is repeatable:
+`python -m paycheck.provenance.confusables_build compare --source <official file> --sha256 <digest>` runs the
+product's own key pipeline over every code point with the deployed data and with the given release, and exits 1 if
+that release gives any code point a plain-LDH key the deployed keys do not give. It reports none for 17.0.0
+(`tests/provenance/test_confusables.py::test_compare_*`, `tests/provenance/test_lookalike.py::
+test_official_unicode_17_keys`). Not carried over: 217 code points whose key changed between two *non-ASCII*
+prototypes (Arabic, Devanagari and others) - relevant only to a supplier whose own domain is a non-ASCII IDN. The
+official file itself is not vendored (the pinned 13.0.0 file stays the generated table's source, because its
+equivalence to ICU 74.2 was verified for every code point and no ICU with 17.0 data is on the build host).
 
 Shared files touched (minimal, additive): `paycheck/config.py` (`internal_mta_hosts`, its environment variable and an
 explicit `settings_for_tests` value) and `paycheck/contracts.py` (`ReasonCode.DMARC_TEMPERROR` and its catalogue
@@ -457,8 +472,9 @@ text.
     listed one by one; until suffix patterns are supported (they would need the same care as B4), such mail gets SPF
     `none` plus an anomaly and authenticates through DKIM, or `arc-required` with our own seal. A topmost `Received`
     field without a `by` clause (some MDAs) is also treated as unrecognised.
-11. UTS #39 data is 13.0.0, verified equal to ICU 74.2's Unicode 15.1.0 data; the 16.0/17.0 additions are covered
-    by 22 `DOMAIN_PROTOTYPES` keys taken from an unverified transcription (section 0, round 3). Cyrillic be (U+0431) no longer folds to `b` (UTS #39 says
+11. UTS #39 data is 13.0.0, verified equal to ICU 74.2's Unicode 15.1.0 data; what Unicode 16.0/17.0 added for
+    ASCII look-alikes is covered by 68 `DOMAIN_PROTOTYPES` keys verified against, and completed from, the official
+    17.0.0 file (section 0, round 3); changes between non-ASCII keys are not carried over. Cyrillic be (U+0431) no longer folds to `b` (UTS #39 says
     `6`); a `б`-for-`b` substitution still holds as a one-edit typo in names of seven or more characters.
 
 ## 7. Requested contract changes

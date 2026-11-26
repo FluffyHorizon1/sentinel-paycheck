@@ -157,12 +157,12 @@ def _check(
                 raise EvidenceMissing("The stage-1 approval no longer verifies (or its signer's key was revoked); the "
                                       "invoice cannot be authorised.", problems=problems)
     # Re-derived now (R3-1): a call-back number changed after the analysis must be acknowledged too.
-    required = stage2_acknowledgements(conn, context, invoice)
-    allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {c.value for c in required}
+    to_acknowledge = stage2_acknowledgements(conn, context, invoice)
+    allowed = assessment_reason_codes(conn, invoice.current_assessment_id) | {c.value for c in to_acknowledge}
     if any(code.value not in allowed for code in acknowledged):
         raise ValidationFailed("Only reasons listed on the current risk assessment can be acknowledged.")
     if stage == 2 and decision is ApprovalDecision.APPROVE:
-        missing = [c for c in required if c not in set(acknowledged)]
+        missing = [c for c in to_acknowledge if c not in set(acknowledged)]
         if missing:
             raise ValidationFailed("Every required risk must be acknowledged before stage-2 approval.")
         if invoice.amount_pence is None or invoice.supplier_id is None or invoice.payee_mandate_id is None:

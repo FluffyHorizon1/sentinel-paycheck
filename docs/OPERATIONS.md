@@ -7,9 +7,9 @@ so instead of inventing a tool. Container hardening is documented in [`deploy/RE
 security design in [`SECURITY.md`](SECURITY.md), the schema in [`DATA_MODEL.md`](DATA_MODEL.md) and the retention
 schedule's legal basis in [`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md). Updated for the
 fixes F1–F9 of the first security review (commit `fb6a7a9`) and for round 2 and stream B of the second
-([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)); §5.1–§5.3, §6.3 and the audit rows of §9 come from the audit-chain
-workstream (N2, N6). Round 3 of the review is in progress; passages that its first fixes already change carry
-**Round-3 review: in progress (R3-1).***
+([`SECURITY_REVIEWS.md`](SECURITY_REVIEWS.md)), and on 26 November 2026 for the third round (R3-1, R3-2, B3-1–B3-8:
+two-person call-back numbers, the DMARC holds, `PAYCHECK_REINJECTION_CLIENTS`, the Argon2 lanes, the restore test);
+§5.1–§5.3, §6.3 and the audit rows of §9 come from the audit-chain workstream (N2, N6).*
 
 Contents: [1 Environments and pre-flight](#1-environments-and-pre-flight) ·
 [2 Deployment](#2-deployment) · [3 Keys](#3-keys) · [4 Migrations, seeding and users](#4-migrations-seeding-and-users) ·
@@ -40,9 +40,10 @@ rules-only, audited at every start.
 `PAYCHECK_DATA_DIR`, `PAYCHECK_SANDBOX_MODE`, `PAYCHECK_PARSER_SOCKET`, `PAYCHECK_PARSER_CONCURRENCY`,
 `PAYCHECK_PARSER_SERVICE_ALLOWED_UIDS`, `PAYCHECK_DNS_MODE`, `PAYCHECK_DNS_FIXTURE_PATH`, `PAYCHECK_DNS_NAMESERVERS`,
 `PAYCHECK_REGISTRY_MODE`, `PAYCHECK_DOMAIN_REGISTRY_PATH`, `PAYCHECK_TRUSTED_AUTHSERV_IDS`,
-`PAYCHECK_BOUNDARY_MTA_HOSTS`, `PAYCHECK_INTERNAL_MTA_HOSTS` (B4), `PAYCHECK_PROVENANCE_TRUST_MODE`,
+`PAYCHECK_BOUNDARY_MTA_HOSTS`, `PAYCHECK_INTERNAL_MTA_HOSTS` (B4), `PAYCHECK_REINJECTION_CLIENTS` (B3-2),
+`PAYCHECK_PROVENANCE_TRUST_MODE`,
 `PAYCHECK_ARC_TRUSTED_SEALERS`, `PAYCHECK_ALLOWED_ORIGINS`, `PAYCHECK_TRUSTED_PROXIES`, `PAYCHECK_TIMEZONE`,
-`PAYCHECK_HOLD_SCORE_THRESHOLD`, and the round-2 settings in the table below. The native library path comes from
+`PAYCHECK_HOLD_SCORE_THRESHOLD`, and the round-2 and round-3 settings in the table below. The native library path comes from
 `PAYCHECK_NATIVE_LIB` (`paycheck/ml/native.py`) and the CLI's owner connection from `PAYCHECK_ADMIN_DSN[_FILE]`.
 **Every other setting is a code default** that cannot be changed from the environment: session idle/absolute lifetime
 (15 min / 8 h), the free login failures and first block (`login_max_failures` 5, `lockout_minutes` 15), the device
@@ -50,7 +51,8 @@ cookie's name (`__Host-paycheck_device`), login rate (10 per minute per client),
 time-to-live (10 per 10 min, 120 s), `audit_checkpoint_every` (100), upload and page limits, sandbox time and memory
 limits, DNS time-out and query budget, the high-value threshold. Changing one is a code change and goes through review.
 
-**Settings added by the second review** (all additive, `paycheck/config.py`; tests use `settings_for_tests`):
+**Settings added by the second and third reviews** (all additive, `paycheck/config.py`; tests use
+`settings_for_tests`):
 
 | Setting (environment variable) | Default | Bounds | Effect | Production check |
 |---|---|---|---|---|
@@ -59,12 +61,14 @@ limits, DNS time-out and query budget, the high-value threshold. Changing one is
 | `device_cookie_days` (`PAYCHECK_DEVICE_COOKIE_DAYS`) | 90 | 1–400 | lifetime of the device cookie that selects a trusted device's budget | the name must carry `__Host-` (any environment) |
 | `temporary_credential_ttl_hours` (`PAYCHECK_TEMPORARY_CREDENTIAL_TTL_HOURS`) | 24 | 1–168 | lifetime of every administrator-issued credential: recovery codes and a new account's initial password (B2) | ≤ 72 |
 | `argon2_memory_budget_mib`, `argon2_max_waiting`, `argon2_wait_seconds` (`PAYCHECK_ARGON2_MEMORY_BUDGET_MIB`, `…_MAX_WAITING`, `…_WAIT_SECONDS`) | 256, 16, 2.0 (tests: 64, 16, 10.0) | 1–65536, 0–1024, > 0–30 | the process-wide Argon2 gate (B3); full → `503 SERVICE_BUSY` | budget ≥ one computation; budget + upload spool ≤ half the container memory limit (start-up) |
-| `upload_max_concurrent` (`PAYCHECK_UPLOAD_MAX_CONCURRENT`) | 4 | 1–64 | multipart bodies in flight per process (two per user, fixed) (B6) | spool fits the temp directory and memory (start-up) |
+| `argon2_anonymous_share_percent`, `argon2_anonymous_max_waiting` (`PAYCHECK_ARGON2_ANONYMOUS_SHARE_PERCENT`, `PAYCHECK_ARGON2_ANONYMOUS_MAX_WAITING`) | 50, 4 | 10–90, 0–256 | the gate's anonymous lane (B3-1): logins without a valid device cookie may use at most this share of the budget and this many waiting places; when they are full such a login gets `503` before any lookup. Step-up, signing, password change and trusted devices use the session lane (whole budget, served first) | the anonymous share ≥ one computation (refused in every environment) and the remainder ≥ one computation |
+| `upload_max_concurrent` (`PAYCHECK_UPLOAD_MAX_CONCURRENT`) | 4 | 1–64 | multipart bodies in flight per process (one per user, fixed: `UPLOADS_PER_USER`; only holders of `invoice.upload` take a slot — B6, B3-7) | spool fits the temp directory and memory (start-up) |
 | `request_body_timeout_seconds` (`PAYCHECK_REQUEST_BODY_TIMEOUT_SECONDS`) | 120 (tests: 60) | 1–900 | total time for a request body (`408`) (B6) | — |
 | `model_break_glass` (`PAYCHECK_MODEL_BREAK_GLASS`) | false | — | lets a strict deployment run rules-only without its model, loudly (B7, §6.4) | — |
 | `new_payee_cooling_off_hours` (`PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS`) | 24 (tests and replay: 0) | 0–720 | first-payment cooling-off at export; 0 disables (G, §6.1) | — |
-| `callback_number_verifiers_required` (`PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED`) — **Round-3 review: in progress (R3-1).** | 2 | 1–5 | distinct approvers who must verify a call-back number added in the application (round 3) | ≥ 2 |
-| `callback_number_change_window_days` (`PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS`) — **Round-3 review: in progress (R3-1).** | 30 | 0–365 | a payee change within this many days of a call-back-number change carries `CALLBACK_NUMBER_RECENTLY_CHANGED`; 0 disables (round 3) | — |
+| `callback_number_verifiers_required` (`PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED`) | 2 | 1–5 | distinct approvers, none of them the proposer, who must each verify a call-back number added in the application before it can be dialled (R3-1); the value is fixed on each number when it is proposed and a lower value on a row never lowers this floor | ≥ 2 |
+| `callback_number_change_window_days` (`PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS`) | 30 | 0–365 | a payee change uploaded within this many days of a proposal, verification or retirement of the supplier's call-back numbers carries `CALLBACK_NUMBER_RECENTLY_CHANGED`, which the checker must acknowledge at stage 2; 0 disables (R3-1) | — |
+| `reinjection_clients` (`PAYCHECK_REINJECTION_CLIENTS`, comma-separated addresses or CIDRs) | `127.0.0.0/8, ::1/128` | empty disables; `/0` and unparseable entries are ignored | client addresses from which the organisation's own MX re-injects mail (content filter): only for these does the boundary walk look below a boundary field that records an internal client; any other internal client means *boundary absent* (B3-2, [`SECURITY.md`](SECURITY.md) §8) | — (see pre-flight 4) |
 
 ### Pre-flight checklist for a production-like deployment
 
@@ -73,7 +77,7 @@ limits, DNS time-out and query budget, the high-value threshold. Changing one is
 | 1 | Root key ring generated for this deployment, held only in the secret store; `PAYCHECK_ACTIVE_KEY_ID` and `PAYCHECK_BLIND_INDEX_KEY_ID` set (§3) | T11, T20; the start-up check refuses the development key |
 | 2 | `PAYCHECK_MODEL_PUBLIC_KEY_FILE` set to the release key; `PAYCHECK_MODEL_ALLOWED_SHA256` lists the deployed manifest digest (§3.4) | T13; rollback protection |
 | 3 | `PAYCHECK_DNS_MODE=live` with `PAYCHECK_DNS_NAMESERVERS` pointing at a local caching, validating resolver; `PAYCHECK_REGISTRY_MODE=rdap` (or `off`) | T01, T31; latency budget ([`ARCHITECTURE.md`](ARCHITECTURE.md) §7) |
-| 4 | **Mail boundary** (B4). `PAYCHECK_BOUNDARY_MTA_HOSTS` lists **every** MX and internet-facing front-end of the organisation (backup and renamed MXs included); `PAYCHECK_INTERNAL_MTA_HOSTS` lists every host that writes a `Received` field above them (final delivery/LMTP, filters, internal relays); `PAYCHECK_TRUSTED_AUTHSERV_IDS` names the boundary MTA's authserv-id (the defaults are the fictitious `mx.harbourside-accounts.example`). The `Received` fields are walked from the top: an unlisted host above the boundary makes the boundary *absent* — SPF `none`, a header anomaly, DMARC only through aligned DKIM — so check one genuine message from each MX after configuring. Front-ends whose names change per message cannot be listed (residual) | T04, T54, C08, C75 |
+| 4 | **Mail boundary** (B4). `PAYCHECK_BOUNDARY_MTA_HOSTS` lists **every** MX and internet-facing front-end of the organisation (backup and renamed MXs included); `PAYCHECK_INTERNAL_MTA_HOSTS` lists every host that writes a `Received` field above them (final delivery/LMTP, filters, internal relays); `PAYCHECK_TRUSTED_AUTHSERV_IDS` names the boundary MTA's authserv-id (the defaults are the fictitious `mx.harbourside-accounts.example`). The `Received` fields are walked from the top: an unlisted host above the boundary makes the boundary *absent* — SPF `none`, a header anomaly, DMARC only through aligned DKIM — so check one genuine message from each MX after configuring. Front-ends whose names change per message cannot be listed (residual). **A load balancer or proxy in front of the MX must pass the real client address to it** — PROXY protocol (Postfix `smtpd_upstream_proxy_protocol = haproxy`, Exim `hosts_proxy`) or XCLIENT: an MX that records an internal address for every sender makes the boundary absent for all mail (B3-2, fail closed). List an address in `PAYCHECK_REINJECTION_CLIENTS` only if nothing but the organisation's own re-injection can connect from it; set it empty if inbound mail reaches the MX through a local proxy on loopback | T04, T54, C08, C75 |
 | 5 | Decide the e-mail trust mode: `arc-required` with `PAYCHECK_ARC_TRUSTED_SEALERS` set to the boundary MTA's ARC signing domain, once that MTA seals inbound mail; otherwise accept the documented residual of `uploaded-headers` ([ADR-010](adr/ADR-010-independent-email-authentication-arc.md)) | T43, C57 |
 | 6 | `PAYCHECK_ALLOWED_ORIGINS` is the single public `https://` origin; `PAYCHECK_TRUSTED_PROXIES` (and uvicorn's `FORWARDED_ALLOW_IPS`) is the proxy's fixed address only | T15, T30 |
 | 7 | **Parser peer allow-list.** The parser service must accept the API's uid and nothing else: the shipped `deploy/docker-compose.yml` passes `--allowed-uid 10001` on the `parser` command line. If you run the API under another uid, change it there (or set `PAYCHECK_PARSER_SERVICE_ALLOWED_UIDS`); without it the service accepts only its own uid (10002) and every upload fails closed as `ANALYSIS_FAILED`. Confirm with one upload on the first start (`scripts/compose-smoke.sh` has not been run in the project's environment) | C44 |
@@ -84,9 +88,10 @@ limits, DNS time-out and query budget, the high-value threshold. Changing one is
 | 12 | All three role passwords (`paycheck_app`, `paycheck_auditor`, `paycheck_migrator`) rotated with `paycheck db set-role-password` after the container's first start (§4.1): it sends only a SCRAM-SHA-256 verifier, while the first-start script (`deploy/postgres/initdb/10-paycheck.sh`) sends plaintext `ALTER ROLE … PASSWORD` with statement logging switched off for its session (accepted residual) | T48, C67 |
 | 13 | The key ring of this deployment is the one every later restore and verification will use: back it up (escrow) before the first login — key certificates, import activations, audit MACs and encrypted payment files can only be verified or read with the key ids they were made under (§3.3) | C58–C60, C68 |
 | 14 | `PAYCHECK_MODEL_BREAK_GLASS` is **unset** (false); with `PAYCHECK_ENV=prod` the API then refuses to start without its allow-listed, verified model (§3.4, §6.4) | T61, C86 |
-| 15 | Every call-back number on file is VERIFIED by an approver (two approvers since migration 0016 — **Round-3 review: in progress (R3-1).**) from an independent source before the first payment run — after an upgrade across migration 0014 every existing number is pending and no call-back can be recorded (§2.3 step 5, §4.4) | T58, C80 |
-| 16 | Memory sizing: `mem_limit` of the API ≥ 2 × (Argon2 budget + upload spool) — the shipped 1 GiB holds 256 MiB + 52 MiB — and `MALLOC_ARENA_MAX=2` kept; run **one** API instance, or accept that the anonymous login counters are per instance (§4.3) | T62, T64, C87, C89 |
+| 15 | Every call-back number on file is VERIFIED by **two** approvers other than its proposer, each from an independent source of their own, before the first payment run; `PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED` is unset or ≥ 2 (production refuses less). After an upgrade across migration 0014 every existing number is pending, and migration 0016 returns numbers that one approver verified to pending: no call-back can be recorded through them until the second verification (§2.3 step 5, §4.4). Have at least three approvers, or two approvers and confirmers who verify nothing: nobody who verified a number can confirm through it | T58, C80, C81 |
+| 16 | Memory sizing: `mem_limit` of the API ≥ 2 × (Argon2 budget + upload spool) — the shipped 1 GiB holds 256 MiB + 52 MiB — and `MALLOC_ARENA_MAX=2` kept; the login throttle's own worst case is about 31 MiB since round 3 (its ceilings are fixed in code; it was about 2.8 GiB); the proxy keeps its 48 MiB tmpfs and `mem_limit` 512 MiB ([`deploy/README.md`](../deploy/README.md) §4); run **one** API instance, or accept that the anonymous login counters are per instance (§4.3) | T62, T64, C87, C89 |
 | 17 | Decide how recovery codes reach users (phone or in person, never e-mail to the account) and that `SecurityCore.notifier` has no e-mail sender yet: users see reset notices in the console only (§4.3) | T63, C88 |
+| 18 | **Run `nginx -t` in the proxy image before the first start and after every change of `deploy/nginx/nginx.conf`.** The file has never been parsed by an nginx binary in the project's environment; it is checked as text by tests only, and round 3 added directives a text check cannot validate (`map` with named captures, `proxy_cache_path`, `proxy_buffers`, `limit_conn_zone $server_name`). Then run `scripts/compose-smoke.sh` | T29, T65, C40, C90; [`SECURITY.md`](SECURITY.md) §14 R29 |
 
 ## 2. Deployment
 
@@ -166,10 +171,15 @@ file) and drive the workflow with simulated humans. Never run them against a pro
      them cannot move on — correct a field (its call-backs and approvals are invalidated and it is re-analysed to
      HELD) or reject and re-upload it. There is no production data yet; a development database is re-seeded.
    * migration 0014 turns every existing call-back number into one **pending verification** (its former
-     `verified_at`/`verified_by` become `proposed_at`/`proposed_by`, source `OTHER`): until an approver other than
-     its proposer verifies it (§4.4), no call-back can be recorded, so held invoices wait. Verify the numbers of the
+     `verified_at`/`verified_by` become `proposed_at`/`proposed_by`, source `OTHER`): until approvers other than
+     its proposer verify it (two since migration 0016, below; §4.4), no call-back can be recorded, so held invoices wait. Verify the numbers of the
      suppliers with open invoices first. A development database is re-seeded instead: the seed imports every number
      as `HISTORICAL_IMPORT`, attested with the ring's import key.
+   * migration 0016 (round 3, R3-1) requires **two** verifying approvers per number added in the application.
+     Unretired numbers that a single approver verified under 0014 become pending again; that verification stays on
+     file as the first of the two, so one more approver — not the proposer, not the first verifier — must verify each
+     of them before it can be dialled. Imported numbers (`HISTORICAL_IMPORT`) are unaffected. Call-backs already
+     confirmed through a number stay valid evidence.
 
 ## 3. Keys
 
@@ -185,7 +195,7 @@ file) and drive the workflow with simulated humans. Never run them against a pro
 | DB role passwords and DSNs | secret files (`db_app_url`, migrator DSN) | `scripts/gen-dev-secrets.sh` (development) / platform | TB4 | `paycheck db set-role-password` (§4.1) |
 | TLS keys (proxy, PostgreSQL) | deployment secrets | `scripts/gen-dev-cert.sh` (development) / organisation CA | TB1, TB4 | before expiry (§9) |
 | Backup recipient certificate / private key | certificate on the backup host; **private key offline** | organisation CA | backup confidentiality (§8) | new certificate; keep old private keys while their backups are retained |
-| Backup signing key (ECDSA P-384) / certificate | key on the backup host (`0600`, owned by the backup user); the certificate **pinned** on the restore host, obtained out of band | organisation CA | authenticity of backup sets (§8) | new key and certificate; keep the old certificate pinned while its backups are retained |
+| Backup signing key (ECDSA P-384) / certificate | key on the backup host (`0600`, owned by the backup user); the certificate **pinned** on the restore host, obtained out of band | organisation CA | authenticity of backup sets (§8) | new key and certificate: add the new certificate to the pinned bundle (`PAYCHECK_BACKUP_SIGNER_CERT`, a PEM bundle) and **keep the retired certificate in the bundle for as long as its backups are retained, then remove it** — the restore test judges a signer certificate at the backup set's own time stamp (B3-5), so a set signed while the certificate was valid stays restorable after the certificate expires, and a certificate left in the bundle keeps vouching for sets stamped inside its validity |
 
 The `make dev-secrets` path writes a model-signing private key into `deploy/secrets/` so that `make train` works on
 a laptop. That key is for development bundles only; a production deployment pins the public key of a key that never
@@ -267,16 +277,19 @@ therefore refused — `chmod g-w` it. The container image's `/app/native/build` 
    reset, enrols a new authenticator. An expired, reused or old credential is a plain `401`: issue a new code. A new
    **key pair** is created when the user sets their own password (`paycheck/auth/provisioning.py`).
 2. **What the revocation does to unpaid invoices** (round 2, C; [`SECURITY.md`](SECURITY.md) §5.9). Until an invoice is
-   BATCHED, an approval or call-back signed with a key revoked since no longer counts. When the revocation happens in
-   the API (deactivation, MFA reset in the console), the workflow's revocation listener also invalidates, in the same
-   transaction, everything the key signed on unpaid invoices and restates them: AUTHORISED → REJECTED (re-upload the
+   BATCHED, an approval or call-back signed with a key revoked since no longer counts. Whether the revocation happens
+   in the API (deactivation, MFA reset in the console) or — since round 3 — in the CLI (`paycheck user
+   reset-password`), the workflow's revocation listener also invalidates, in the same transaction, everything the key
+   signed on unpaid invoices and restates them: AUTHORISED → REJECTED (re-upload the
    genuine invoice), STAGE1_APPROVED → HELD/VERIFIED/READY, VERIFIED → HELD (`approval.invalidated` /
    `callback.invalidated` with `cause: signer_key_revoked`). If that listener fails, the revocation is rolled back —
    retry; the key stays live until it succeeds.
-3. **After a CLI reset** (`paycheck user reset-password` builds no workflow context, so nothing is restated): list the
-   user's unpaid invoices (`STAGE1_APPROVED`, `AUTHORISED`, and `HELD`/`VERIFIED` with their call-backs) and reject or
-   re-process them deliberately; stage 2 and the export refuse them anyway (`stage1_key_revoked`,
-   `signature_key_revoked`, `callback_key_revoked`) with a `security.signature_invalid` alert.
+3. **Revoke through the API or the CLI only.** Both register the listener before they revoke (the CLI since round 3:
+   `tests/workflow/test_review_round3.py::test_r26_cli_commands_that_revoke_a_key_register_the_listener_first`). A
+   maintenance script that calls the security core directly without a workflow context restates nothing: after such a
+   revocation list the user's unpaid invoices (`STAGE1_APPROVED`, `AUTHORISED`, and `HELD`/`VERIFIED` with their
+   call-backs) and reject or re-process them deliberately; stage 2 and the export refuse them anyway
+   (`stage1_key_revoked`, `signature_key_revoked`, `callback_key_revoked`) with a `security.signature_invalid` alert.
 4. **What stays valid.** A mandate activation that already happened stays valid (judged as of its stage 2), and so do
    call-back-number **verifications** made with the key (judged as of `verified_at`). If the key may have been
    misused, list the mandates whose activation it signed (`mandate_activation.signing_key_id`) and have their bank
@@ -340,7 +353,14 @@ effects an operator sees (§2.3 step 5; [`DATA_MODEL.md`](DATA_MODEL.md) lists t
 | `0013_signed_callbacks.sql` (N1, variant A) | every new call-back must carry its performer's signed statement; call-back records and checks become immutable; unsigned (older) call-backs never count; "paid before" in SQL ignores BATCHED uploads (§2.3 step 5) |
 | `0014_verified_callback_numbers.sql` (N3, N5) | new `contact_verification` table and life-cycle columns on `supplier_contact`; every existing number becomes pending verification until an approver other than its proposer verifies it (§4.4); stricter call-back rules (verified, unretired number; the supplier's creator and the number's proposer and verifier never confirm; the uploader excluded from the database's own counts; revoked keys ignored); an ACTIVE mandate can be rejected only unpaid and with a signed DENIED call-back |
 | `0015_audit_checkpoint_anomalies.sql` (N2) | checkpoint format v2 (`format_version`, `since_seq`, `anomalies`); version-1 rows keep verifying |
+| `0016_two_person_callback_numbers.sql` (R3-1) | several verification records per number (one per verifier, at most one import record) and `supplier_contact.verifications_required` (1–5, default 2, immutable); unretired numbers verified by one approver become pending until a second approver verifies them (§2.3 step 5, §4.4); every verifier is excluded from confirming through the number |
 | `0020_pin_function_search_path.sql` (F7) | pins every function's `search_path`; `TEMPORARY` revoked (re-applied by every run, above) |
+
+Fifteen files are applied in lexical order: `0001`–`0007`, `0010`–`0016` and `0020` (the gaps are deliberate). The
+header comments of `0014` and `0016` name threat ids as their authors used them (`0014`: T02 for the ghost supplier;
+`0016`: T03, T07, T41), where the threat model files both under T45 and T58. They are left as they are on purpose:
+the drift check hashes every applied file, comments included, so editing a comment would make `paycheck db migrate`
+refuse every database that already has the migration.
 
 ### 4.2 Seeding (development and staging only)
 
@@ -388,13 +408,22 @@ version control and delete it after the session.
   reset when it restarts.
 * **`503 SERVICE_BUSY`** on sign-in, step-up or password change means the Argon2 memory budget was full for 2 s
   (B3); the attempt cost the user nothing. Sustained, it means too many credential checks for one instance (about 2–4
-  per second with `cpus: 1.0`): add instances or investigate a flood.
+  per second with `cpus: 1.0`): add instances or investigate a flood. Since round 3 (B3-1) a flood of anonymous logins
+  can no longer starve step-up or signed-in users: logins without a device cookie share at most half the budget and
+  four waiting places and are refused at once beyond that. The cost falls on newcomers: during such a flood a genuine
+  user signing in from a browser **without a device cookie** (a new machine, cleared cookies) can get `503` — ask them
+  to use a browser they have signed in from before, and thin the flood at the edge.
+* **A recovery code always works** (B3-3): attempts in the form of a recovery code are throttled per client only, so
+  an attacker who keeps an account's account-wide counter blocked cannot stop the user redeeming a code. An
+  administrator-set *initial password* has no such exemption: for an account under attack issue a code
+  (`reset-password`, `reset-mfa`) instead. A user cannot choose a new password in the form of a recovery code
+  (`400`).
 * **Revoking FINANCE_APPROVER** from a user who checked an invoice that is not yet paid makes the export refuse that
   invoice (`checker_role`, §6.2): re-approve it with another checker first.
 * Review the user list and role assignments monthly (security auditor); one administrator can create two colluding
   identities (T36), which only this review and HR-driven provisioning catch.
 
-### 4.4 Call-back numbers (N3)
+### 4.4 Call-back numbers (N3, R3-1)
 
 A call-back is only as independent as the number it dials ([`SECURITY.md`](SECURITY.md) §5.7):
 
@@ -402,17 +431,27 @@ A call-back is only as independent as the number it dials ([`SECURITY.md`](SECUR
   where it was found) or on the supplier page (`POST /api/suppliers/{id}/contacts`). It is *pending*: it cannot be
   dialled or revealed. A number already on file for another supplier is refused — investigate it like a shared bank
   account.
-* **Verify** — a FINANCE_APPROVER **other than the proposer** looks the number up in a source of their own that the
-  supplier's correspondence did not supply (a signed contract, the supplier's official website reached by typing its
-  address, a public directory, earlier verified correspondence), records that source and a note, and signs with
-  password and TOTP (`POST /api/suppliers/{id}/contacts/{contact}/verify`). The proposer is refused (`403`, audited
-  `supplier.contact.verification_denied`) before any TOTP step is consumed. Whoever verified a number, proposed it,
-  or created the supplier can never confirm a call-back through it, so plan who verifies. **Round-3 review: in progress (R3-1).** Migration
-  0016 requires two different approvers per number added in the application (`PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED`)
-  and turns numbers verified by one approver back to pending; retiring a supplier's last verified number raises
-  `security.callback_number_retired` (critical).
+* **Verify — twice.** **Two** FINANCE_APPROVERs, **neither of them the proposer**, each look the number up in a
+  source of their own that the supplier's correspondence did not supply (a signed contract, the supplier's official
+  website reached by typing its address, a public directory, earlier verified correspondence), record that source and
+  a note, and sign with password and TOTP (`POST /api/suppliers/{id}/contacts/{contact}/verify`). The number stays
+  pending after the first verification (the answer lists the `verifiers` so far and `verifications_required`) and
+  becomes dialable with the second. The proposer and a repeat verifier are refused (`403`, audited
+  `supplier.contact.verification_denied`) before any TOTP step is consumed. The two verifiers must not simply repeat
+  each other: each consults a source independently — the second signature is the control. Whoever verified a number,
+  proposed it, or created the supplier can never confirm a call-back through it, so plan who verifies: a payment to
+  new bank details through a new number takes five people (a maker, two verifying approvers — one of whom may be the
+  checker — and two confirmers). Numbers of the owner-run import need no user verification.
+* **A changed number followed by changed bank details** is the pattern of business e-mail compromise ("please call
+  our new number", then a new account). Any proposal, verification or retirement of a supplier's call-back numbers
+  within `PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS` (30) before a payee-changing invoice puts
+  `CALLBACK_NUMBER_RECENTLY_CHANGED` (critical) on that invoice; the checker must acknowledge it at stage 2 and should
+  first ask why the number changed and confirm through a number that was on file before the change, if one is left.
 * **Retire** — a changed or doubtful number is retired (`.../retire`, with a reason; final). Confirmations made through
   it earlier stay valid; a number suspected of being fraudulent calls for rejecting the invoices it confirmed.
+  Retiring a supplier's **last** verified number raises the critical alert `security.callback_number_retired`: the
+  supplier cannot be called back until a new number has two verifications. Treat the alert as a question to the
+  person who retired it (§9).
 * **Monitor** — `security.signature_invalid` with `stage: contact` means a VERIFIED number's attestation does not
   verify (a row written with the database credentials, ADV10): treat like §6.2. The security auditor samples
   verifications monthly (source and note against the supplier's records) — a verification is only as good as the
@@ -757,7 +796,8 @@ with a valid GCM tag — hence the inner signature, which the restore side check
 The signed manifest binds the archives of a set, so an archive cannot be swapped, renamed, dropped or added. The
 backup host holds only the recipient certificate; the decryption key is offline, so a compromised host cannot read
 old backups. It does hold the signing key, so it could sign a malicious dump — which is why the restore side also
-restores as a non-superuser (§8.2).
+restores as a role that is no superuser, a member of no role and the owner of nothing but its scratch database
+(§8.2).
 
 The script refuses to run with an expired certificate, a signing key that is a symlink, not owned by the backup user,
 readable by group or others, or not matching the signing certificate. A password in `PAYCHECK_ADMIN_DSN` goes into a
@@ -795,27 +835,50 @@ Monthly, and after every change to the backup procedure, on an isolated host hol
 source .venv/bin/activate                               # the script runs `python3 -m paycheck.cli` and psycopg
 export PAYCHECK_ROOT_KEYS_FILE=/secure/root-ring        # verifies event MACs and checkpoint signatures
 export PAYCHECK_ACTIVE_KEY_ID=<id> PAYCHECK_BLIND_INDEX_KEY_ID=<id>   # ids present in that ring
-PAYCHECK_ADMIN_DSN=postgresql://admin@scratch/postgres paycheck db bootstrap-roles
 PAYCHECK_RESTORE_ADMIN_DSN=postgresql://admin@scratch/postgres PAYCHECK_BACKUP_KEY=key.pem \
-PAYCHECK_BACKUP_CERT=cert.pem PAYCHECK_BACKUP_SIGNER_CERT=backup-signing-cert.pem \
+PAYCHECK_BACKUP_CERT=cert.pem PAYCHECK_BACKUP_SIGNER_CERT=backup-signer-certs.pem \
 scripts/restore-test.sh /backups/paycheck-db-<stamp>.dump.cms
 ```
 
-`PAYCHECK_BACKUP_SIGNER_CERT` is the backup signing certificate, obtained out of band — never from the backup. The
-script, in this order: verifies the manifest signature against that pinned certificate (certificates embedded in the
-message are ignored) and the archive's SHA-256 against the manifest; decrypts the archive (GCM fails on any
-modification) and verifies its inner signature; checks the dump's table of contents against an allow-list of object
-types (no extensions, languages, event triggers, foreign servers, large objects…); restores it into a fresh scratch
-database as an **ephemeral non-superuser role** (member of `paycheck_owner`, random password sent only as a SCRAM
-verifier computed on the client, valid one hour, two connections at most), so
-even a validly signed malicious dump cannot run programs or read server files; takes the witness file from the
-set's files archive (after the same checks, rejecting unsafe archive members); and runs `paycheck audit verify`
-against the scratch database. The scratch database and the role are dropped on exit. A refusal exits 3 with
+`PAYCHECK_BACKUP_SIGNER_CERT` is the pinned bundle of backup signing certificates (PEM; the current one and any
+retired ones whose backups are still retained, §3.1), obtained out of band — never from the backup. Since round 3
+(B3-4–B3-6) the restore cluster no longer needs the PayCheck cluster roles, so `paycheck db bootstrap-roles` is not
+run there; a dedicated restore cluster is preferred, because the restoring role can still do there whatever `PUBLIC`
+may do. The script, in this order:
+
+1. copies the manifest and its detached signature into a private work directory and verifies the signature against
+   the pinned bundle (certificates embedded in the message are ignored). A signer certificate's validity is judged
+   **at the set's own time stamp** (`-attime`), not at restore time, so a genuine backup stays restorable after its
+   signer certificate has expired;
+2. requires the manifest to name exactly one database archive and at most one files archive of this stamp, and
+   **every archive it names to be present** — a set with an archive missing is refused, never "restored with a
+   note". Each archive is copied once into the work directory (regular files only: no symbolic links or FIFOs) and
+   that copy is hashed and used, so the bytes checked are the bytes restored;
+3. decrypts each archive (GCM fails on any modification) and verifies its inner signature against the same bundle,
+   again at the stamp's time;
+4. checks the dump's table of contents against an allow-list of object types (no extensions, languages, event
+   triggers, foreign servers, large objects…);
+5. restores it with `pg_restore --no-owner --no-privileges` into a fresh scratch database **owned by an ephemeral
+   login role that is no superuser and a member of no role** (random password sent only as a SCRAM verifier computed
+   on the client and kept in a `0600` `PGPASSFILE`, valid one hour, two connections at most; statement time-out
+   `PAYCHECK_RESTORE_STATEMENT_TIMEOUT`, default `15min`, lock time-out 1 min, idle-in-transaction time-out 5 min),
+   so even a validly signed malicious dump cannot run programs, read server files or alter any other database or
+   role of the cluster. The superuser connection only creates and drops the scratch database and the role;
+6. takes the witness file from the set's files archive (after the same checks, rejecting unsafe archive members) and
+   runs `paycheck audit verify` against the scratch database. The scratch database and the role are dropped on exit. A refusal exits 3 with
 `restore-test: REFUSED: …`; a failing verification exits with `verify`'s status (§5.3). With a wrong or incomplete
 ring the verification reports `mac_invalid` for the events and `checkpoint_invalid` for the checkpoints made under
 the missing ids. Record the date, set, event count and result of every test. Regression tests:
 `tests/ops/test_backup_restore.py` (genuine set restores and verifies; unsigned, wrongly signed and swapped sets are
-refused before restore; a validly signed malicious dump cannot run a program).
+refused before restore; a validly signed malicious dump can neither run a program nor alter another database; a set
+signed with a certificate that has expired since still restores; a set with a named archive missing is refused).
+
+**Signer certificate rotation.** Add the new certificate to the bundle before the first backup signed with the new
+key; keep the retired certificate in the bundle while backups signed with it are retained (35 days locally; longer
+for off-site copies) and remove it afterwards. Because validity is judged at the stamp, a certificate left in the
+bundle continues to vouch for any set whose stamp lies inside its validity period — if a signing key is *compromised*
+rather than merely expired, remove its certificate from the bundle at once and treat every set it signed as
+unauthenticated.
 
 **Restoring for real** (disaster recovery; `restore-test.sh` only ever restores into a scratch database and drops
 it): authenticate and decrypt the set as above, restore the dump as
@@ -837,8 +900,11 @@ the API's rate limiters, in memory. The security auditor can query the audit tra
 |---|---|---|---|
 | `security.callback_denied` | audit | any | §6.1 |
 | `security.signature_invalid` (`stage` export, download, `ingestion`, `approval` or `contact`) | audit | any | §6.2; `contact`: §4.4 |
-| `supplier.contact.verification_denied`; `supplier.contact.proposed` for a supplier with open invoices | audit | repeated attempts by one user to verify their own numbers; new numbers for suppliers being paid | ghost-supplier attempts (T58) |
-| `callback.invalidated` / `approval.invalidated` with `cause: signer_key_revoked`; API log `… revoked … without a workflow context` | audit, API log | after any revocation: check the restated invoices (§3.5) | T60 |
+| `supplier.contact.verification_denied` (`reason: proposer` or `repeat_verifier`); `supplier.contact.proposed` for a supplier with open invoices | audit | repeated attempts by one user to verify their own numbers or to verify twice; new numbers for suppliers being paid | ghost-supplier attempts (T58) |
+| `security.callback_number_retired` (critical; `supplier.contact.retired` with `last_verified: true`) | audit | any | a supplier's last verified number was retired: ask who retired it and why before any payee change for that supplier (§4.4; T58, R3-1) |
+| Invoices held with the reason `CALLBACK_NUMBER_RECENTLY_CHANGED`; `supplier.contact.verified` (`verifications`, `verifications_required`, `complete`) shortly before a payee change | console queue, audit | every one — the checker must acknowledge it; the auditor samples them | "call our new number", then new bank details (§4.4; T58) |
+| Invoices held with `DMARC_TEMPERROR` (known sender, DMARC lookup failed) or `DMARC_FAIL` from a DMARC permanent error | console queue; resolver health | a rise — with the resolver failing, every e-mailed invoice from a known sender is held for a call-back and stays held after it recovers | resolver outage, or a spoof from a supplier (sub)domain whose policy lookup fails (T01; [`SECURITY.md`](SECURITY.md) §8) |
+| `callback.invalidated` / `approval.invalidated` with `cause: signer_key_revoked`; log `… revoked … without a workflow context` | audit, API log | after any revocation: check the restated invoices (§3.5); the log line means a process revoked a key without the listener (not the API or the CLI since round 3) | T60 |
 | `security.model_absent`, `security.model_break_glass` (critical), CRITICAL log `BREAK-GLASS` | audit, API log | any in production; break-glass at every start until unset | §6.4 (T61) |
 | `auth.signing_key.revoked` with `reason: certificate_invalid` | audit | any outside an upgrade (§2.3 step 5) | a key row written without the server: database credentials used directly (§3.6; ADV10, T44) |
 | `security.model_rejected`, model card in rules-only mode | audit, log, `GET /api/analytics/model` | any | §6.4 |
@@ -849,7 +915,7 @@ the API's rate limiters, in memory. The security auditor can query the audit tra
 | log `audit checkpoint row … is not authentic`; `… holds no authentic row` | API log | any — **high** | forged checkpoint rows: app-role credentials (§6.3 A); a deleted row: superuser (§6.3 B) |
 | log `audit witness read failed` / `witness write failed`; `audit.witness.rotated` | API log, audit | any — **high**; a rotation outside a recorded restore or reset is an incident | witness volume (§5.2); unplanned rotation: §6.3 B |
 | Age of the newest checkpoint | `GET /api/audit/checkpoints` | > 15 min while events are written | the schedule has stopped (§5.2) |
-| `auth.login.failed`, `auth.lockout`, `auth.mfa.failed`, `auth.stepup.failed` | audit | bursts per user or per client network (`client_net`) | password spraying, credential stuffing, lockout abuse (T05, T30) |
+| `auth.login.failed`, `auth.lockout`, `auth.mfa.failed`, `auth.stepup.failed` | audit | bursts per user or per client network (`client_net`). **Sum the counts, do not count the events:** since round 3 refused (throttled) logins are aggregated — the first refusal of an account at once, then at most one `auth.login.failed` with `reason: throttled` per account per minute carrying `refused: <count>`, at most 30 such events per minute overall, the remainder as `refused_before` on the account's next audited attempt. `code_shaped: true` marks a failed attempt in the form of a recovery code | password spraying, credential stuffing, lockout abuse (T05, T30, T62) |
 | `access.denied`, `admin.sod.denied`, `approval.denied`, `mandate.activation_denied` | audit | any repeated pattern | probing of access control or segregation of duties (T35, T36) |
 | `bank_details.revealed`, `bank_details.reveal_refused`, `bank_details.page_revealed`, `bank_details.page_reveal_refused` | audit | refusals; a user revealing far more than peers | snooping (T21) |
 | `admin.role.granted`, `admin.user.created`, `admin.password.reset`, `admin.mfa.reset` | audit | outside change windows | privileged changes (T19, T36) |
@@ -858,10 +924,10 @@ the API's rate limiters, in memory. The security auditor can query the audit tra
 | `latency_ms`, `parser_ms` in `invoice.analysed` | audit | p95 > 3 s | DNS, sandbox or database pressure ([`ARCHITECTURE.md`](ARCHITECTURE.md) §7) |
 | `export.download_refused` | audit | unexpected | attempts to fetch a purged payment file |
 | `network-isolation-unavailable` warning | API log | any, in `subprocess` mode | the sandbox runs without its own network namespace |
-| HTTP 429 and 413 at the proxy | nginx JSON log | sustained | flooding (T29) |
-| HTTP 503 `SERVICE_BUSY`, 408 `REQUEST_TIMEOUT`, 411 at the proxy, `423` with `Retry-After` | API and nginx logs | sustained | Argon2 or upload-slot exhaustion, trickling bodies, password spraying (T62, T64, T65) |
+| HTTP 429 and 413 at the proxy; `415` and `access.denied` on `POST /api/invoices` | nginx JSON log, audit | sustained | flooding (T29); multipart sent to another route, or by a user without `invoice.upload` (T65, B3-7) |
+| HTTP 503 `SERVICE_BUSY`, 408 `REQUEST_TIMEOUT`, 411 at the proxy, `423` with `Retry-After`; log `argon2 gate is refusing computations lane=…` (at most every 10 s per lane) | API and nginx logs | sustained | Argon2 or upload-slot exhaustion, trickling bodies, password spraying (T62, T64, T65). `lane=anonymous` is a login flood: those refusals write **no** audit event by design, so the logs are the only signal; new devices may be unable to sign in meanwhile (§4.3) |
 | `/api/health`, container health, restarts | Docker | failing | availability (A5) |
-| TLS certificate and backup-certificate expiry (recipient and signing) | host | < 30 days | outage; `backup.sh` refuses an expired certificate |
+| TLS certificate and backup-certificate expiry (recipient and signing) | host | < 30 days | outage; `backup.sh` refuses an expired certificate. Restores of sets signed before the expiry keep working as long as the retired signer certificate stays in the pinned bundle (§8.2) |
 | Free space on the data and backup volumes; witness file growth | host | < 20 % free; witness not growing | storage exhaustion; stopped checkpoints |
 | Backup job and monthly restore test | cron, records | missed or failed (non-zero exit, `REFUSED`) | §8 |
 

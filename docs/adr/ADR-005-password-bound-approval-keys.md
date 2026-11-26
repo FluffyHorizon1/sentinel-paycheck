@@ -1,6 +1,6 @@
 # ADR-005: Password-bound per-user Ed25519 approval keys
 
-* **Status:** Accepted (cited by `paycheck/auth/signing.py` and `paycheck/crypto/signing.py`; amended 2026-11-25 after the first and the second security review — see the amendments at the end)
+* **Status:** Accepted (cited by `paycheck/auth/signing.py` and `paycheck/crypto/signing.py`; amended 2026-11-25 after the first and the second security review and 2026-11-26 after round 3 — see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-002, ADR-003, ADR-006; threats T08, T10, T17; controls C15, C16, C20; residual R2 in
@@ -106,3 +106,20 @@ database access, and a single server signing key proves only that the server sig
   envelope whose stored `kdf_params` exceed the ceiling is an `IntegrityFailure` rather than a computation.
 * The residual is unchanged: a fully compromised application server can sign during a user's own step-up; FIDO2
   transaction confirmation remains the upgrade path.
+
+## Amendment 2026-11-26: security review round 3
+
+* **The CLI restates too.** `paycheck user reset-password` revoked a signing key without the workflow's listener, so
+  the invoices that key had signed for were not restated (they no longer counted, but stayed in their states). The
+  CLI now builds a workflow context — and with it the listener — before any command that revokes a key
+  (`paycheck/cli.py:CliContext.workflow`;
+  `tests/workflow/test_review_round3.py::test_r26_cli_commands_that_revoke_a_key_register_the_listener_first`). Only a
+  process that uses the security core without a workflow context still revokes without restating.
+* **One Argon2 reservation per sign-off** (stream B, B3-1; C89). A step-up needs two Argon2 computations — the
+  password check and the unwrap of the signing key. Asking the gate twice let a sign-off be refused `503` after its
+  TOTP step had been spent, and an anonymous login flood could starve it altogether. Step-up now reserves the larger
+  of the two once, before anything is spent, in the gate's session lane, and the signature that follows runs inside
+  that reservation ([`SECURITY.md`](../SECURITY.md) §3.5).
+* **Number verifications are signed with the same keys, by two approvers** (R3-1; ADR-011). Each verifier signs
+  their own `PAYCHECK-CONTACT-VERIFICATION-V1` statement; a verification made with a key revoked since stays valid,
+  judged as of its own time, as before.

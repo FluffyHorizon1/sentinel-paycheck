@@ -89,7 +89,9 @@ def strip_comments(text: str, max_depth: int = 16) -> str:
 
 
 def _split_semicolons(text: str) -> list[str]:
-    parts, buf, quoted = [], [], False
+    parts: list[str] = []
+    buf: list[str] = []
+    quoted = False
     for ch in text:
         if ch == '"':
             quoted = not quoted

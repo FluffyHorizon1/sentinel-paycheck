@@ -8,8 +8,8 @@ go to a "new" bank account. A clerk uploads a supplier invoice (PDF or image) wi
 analyses the document in an isolated sandbox, evaluates the e-mail's SPF, DKIM and DMARC itself, matches the supplier
 and payee against a verified ledger, and scores the invoice with hard rules and a signed, calibrated machine-learning
 model. Anything risky — and every change of bank details or first payment to new details, whatever the score — is
-held until the supplier has been phoned on a number already on file — one that a second person verified from an
-independent source: twice, by two different people, when the payee changes.
+held until the supplier has been phoned on a number already on file — one that two approvers other than its proposer
+each verified from an independent source: twice, by two different people, when the payee changes.
 
 Money moves only through two signed approvals by different people and a signed payment file. Every approval is an
 Ed25519 signature over the exact payment terms, made with a key that only the approver's password unlocks and that
@@ -20,17 +20,22 @@ PayCheck never sends money itself: the approver uploads the signed CSV to the ba
 
 * **No payment without dual control and verification.** Legal state transitions; maker ≠ checker; a checker who
   confirmed no call-back and corrected no payment term; a confirmed call-back for the exact payee and amount — two,
-  for every payee change, by people who are neither the uploader nor the supplier's creator nor the proposer or
+  for every payee change, by people who are neither the uploader nor the supplier's creator nor the proposer or a
   verifier of the number dialled nor the proposer of the new bank details; frozen terms after sign-off; and one
   payment per invoice are enforced by the application *and* by database triggers (DB-1 to DB-12,
   [ADR-002](docs/adr/ADR-002-database-enforced-invariants.md)). Paying new bank details therefore takes at least four
-  distinct people.
+  distinct people, and five through a call-back number added in the application.
 * **A payee change needs two colluding insiders** — or a compromised supplier phone line, or a fully fabricated
-  supplier whose "independent" sources the fraudster controls. One dishonest clerk cannot pay a ghost supplier: its
-  call-back number is not dialled until another approver has verified it independently. **Round-3 review: in progress (R3-1).** The third
-  review showed that one dishonest *approver* verifying alone was still enough with an outside fraudster; the fix in
-  progress requires two verifying approvers per number. The remaining paths are collusion, which rotation and sampling
-  must catch, and external compromise, which only Confirmation of Payee and supplier due diligence address ([`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) §6,
+  supplier whose "independent" sources the fraudster controls. No single insider suffices: one dishonest clerk cannot
+  pay a ghost supplier, and one dishonest approver cannot make a fraudster's "new direct line" dialable, because a
+  call-back number added in the application is dialled only after **two** approvers other than its proposer have each
+  verified it independently, and none of the three may confirm through it; a payee change shortly after a change of
+  call-back numbers must be acknowledged by the checker, and retiring a supplier's last verified number raises an
+  alert (round 3, finding R3-1 — the round-2 design needed only one verifier). The remaining paths are collusion —
+  two approvers who both verify a number the fraudster answers, pinned as an accepted residual by
+  `tests/workflow/test_review_round3.py::test_r3_two_colluding_approvers_still_succeed`, or two confirmers who both
+  lie — which rotation and sampling must catch, and external compromise, which only Confirmation of Payee and
+  supplier due diligence address ([`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) §6,
   [ADR-011](docs/adr/ADR-011-signed-callbacks-and-verified-numbers.md)).
 * **Approvals are signatures, re-verified before money moves.** Per-user Ed25519 keys wrapped by Argon2id of the
   user's own password and certified by the server, so a key planted in the database signs nothing; the export rebuilds
@@ -72,11 +77,20 @@ PayCheck never sends money itself: the approver uploads the signed CSV to the ba
   ([ADR-007](docs/adr/ADR-007-signed-pctree-native-scorer.md)).
 * **Independent e-mail authentication.** SPF/DKIM/DMARC computed from DNS, not read from forgeable headers, behind a
   configured mail boundary, with an ARC-based `arc-required` trust mode for uploaded messages and lookalike detection
-  on the full Unicode UTS #39 skeleton ([ADR-010](docs/adr/ADR-010-independent-email-authentication-arc.md)).
+  on the full Unicode UTS #39 skeleton ([ADR-010](docs/adr/ADR-010-independent-email-authentication-arc.md)). A known
+  sender whose DMARC result is a temporary or permanent error is held whatever the model says; a supplier domain
+  that publishes no DMARC record is not (accepted residual, [`docs/SECURITY.md`](docs/SECURITY.md) §8).
 
 The full design, its limits and the residual risks are in [`docs/SECURITY.md`](docs/SECURITY.md); every control is
-traced to its code and tests in [`docs/TRACEABILITY.md`](docs/TRACEABILITY.md); every finding of the two independent
-security reviews, its fix and its regression tests are in [`docs/SECURITY_REVIEWS.md`](docs/SECURITY_REVIEWS.md).
+traced to its code and tests in [`docs/TRACEABILITY.md`](docs/TRACEABILITY.md); every finding of the independent
+security reviews (two reviewer streams, three attack rounds and a verification round), its fix and its regression
+tests are in [`docs/SECURITY_REVIEWS.md`](docs/SECURITY_REVIEWS.md).
+
+**What this assurance is worth.** The reviewers were AI agents directed by the project's integrator, not accredited
+human testers; no production deployment was tested; the nginx and container configuration was reviewed as text and
+has never been parsed by nginx or started under Docker in the project's environment; and every round so far found
+new issues in the controls the previous round had added. Independent human review is recommended before any real
+use ([`docs/SECURITY_REVIEWS.md`](docs/SECURITY_REVIEWS.md), "Limits of this assurance").
 
 ## Architecture
 
@@ -116,7 +130,7 @@ Container and component views, trust boundaries TB1–TB7, request flows and the
 | Path | Contents |
 |---|---|
 | `paycheck/` | the Python application: `api/` (FastAPI app, routes, middleware), `auth/` (passwords, TOTP, sessions, RBAC, step-up, signing keys), `crypto/` (key ring, AEAD, blind indexes, signatures), `db/` (pool, migrations runner), `document/` (sandbox, parent-side validation, worker, OCR, redaction), `provenance/` (SPF, DKIM, DMARC, ARC, lookalikes), `ingest/`, `ledger/`, `features/`, `risk/`, `ml/` (training, PCTREE export, serving), `policy/` (workflow), `export/`, `audit/`, `retention/`, `analytics/`, `replay/`, `cli.py` |
-| `db/` | `bootstrap_roles.sql` and the migrations in `db/migrations/`: `0001`–`0007`, `0010`–`0015` and `0020` |
+| `db/` | `bootstrap_roles.sql` and the migrations in `db/migrations/`: `0001`–`0007`, `0010`–`0016` and `0020` (15 files) |
 | `native/` | header-only C++17 PCTREE/1 parser and scorer, C ABI, unit, C-API and fuzz-replay tests |
 | `frontend/` | React 19 + TypeScript console (Vite), unit, distribution and end-to-end tests |
 | `deploy/` | hardened Dockerfiles, `docker-compose.yml` (proxy, API, parser, PostgreSQL, migrate), staging override, nginx and PostgreSQL configuration |
@@ -237,7 +251,7 @@ ablation, permutation importance, evasion, unsupervised structure, threats to va
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | C4 context and container views, components, trust boundaries, request flows, bank-details data flow, performance design |
 | [`docs/SECURITY.md`](docs/SECURITY.md) | security architecture: cryptography, authentication, authorisation, signatures, audit, sandbox, e-mail trust, supply chain, ASVS mapping, residual risks |
 | [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) | STRIDE-per-element threats T01–T65, controls C01–C90, attack tree, invariants DB-1 to DB-12 |
-| [`docs/SECURITY_REVIEWS.md`](docs/SECURITY_REVIEWS.md) | consolidated log of both independent security reviews: every finding, its fix, regression tests and current state |
+| [`docs/SECURITY_REVIEWS.md`](docs/SECURITY_REVIEWS.md) | consolidated log of the independent security reviews (streams A and B, rounds 1–3, and the round-4 verification): method, every finding with severity, fix, regression tests and state, and the limits of this assurance |
 | [`docs/threat-model/paycheck.threatdragon.json`](docs/threat-model/paycheck.threatdragon.json) | the same model for OWASP Threat Dragon 2.x |
 | [`docs/TRACEABILITY.md`](docs/TRACEABILITY.md) | control → implementation → test matrix, with verification status |
 | [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) | conceptual, logical and physical data model, normalisation, feature store |
