@@ -22,15 +22,22 @@ const BAD_CREDENTIALS =
  * the Retry-After seconds, which double with every new block - so the wait comes from the response, never a
  * fixed figure.
  */
-export function loginErrors(failure: unknown): Readonly<Record<'INVALID_CREDENTIALS' | 'UNAUTHENTICATED' | 'ACCOUNT_LOCKED', string>> {
-  const wait = isApiError(failure) ? failure.retryAfterSeconds : null;
+export function loginErrors(
+  failure: unknown,
+): Readonly<Record<'INVALID_CREDENTIALS' | 'UNAUTHENTICATED' | 'ACCOUNT_LOCKED' | 'SERVICE_BUSY', string>> {
+  const wait = isApiError(failure) && failure.retryAfterSeconds !== null && failure.retryAfterSeconds > 0 ? failure.retryAfterSeconds : null;
   return {
     INVALID_CREDENTIALS: BAD_CREDENTIALS,
     UNAUTHENTICATED: BAD_CREDENTIALS,
     ACCOUNT_LOCKED:
-      wait !== null && wait > 0
+      wait !== null
         ? `Sign-in is temporarily blocked after repeated failed attempts. Try again later - in ${describeWait(wait)} - or ask your administrator to lift the block.`
         : 'Sign-in is temporarily blocked after repeated failed attempts. Try again later, or ask your administrator to lift the block.',
+    // 503: the server is checking as many passwords as it has memory for (during a flood of sign-ins a browser
+    // that has not signed in here before waits first). The attempt was not checked and counts against nothing.
+    SERVICE_BUSY: `PayCheck is busy with other sign-ins right now, so yours was not checked and does not count as a failed attempt. Try again shortly${
+      wait !== null ? ` - in ${describeWait(wait)}` : ''
+    }.`,
   };
 }
 
@@ -123,7 +130,7 @@ export function LoginPage() {
           id="login-password"
           label="Password"
           name="password"
-          hint="If your administrator gave you a one-time recovery code, enter it here. Capitals, spaces and dashes in the code do not matter."
+          hint="If your administrator gave you a one-time recovery code, enter it here. Capitals do not matter, and the dashes between its four groups can be left out or typed as spaces."
           autoComplete="current-password"
           value={password}
           error={errors.password}

@@ -33,7 +33,16 @@ import { OverviewTab } from './OverviewTab';
 import { RejectDialog } from './RejectDialog';
 import { RevealBanner, RevealDialog } from './RevealControls';
 import { CallbackProgress } from './CallbackProgress';
-import { CALLBACK_BLOCK_MESSAGES, callbackBlocker, dialableContacts, STAGE2_BLOCK_MESSAGES, stage2Blocker } from './callbackRules';
+import {
+  approversNeeded,
+  CALLBACK_BLOCK_MESSAGES,
+  callbackBlocker,
+  DEFAULT_VERIFICATIONS_REQUIRED,
+  dialableContacts,
+  STAGE2_BLOCK_MESSAGES,
+  stage2Blocker,
+  verificationProgress,
+} from './callbackRules';
 import { mergeRevealedFields, useReveal } from './useReveal';
 import { contradictsPage } from './VisualCheck';
 
@@ -94,14 +103,21 @@ function ReanalyseDialog({ invoice, onUpdated, onConflict, onClose }: { invoice:
 
 /** Nobody can make the call-back until the supplier has a verified number: say so and point to the record. */
 function NoVerifiedNumberNote({ invoice }: { invoice: InvoiceDetail }) {
-  const pending = invoice.callback_contacts.filter((contact) => contact.status === 'PENDING_VERIFICATION').length;
+  const awaiting = invoice.callback_contacts.filter((contact) => contact.status === 'PENDING_VERIFICATION');
+  const pending = awaiting.length;
+  // What the pending numbers say they need, else the default (two approvers since review round 3).
+  const required = Math.max(DEFAULT_VERIFICATIONS_REQUIRED, ...awaiting.map((contact) => contact.verifications_required));
+  const only = awaiting.length === 1 ? awaiting[0] : undefined;
+  const progress = only ? verificationProgress(only) : null;
   return (
     <div className="action-note action-note--warning" id="action-note-callback">
       <Icon name="warning" />
       <span>
         No verified call-back number is on file{invoice.supplier ? ` for ${invoice.supplier.legal_name}` : ''}, so no callback can be
-        recorded yet. A number from an independent source must first be verified by a finance approver who did not add it.
-        {pending > 0 ? ` ${pending === 1 ? 'One number is' : `${String(pending)} numbers are`} awaiting verification.` : ''}{' '}
+        recorded yet. A number from an independent source must first be verified by {approversNeeded(required)} who did not add it.
+        {pending > 0
+          ? ` ${pending === 1 ? `One number is awaiting verification${progress ? ` (${String(progress.recorded)} of ${String(progress.required)} recorded)` : ''}.` : `${String(pending)} numbers are awaiting verification.`}`
+          : ''}{' '}
         {invoice.supplier ? <Link to={`/suppliers/${invoice.supplier.id}`}>Open the call-back numbers of {invoice.supplier.legal_name}</Link> : null}
       </span>
     </div>

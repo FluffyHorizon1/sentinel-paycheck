@@ -9,6 +9,7 @@
  */
 import { useCallback, useState } from 'react';
 import type { SubmitEvent } from 'react';
+import { isApiError } from '../../api/client';
 import { ROLES, TOXIC_ROLE_PAIRS } from '../../api/contracts';
 import type { Role } from '../../api/contracts';
 import { api, withoutRecoveryCode } from '../../api/endpoints';
@@ -25,6 +26,7 @@ import { PageHeader, Section, TableRegion } from '../../components/Misc';
 import { formatDateTime } from '../../lib/format';
 import { useApi, usePageTitle } from '../../lib/hooks';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '../../lib/labels';
+import { hasRecoveryCodeForm, RECOVERY_CODE_FORM_ADVICE } from '../../lib/passwordStrength';
 import { RecoveryCodeDialog } from './RecoveryCodeDialog';
 import type { IssuedRecoveryCode } from './RecoveryCodeDialog';
 
@@ -39,18 +41,33 @@ export function roleProblem(roles: readonly Role[]): string | null {
   return null;
 }
 
-/** 20 characters from a 56-symbol alphabet (~116 bits) using the CSPRNG; ambiguous glyphs removed. */
-export function generatePassword(length = 20): string {
+/**
+ * 24 characters from a 56-symbol alphabet (~139 bits) using the CSPRNG; ambiguous glyphs removed. Not 20: a
+ * password of exactly 20 letters and digits can have the form of a recovery code, which the server refuses
+ * (review round 3) - about half of all 20-character results would have been turned down. The loop is a
+ * guard for callers that ask for another length.
+ */
+export function generatePassword(length = 24): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-  const out: string[] = [];
   const buffer = new Uint8Array(1);
-  while (out.length < length) {
-    crypto.getRandomValues(buffer);
-    const byte = buffer[0] ?? 255;
-    // Rejection sampling avoids modulo bias.
-    if (byte < Math.floor(256 / alphabet.length) * alphabet.length) out.push(alphabet[byte % alphabet.length] ?? '');
+  for (;;) {
+    const out: string[] = [];
+    while (out.length < length) {
+      crypto.getRandomValues(buffer);
+      const byte = buffer[0] ?? 255;
+      // Rejection sampling avoids modulo bias.
+      if (byte < Math.floor(256 / alphabet.length) * alphabet.length) out.push(alphabet[byte % alphabet.length] ?? '');
+    }
+    const password = out.join('');
+    if (!hasRecoveryCodeForm(password)) return password;
   }
-  return out.join('');
+}
+
+/** A `400` whose sentence is the password policy's (they all begin "The password"): it belongs to that field. */
+function passwordPolicyRefusal(reason: unknown): string | null {
+  return isApiError(reason) && reason.status === 400 && reason.code === 'VALIDATION_ERROR' && /^The (?:new )?password\b/.test(reason.message)
+    ? reason.message
+    : null;
 }
 
 function RoleChoices({ idPrefix, value, onChange, error }: { idPrefix: string; value: readonly Role[]; onChange: (roles: Role[]) => void; error?: string | undefined }) {
@@ -102,6 +119,7 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(name)) next.username = 'Use 3 to 64 lower-case letters, digits, dots, dashes or underscores';
     if (displayName.trim().length < 1 || displayName.trim().length > 200) next.displayName = 'Enter the person’s name';
     if (password.length < 12) next.password = 'Use at least 12 characters, or generate a password';
+    else if (hasRecoveryCodeForm(password)) next.password = `${RECOVERY_CODE_FORM_ADVICE} Or generate a password.`;
     const problem = roleProblem(roles);
     if (problem) next.roles = problem;
     setErrors(next);
@@ -115,7 +133,10 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
       setRoles([]);
       onCreated(created);
     } catch (reason) {
-      setFailure(reason);
+      const refused = passwordPolicyRefusal(reason);
+      // The policy's sentence (e.g. "too common", from the breached-password list) is shown on the field.
+      if (refused !== null) setErrors({ password: refused });
+      else setFailure(reason);
     } finally {
       setBusy(false);
     }

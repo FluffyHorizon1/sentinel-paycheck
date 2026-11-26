@@ -9,7 +9,9 @@ import { setCsrfToken, setTransport } from '../../api/client';
 import { api, withoutRecoveryCode } from '../../api/endpoints';
 import type { AdminRecoveryView } from '../../api/types';
 import { createMockServer } from '../../mocks/server';
+import { hasRecoveryCodeForm } from '../../lib/passwordStrength';
 import { findDialog, IDS, MOCK_PASSWORD, renderApp } from '../../test/render';
+import { generatePassword } from './AdminUsersPage';
 
 const CODE = /^[0-9A-HJKMNP-TV-Z]{5}(?:-[0-9A-HJKMNP-TV-Z]{5}){3}$/;
 
@@ -121,5 +123,49 @@ describe('sign-in blocks (locked_until)', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('Sign-in block lifted for Lee Locked.');
     expect(within(screen.getByRole('row', { name: /Lee Locked/ })).queryByText(/Sign-in blocked/)).not.toBeInTheDocument();
+  });
+});
+
+describe('creating a user: the initial password may not have the form of a recovery code (round 3)', () => {
+  it('generates passwords that never have that form', () => {
+    for (let i = 0; i < 200; i += 1) {
+      const password = generatePassword();
+      expect(password).toHaveLength(24);
+      expect(hasRecoveryCodeForm(password)).toBe(false);
+    }
+    // At the former length of 20 about half would have had the form: the guard discards those.
+    for (let i = 0; i < 300; i += 1) expect(hasRecoveryCodeForm(generatePassword(20))).toBe(false);
+  });
+
+  it('refuses a code-shaped password before sending, shows a server policy refusal on the field, and accepts a generated one', async () => {
+    const { user, server } = renderApp('/admin/users', { as: 'admin.eve' });
+    await screen.findByRole('heading', { level: 1, name: 'User administration' });
+    await user.type(screen.getByLabelText('Username'), 'tess.tester');
+    await user.type(screen.getByLabelText('Display name'), 'Tess Tester');
+    await user.click(screen.getByRole('checkbox', { name: 'Finance clerk' }));
+    const password = screen.getByLabelText('Initial password');
+
+    await user.type(password, 'ABCDE-FGHJK-MNPQR-STVWX');
+    await user.click(screen.getByRole('button', { name: 'Create user' }));
+    expect(await screen.findByRole('link', { name: /^Do not use four groups of five letters and digits: that is the form of a recovery code.*Or generate a password\.$/ })).toHaveAttribute(
+      'href',
+      '#new-user-password',
+    );
+    expect(server.db.users.some((u) => u.username === 'tess.tester')).toBe(false);
+
+    // Only the server knows its breached-password list: its sentence is shown on the field, not as a general error.
+    await user.clear(password);
+    await user.type(password, 'correct horse battery staple');
+    await user.click(screen.getByRole('button', { name: 'Create user' }));
+    expect(await screen.findByRole('link', { name: 'The password is too common or appears in lists of breached passwords.' })).toHaveAttribute('href', '#new-user-password');
+    expect(password).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.queryByText('The user was not created')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Generate a strong password' }));
+    await user.click(screen.getByRole('button', { name: 'Create user' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('User tess.tester created.');
+    const created = server.db.users.find((u) => u.username === 'tess.tester');
+    expect(created?.password).toHaveLength(24);
+    expect(hasRecoveryCodeForm(created?.password ?? '')).toBe(false);
   });
 });

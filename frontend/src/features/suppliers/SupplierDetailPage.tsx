@@ -1,5 +1,5 @@
 /**
- * Supplier record: masked verified mandate, call-back numbers (propose, independently verify with a signed
+ * Supplier record: masked verified mandate, call-back numbers (propose, independently verify - by two approvers - with a signed
  * attestation, retire), mandate history, and the dual-control mandate workflow (one person proposes, a
  * different finance approver activates with step-up re-authentication - DB-8 in the schema enforces the
  * same rule).
@@ -40,8 +40,8 @@ const CREATED_NOTICE = {
   tone: 'success',
   title: 'Supplier created',
   body:
-    'Its call-back number is awaiting verification. A finance approver who did not add it must find the number in an independent ' +
-    'source and verify it before any call-back can use it.',
+    'Its call-back number is awaiting verification. Finance approvers who did not add it - two of them, by default - must each find ' +
+    'the number in an independent source and verify it before any call-back can use it.',
 } as const;
 
 interface Notice {
@@ -335,9 +335,9 @@ export function SupplierDetailPage() {
         canPropose={hasAnyRole(ACCESS.contactPropose)}
         canVerify={hasAnyRole(ACCESS.contactVerify)}
         canRetire={hasAnyRole(ACCESS.contactRetire)}
-        onUpdated={(updated, message) => {
+        onUpdated={(updated, message, caution = false) => {
           state.setData(updated);
-          setNotice({ tone: 'success', title: message });
+          setNotice({ tone: caution ? 'warning' : 'success', title: message });
           announce(message);
         }}
         onConflict={() => {

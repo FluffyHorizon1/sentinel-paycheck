@@ -39,6 +39,7 @@ import type {
   SupplierSummary,
 } from '../api/types';
 import { alignedSegments } from '../lib/diff';
+import { hasRecoveryCodeForm } from '../lib/passwordStrength';
 import { appendAudit, buildFields, contactViewOf, createDatabase, HOLD_THRESHOLD, IDS, MODEL_ID, printedValues, ref, riskView } from './data';
 import type { MockContact, MockDatabase, MockInvoice, MockMandate, MockSupplier, MockUser } from './data';
 import { renderPageSvg, svgDataUrl } from './pageImage';
@@ -53,12 +54,6 @@ export interface MockServerOptions {
   revealSeconds?: number;
   /** How far the server's clock is ahead of the browser's (ms): exercises the Date-header correction. */
   serverClockSkewMs?: number;
-  /**
-   * Independent approver verifications a call-back number needs before it is VERIFIED (round 3 moves the
-   * server to 2). With 2, the first verification leaves the number PENDING_VERIFICATION and shows nothing
-   * of itself in the view (the most conservative wire shape until the server's is known).
-   */
-  contactVerifications?: 1 | 2;
 }
 
 interface Session {
@@ -102,15 +97,21 @@ const NOTICE_ACTIONS: ReadonlySet<string> = new Set([
   'admin.mfa.reset', 'admin.password.reset', 'admin.user.unlocked', 'admin.role.granted', 'admin.role.revoked',
   'auth.recovery_code.redeemed', 'auth.password.changed', 'auth.mfa.enrolled', 'auth.lockout', 'auth.signing_key.revoked',
 ]);
+/** Settings.callback_number_verifiers_required: distinct approver verifications a proposed number needs. */
+const CONTACT_VERIFIERS_REQUIRED = 2;
+/** UPLOAD_RETRY_AFTER_SECONDS in paycheck/api/middleware.py. */
+const UPLOAD_RETRY_AFTER_SECONDS = 5;
 const NOTICE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const NOTICE_LIMIT = 20;
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-/** As paycheck.auth.recovery.canonical_code: case, separators and I/L/O look-alikes do not matter. */
+/**
+ * As paycheck.auth.recovery.canonical_code: four groups of five symbols, any case, separators only between
+ * the groups, I/L read as 1 and O as 0 - one definition of "the form of a recovery code" (hasRecoveryCodeForm).
+ */
 export function canonicalRecoveryCode(text: string): string | null {
-  if (text.length > 64) return null;
-  const body = text.replace(/[\s_.-]+/g, '').toUpperCase().replace(/[IL]/g, '1').replace(/O/g, '0');
-  if (!new RegExp(`^[${CROCKFORD}]{20}$`).test(body)) return null;
+  if (!hasRecoveryCodeForm(text)) return null;
+  const body = text.normalize('NFKC').replace(/[^0-9A-Za-z]/g, '').toUpperCase().replace(/[IL]/g, '1').replace(/O/g, '0');
   return body.replace(/(.{5})(?!$)/g, '$1-');
 }
 
@@ -124,6 +125,8 @@ const errors = {
   notFound: () => new HttpError(404, 'NOT_FOUND', 'The requested resource was not found.'),
   conflict: () => new HttpError(409, 'STATE_CONFLICT', 'The invoice is no longer in a state that allows this action.'),
   invalid: (message = 'The request was not valid.') => new HttpError(422, 'VALIDATION_ERROR', message),
+  // paycheck.errors.ValidationFailed (e.g. a password-policy violation): 400, with a specific public message.
+  policy: (message: string) => new HttpError(400, 'VALIDATION_ERROR', message),
   locked: () => new HttpError(423, 'ACCOUNT_LOCKED', 'The account is temporarily locked. Try again later.'),
   // POST /auth/login while sign-in is blocked: the same answer for unknown usernames, with Retry-After.
   signInBlocked: (seconds: number) =>
@@ -212,9 +215,8 @@ export function createMockServer(options: MockServerOptions = {}) {
   let chainState: ChainVerificationView['status'] = 'intact';
   const latency = options.latencyMs ?? 0;
   const revealSeconds = options.revealSeconds ?? 120;
-  const contactVerifications = options.contactVerifications ?? 1;
-  /** Contact id -> the approver whose verification is the first of two (contactVerifications 2 only). */
-  const firstVerifications = new Map<string, string>();
+  /** A user id whose "other upload" is in flight (test hook: the next upload by that user is answered 429). */
+  let uploadInFlightFor: string | null = null;
   const random = prng(7);
 
   const skew = options.serverClockSkewMs ?? 0;
@@ -402,7 +404,9 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (invoice.uploaded_by?.id === user.id) return { reason: 'uploader', message: 'You uploaded this invoice; someone else must make the call-back.' };
     if (supplier.created_by_id === user.id) return { reason: 'supplier_creator', message: 'You created this supplier record; someone else must make the call-back.' };
     if (contact.proposed_by_id === user.id) return { reason: 'number_proposer', message: 'You added this call-back number to the supplier record; someone else must make the call-back.' };
-    if (contact.verified_by_id === user.id) return { reason: 'number_verifier', message: 'You verified this call-back number; someone else must make the call-back.' };
+    if (contact.verifier_ids.includes(user.id) || contact.verified_by_id === user.id) {
+      return { reason: 'number_verifier', message: 'You verified this call-back number; someone else must make the call-back.' };
+    }
     if (invoice.payee_proposed_by_id === user.id) return { reason: 'payee_proposer', message: 'You proposed these bank details; someone else must make the call-back.' };
     if (verifiers(invoice).has(user.id)) return { reason: 'repeat_confirmer', message: 'You already confirmed these details; the second call-back must be made by someone else.' };
     return null;
@@ -589,6 +593,23 @@ export function createMockServer(options: MockServerOptions = {}) {
     return recovery.redeemedBy === null && now() < recovery.expiresAt && canonicalRecoveryCode(typed) === recovery.code;
   }
 
+  /** The part of PasswordPolicy.check the mock mirrors: length, the recovery-code form, the obvious context words. */
+  function passwordPolicyProblem(password: string, context: readonly string[]): string | null {
+    const length = Array.from(password.normalize('NFKC')).length;
+    if (length < 12) return 'The password must be at least 12 characters long.';
+    if (length > 1024) return 'The password must be at most 1024 characters long.';
+    if (hasRecoveryCodeForm(password)) {
+      return 'The password must not have the form of a recovery code (four groups of five letters and digits). Make it longer or shorter, or use other characters.';
+    }
+    const folded = password.toLowerCase();
+    // Stands for the breached-password list, which only the server holds: the console cannot pre-check this one.
+    if (folded === 'correct horse battery staple') return 'The password is too common or appears in lists of breached passwords.';
+    if (folded.includes('paycheck') || context.some((word) => word.length >= 4 && folded.includes(word.toLowerCase()))) {
+      return 'The password must not contain the service name, your organisation or your username.';
+    }
+    return null;
+  }
+
   on('POST', '/api/auth/login', 'public', ({ body }) => {
     const username = (str(body['username']) ?? '').trim().toLowerCase();
     const password = str(body['password']) ?? '';
@@ -678,14 +699,11 @@ export function createMockServer(options: MockServerOptions = {}) {
     if (!user || !s) throw errors.unauthenticated();
     const current = str(body['current_password']) ?? '';
     const next = str(body['new_password']) ?? '';
-    // Policy first (as the server does), so a policy failure never counts towards the lockout.
-    const length = Array.from(next.normalize('NFKC')).length;
-    if (length < 12) throw errors.invalid('The new password must be at least 12 characters long.');
-    if (length > 1024) throw errors.invalid('The new password must be at most 1024 characters long.');
-    if (next.toLowerCase().includes(user.username) || next.toLowerCase().includes('paycheck')) {
-      throw errors.invalid('The new password must not contain your username or the service name.');
-    }
-    if (next.normalize('NFKC') === current.normalize('NFKC')) throw errors.invalid('The new password must differ from the current password.');
+    // Policy first (as the server does), so a policy failure never counts towards the lockout. Policy
+    // violations are 400 VALIDATION_ERROR with the policy's own sentence (PasswordPolicyViolation).
+    const problem = passwordPolicyProblem(next, [user.username]);
+    if (problem) throw errors.policy(problem);
+    if (next.normalize('NFKC') === current.normalize('NFKC')) throw errors.policy('The new password must differ from the current password.');
     // A forced change before the second factor is allowed only for an account with no authenticator yet.
     if (!s.mfaCompleted && user.mfa_enrolled) throw errors.mfaRequired();
     // After an authenticator reset the current credential is the recovery code - accepted only from the
@@ -726,6 +744,12 @@ export function createMockServer(options: MockServerOptions = {}) {
 
   on('POST', '/api/invoices', [C], async ({ user, form }) => {
     if (!user || !form) throw errors.invalid();
+    // As the request middleware: one upload in flight per user; a second is refused before its body is read.
+    if (uploadInFlightFor === user.id) {
+      throw new HttpError(429, 'RATE_LIMITED', 'Another upload of yours is still in progress. Try again shortly.', {
+        'Retry-After': String(UPLOAD_RETRY_AFTER_SECONDS),
+      });
+    }
     const document = form.get('document');
     const email = form.get('email');
     if (!(document instanceof Blob)) throw errors.invalid('A document is required.');
@@ -953,11 +977,12 @@ export function createMockServer(options: MockServerOptions = {}) {
     return ok(supplierDetail(supplier));
   });
 
-  /** A proposed number: PENDING_VERIFICATION until an approver other than the proposer verifies it. */
+  /** A proposed number: PENDING_VERIFICATION until two approvers other than the proposer have each verified it. */
   function proposedContact(user: MockUser, label: string, phone: string, source: ContactSource, note: string): MockContact {
     return {
       id: uuidFrom(random), label, phone, status: 'PENDING_VERIFICATION', source, source_note: note, proposed_by_id: user.id, proposed_at: iso(),
-      verified_by_id: null, verified_at: null, verification_source: null, verification_note: null, signature_valid: false, retired_at: null, retire_reason: null,
+      verified_by_id: null, verified_at: null, verifier_ids: [], verifications_required: CONTACT_VERIFIERS_REQUIRED,
+      verification_source: null, verification_note: null, signature_valid: false, retired_at: null, retire_reason: null,
     };
   }
 
@@ -1015,30 +1040,32 @@ export function createMockServer(options: MockServerOptions = {}) {
     const note = (str(body['source_note']) ?? '').trim();
     if (!isSource(source) || note.length < 1 || note.length > 500) throw errors.invalid('source and source_note (1 to 500 characters) are required.');
     if (contact.status !== 'PENDING_VERIFICATION') throw noLongerPending();
-    // Refused before step-up, so no code is consumed.
+    // As paycheck.policy.contacts.verify_contact: refused before step-up, so no code is consumed.
     if (contact.proposed_by_id === user.id) {
       audit(user, 'supplier.contact.verification_denied', 'supplier', supplier.id, { contact_id: contact.id, reason: 'proposer' });
-      throw errors.sod('You proposed this call-back number; a different approver must verify it.');
+      throw errors.sod('You proposed this number; a different finance approver must look it up independently and verify it.');
     }
-    if (firstVerifications.get(contact.id) === user.id) {
-      audit(user, 'supplier.contact.verification_denied', 'supplier', supplier.id, { contact_id: contact.id, reason: 'same_verifier' });
-      throw errors.sod('You have already verified this call-back number; a second approver must verify it independently.');
+    if (contact.verifier_ids.includes(user.id)) {
+      audit(user, 'supplier.contact.verification_denied', 'supplier', supplier.id, { contact_id: contact.id, reason: 'repeat_verifier' });
+      throw errors.sod('You have already verified this number; another finance approver must verify it independently.');
     }
-    // The verifier signs PAYCHECK-CONTACT-VERIFICATION-V1 with their own key.
+    // The verifier signs PAYCHECK-CONTACT-VERIFICATION-V1 with their own key: one verification per approver.
     stepUp(user, body);
-    if (contactVerifications === 2 && !firstVerifications.has(contact.id)) {
-      firstVerifications.set(contact.id, user.id);
-      audit(user, 'supplier.contact.verified', 'supplier', supplier.id, { contact_id: contact.id, source, verification: 1 });
-      return ok(supplierDetail(supplier));
+    contact.verifier_ids = [...contact.verifier_ids, user.id];
+    const verifications = contact.verifier_ids.length;
+    const complete = verifications >= contact.verifications_required;
+    if (complete) {
+      // The last required verification: only now is the number VERIFIED and dialable.
+      contact.status = 'VERIFIED';
+      contact.verified_by_id = user.id;
+      contact.verified_at = iso();
+      contact.verification_source = source;
+      contact.verification_note = note;
+      contact.signature_valid = true;
     }
-    firstVerifications.delete(contact.id);
-    contact.status = 'VERIFIED';
-    contact.verified_by_id = user.id;
-    contact.verified_at = iso();
-    contact.verification_source = source;
-    contact.verification_note = note;
-    contact.signature_valid = true;
-    audit(user, 'supplier.contact.verified', 'supplier', supplier.id, { contact_id: contact.id, source });
+    audit(user, 'supplier.contact.verified', 'supplier', supplier.id, {
+      contact_id: contact.id, source, verifications, verifications_required: contact.verifications_required, complete,
+    });
     return ok(supplierDetail(supplier));
   });
 
@@ -1048,10 +1075,16 @@ export function createMockServer(options: MockServerOptions = {}) {
     const reason = (str(body['reason']) ?? '').trim();
     if (reason.length < 3 || reason.length > 500) throw errors.invalid('reason must be 3 to 500 characters.');
     if (contact.status === 'RETIRED') throw new HttpError(409, 'STATE_CONFLICT', 'This call-back number is already retired.');
+    const previous = contact.status;
+    const wasDialable = dialable(contact);
     contact.status = 'RETIRED';
     contact.retired_at = iso();
     contact.retire_reason = reason;
-    audit(user, 'supplier.contact.retired', 'supplier', supplier.id, { contact_id: contact.id });
+    // Retiring the supplier's last dialable number is allowed, but it is a security event (R3-1): nothing held
+    // for a call-back can proceed until two approvers have verified a replacement.
+    const lastVerified = wasDialable && !supplier.contacts.some(dialable);
+    audit(user, 'supplier.contact.retired', 'supplier', supplier.id, { contact_id: contact.id, previous_status: previous, last_verified: lastVerified });
+    if (lastVerified) audit(user, 'security.callback_number_retired', 'supplier', supplier.id, { contact_id: contact.id, severity: 'critical' });
     return ok(supplierDetail(supplier));
   });
 
@@ -1298,6 +1331,8 @@ export function createMockServer(options: MockServerOptions = {}) {
     const username = str(body['username']) ?? '';
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(username) || db.users.some((u) => u.username === username)) throw errors.invalid('That username is not available.');
     const roles = checkRoles(body['roles']);
+    const initialProblem = passwordPolicyProblem(str(body['initial_password']) ?? '', [username]);
+    if (initialProblem) throw errors.policy(initialProblem);
     const created: MockUser = {
       id: uuidFrom(random), username, display_name: (str(body['display_name']) ?? username).trim(), roles, password: str(body['initial_password']) ?? '',
       mfa_enrolled: false, must_change_password: true, is_active: true, locked_until: null, created_at: iso(), key_fingerprint: `SHA256:${hexFrom(random, 64)}`, failed_logins: 0,
@@ -1491,6 +1526,10 @@ export function createMockServer(options: MockServerOptions = {}) {
       if (!user) throw new Error(`unknown mock user ${username}`);
       session = null;
       startSession(user, stage, mfaCompleted);
+    },
+    /** Simulate another upload of this user still in flight (e.g. in a second tab): the next upload is a 429. */
+    setUploadInFlight(username: string | null) {
+      uploadInFlightFor = username === null ? null : (db.users.find((u) => u.username === username)?.id ?? null);
     },
     /** Simulate a concurrent change by someone else (drives the 409 STATE_CONFLICT path). */
     bumpVersion(invoiceId: string) {

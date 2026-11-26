@@ -90,7 +90,10 @@ export function RecoveryCodeDialog({ user, issued, onClose }: { user: AdminUserV
       <h3 className="dialog__subtitle">How to hand it over</h3>
       <ol className="recovery__steps">
         <li>Make sure you are talking to {user.display_name}: call them on a number from the staff directory, or meet them.</li>
-        <li>Read the code out or hand it over. Capitals, spaces and dashes do not matter when they type it.</li>
+        <li>
+          Read the code out group by group, or hand it over. Capitals do not matter when they type it, and the dashes between the four groups
+          can be left out or typed as spaces.
+        </li>
         <li>
           They sign in with their username (<span className="mono">{user.username}</span>) and the code as the password, choose a new password,
           then set up a new authenticator app.

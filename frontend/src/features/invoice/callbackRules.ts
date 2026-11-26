@@ -8,11 +8,13 @@
  * stage-1 signature: with the checker rule that adds no protection.)
  *
  * Security review round 2: every call-back is a signed attestation by the person who made it, and only
- * call-backs whose signature verifies are counted. Only a VERIFIED number whose verification attestation
- * verifies may be dialled. A CONFIRMED outcome is refused (403 SEPARATION_OF_DUTIES) for the uploader, the
- * supplier's creator, the proposer or verifier of the number dialled, the proposer of the payee mandate and
- * anyone who already confirmed this payee. InvoiceDetail shows the uploader, the earlier confirmations and
- * who proposed and verified each number, so those cases are explained up front; the supplier's creator and
+ * call-backs whose signature verifies are counted. Only a VERIFIED number whose verification attestations
+ * verify may be dialled. Round 3 (R3-1): a number is VERIFIED only once `verifications_required` distinct
+ * finance approvers, none of them its proposer, have each signed a verification (`verifiers`). A CONFIRMED
+ * outcome is refused (403 SEPARATION_OF_DUTIES) for the uploader, the supplier's creator, the proposer and
+ * every verifier of the number dialled, the proposer of the payee mandate and anyone who already confirmed
+ * this payee. InvoiceDetail shows the uploader, the earlier confirmations and who proposed and verified each
+ * number, so those cases are explained up front; the supplier's creator and
  * the payee mandate's proposer are not in InvoiceDetail or SupplierDetail, so for them the console shows
  * the server's own refusal. The server enforces all of this; these rules only explain it and grey out
  * actions that would be refused.
@@ -68,10 +70,73 @@ export function proposedByText(contact: Pick<CallbackContactView, 'proposed_by' 
   return contact.source === 'HISTORICAL_IMPORT' ? 'by the ledger import' : '';
 }
 
-/** "by Cara Singh", or "by the ledger import" for an imported number (attested by the import key, `verified_by` null). */
-export function verifiedByText(contact: Pick<CallbackContactView, 'verified_by' | 'verified_at' | 'source'>): string {
-  if (contact.verified_by) return `by ${contact.verified_by.display_name}`;
+/** "Ben Approver", "Ben Approver and Cara Singh", "A, B and C". */
+export function nameList(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`;
+}
+
+/**
+ * Everyone whose signed verification the number carries, oldest first, each once: `verifiers`, plus
+ * `verified_by` should a view ever name a completing verifier that the list lacks.
+ */
+export function contactVerifiers(contact: Pick<CallbackContactView, 'verifiers' | 'verified_by'>): { id: string; display_name: string }[] {
+  const seen = new Set<string>();
+  const out: { id: string; display_name: string }[] = [];
+  for (const person of [...contact.verifiers, ...(contact.verified_by ? [contact.verified_by] : [])]) {
+    if (seen.has(person.id)) continue;
+    seen.add(person.id);
+    out.push({ id: person.id, display_name: person.display_name });
+  }
+  return out;
+}
+
+/**
+ * "by Rita Reset and Cara Singh" - every verifier - or "by the ledger import" for an imported number
+ * (attested by the import key: no verifiers, `verified_by` null). Empty while nobody has verified it.
+ */
+export function verifiedByText(contact: Pick<CallbackContactView, 'verifiers' | 'verified_by' | 'verified_at' | 'source'>): string {
+  const names = contactVerifiers(contact).map((person) => person.display_name);
+  if (names.length > 0) return `by ${nameList(names)}`;
   return contact.verified_at !== null && contact.source === 'HISTORICAL_IMPORT' ? 'by the ledger import' : '';
+}
+
+/** `Settings.callback_number_verifiers_required`: what a number needs when no view says otherwise. */
+export const DEFAULT_VERIFICATIONS_REQUIRED = 2;
+
+const SMALL_NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five'];
+
+/** "two finance approvers", "one finance approver", "6 finance approvers". */
+export function approversNeeded(count: number): string {
+  const n = Math.max(1, Math.floor(count));
+  return `${SMALL_NUMBERS[n] ?? String(n)} finance ${n === 1 ? 'approver' : 'approvers'}`;
+}
+
+export interface VerificationProgress {
+  recorded: number;
+  required: number;
+  remaining: number;
+  /** "1 of 2 verifications recorded - another approver must verify independently" */
+  text: string;
+}
+
+/**
+ * Where a number that is not yet VERIFIED stands, from the view (`verifiers`, `verifications_required`); null
+ * for a number that needs none (a historical import).
+ */
+export function verificationProgress(contact: Pick<CallbackContactView, 'verifiers' | 'verifications_required'>): VerificationProgress | null {
+  const required = Math.max(0, Math.floor(contact.verifications_required));
+  if (required === 0) return null;
+  const recorded = Math.min(required, contactVerifiers({ verifiers: contact.verifiers, verified_by: null }).length);
+  const remaining = required - recorded;
+  const counted = `${String(recorded)} of ${String(required)} ${required === 1 ? 'verification' : 'verifications'} recorded`;
+  let next: string;
+  if (remaining === 0) next = '';
+  else if (recorded === 0) {
+    next = required === 1 ? ' - a finance approver who did not add it must verify it' : ` - ${approversNeeded(required)} who did not add it must each verify it independently`;
+  } else if (remaining === 1) next = ' - another approver must verify independently';
+  else next = ` - ${String(remaining)} more approvers must verify independently`;
+  return { recorded, required, remaining, text: `${counted}${next}` };
 }
 
 /** A number that may be dialled: VERIFIED, and its independent verification attestation verifies. */
@@ -83,11 +148,16 @@ export function dialableContacts(contacts: readonly CallbackContactView[]): Call
   return contacts.filter(isDialable);
 }
 
-/** Why `userId` may not CONFIRM a call-back made to `contact`, or null. */
+/** Whether `userId` has signed a verification of this number (anyone in `verifiers`, or `verified_by`). */
+export function isVerifierOf(contact: Pick<CallbackContactView, 'verifiers' | 'verified_by'>, userId: string | null | undefined): boolean {
+  return Boolean(userId) && contactVerifiers(contact).some((person) => person.id === userId);
+}
+
+/** Why `userId` may not CONFIRM a call-back made to `contact`, or null: its proposer and every one of its verifiers. */
 export function contactBlocker(contact: CallbackContactView, userId: string | null | undefined): ContactBlock | null {
   if (!userId) return null;
   if (contact.proposed_by?.id === userId) return 'number-proposer';
-  if (contact.verified_by?.id === userId) return 'number-verifier';
+  if (isVerifierOf(contact, userId)) return 'number-verifier';
   return null;
 }
 

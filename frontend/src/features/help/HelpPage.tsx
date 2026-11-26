@@ -28,6 +28,12 @@ export function HelpPage() {
           in PayCheck. Never use a phone number, email address or link from the invoice or the email, even if it looks genuine:
           fraudsters change those so the call reaches them. Ask the supplier to tell you their details; do not read them out first.
         </p>
+        <p>
+          A number can be dialled only once it is verified: two finance approvers, neither of whom added it, must each find the same
+          number in an independent source and sign their verification. Whoever added or verified a number cannot confirm a call-back made
+          to it. If a supplier&apos;s call-back number changed shortly before its bank details did, PayCheck flags the invoice as critical:
+          that is the usual sequence of an e-mail compromise.
+        </p>
       </Section>
       <Section title="Reading a risk score" id="scores">
         <ul className="plain-list">

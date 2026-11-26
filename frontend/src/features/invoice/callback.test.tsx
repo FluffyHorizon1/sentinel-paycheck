@@ -8,7 +8,7 @@ import { createMockServer } from '../../mocks/server';
 import { maskPhone } from '../../mocks/util';
 import { findDialog, freshCode, IDS, MOCK_PASSWORD, renderApp } from '../../test/render';
 import { dialableNumbers } from './CallbackDialog';
-import { callbackProgress } from './callbackRules';
+import { callbackProgress, contactBlocker, isDialable, verificationProgress, verifiedByText } from './callbackRules';
 
 const INVOICE = IDS.invoices.lookalike; // prints the fraudster's phone +447700900666; uploaded by Amy, needs 2 call-backs
 const CALLER = 'clerk.dan'; // Amy uploaded it, so a colleague makes the calls
@@ -161,10 +161,12 @@ describe('callback modal', () => {
       id: 'a', label: 'Accounts', phone_masked: '+44*******101', status: 'VERIFIED', source: 'SIGNED_CONTRACT',
       proposed_by: { id: 'u1', display_name: 'Amy' }, proposed_at: '2026-01-01T00:00:00Z',
       verified_by: { id: 'u2', display_name: 'Ben' }, verified_at: '2026-01-02T00:00:00Z', signature_valid: true,
+      verifiers: [{ id: 'u3', display_name: 'Cara' }, { id: 'u2', display_name: 'Ben' }], verifications_required: 2,
     };
     const onFile: CallbackContactView[] = [
       base,
-      { ...base, id: 'p', status: 'PENDING_VERIFICATION', verified_by: null, verified_at: null, signature_valid: false },
+      // One of two verifications recorded: still pending, so never dialable.
+      { ...base, id: 'p', status: 'PENDING_VERIFICATION', verified_by: null, verified_at: null, signature_valid: false, verifiers: [{ id: 'u3', display_name: 'Cara' }] },
       { ...base, id: 'r', status: 'RETIRED' },
       { ...base, id: 't', signature_valid: false },
     ];
@@ -272,6 +274,30 @@ describe('separation of duties for confirmations', () => {
     expect(dialog.getByLabelText('Password')).toHaveValue(MOCK_PASSWORD);
     expect(server.db.usedCodes.get(IDS.users.cara)?.has(code) ?? false).toBe(false);
     expect(server.db.invoices.find((inv) => inv.id === INVOICE)?.callbacks).toHaveLength(0);
+  });
+
+  it('bars every verifier of the number, not only the one who completed its verification (round 3)', async () => {
+    // Ben gave the first of the two verifications of "Finance director (direct line)"; Cara completed it.
+    const server = createMockServer();
+    const director = contactsOf(server, IDS.suppliers.acme).find((c) => c.label.startsWith('Finance director'));
+    if (director) director.verifier_ids = [IDS.users.ben, IDS.users.cara];
+    const { dialog } = await openCallback(`/invoices/${INVOICE}`, 'approver.ben', 'Invoice ACM-1047', server);
+    const option = dialog.getByRole('radio', { name: /Finance director/ });
+    expect(option).toHaveAccessibleDescription(/by Ben Approver and Cara Singh/);
+    expect(option).toHaveAccessibleDescription(/You verified this number, so you cannot confirm a call-back made to it/);
+
+    // The server says the same, before any step-up.
+    setTransport(server.transport);
+    setCsrfToken(server.csrfToken);
+    const invoice = await api.getInvoice(INVOICE);
+    const code = freshCode();
+    await expect(
+      api.recordCallback(INVOICE, {
+        contact_id: director?.id ?? '', outcome: 'CONFIRMED', spoke_to: 'Finance director', checklist: ALL_CHECKED, state_version: invoice.state_version,
+        password: MOCK_PASSWORD, totp_code: code,
+      }),
+    ).rejects.toMatchObject({ code: 'SEPARATION_OF_DUTIES', message: expect.stringMatching(/^You verified this call-back number/) as unknown });
+    expect(server.db.usedCodes.get(IDS.users.ben)?.has(code) ?? false).toBe(false);
   });
 
   it("shows the server's refusal clearly when a rule the console cannot see applies (the supplier's creator)", async () => {
@@ -454,5 +480,45 @@ describe('independent call-backs: two people, neither the uploader', () => {
     expect(callbackProgress({ callbacks_required: 1, callbacks_confirmed: 0 })?.text).toBe('A call-back to a verified number on file is needed before anyone can sign.');
     expect(callbackProgress({ callbacks_required: 2, callbacks_confirmed: 0 })?.text).toMatch(/^0 of 2 independent call-backs confirmed – each must be made by a different colleague/);
     expect(callbackProgress({ callbacks_required: 2, callbacks_confirmed: 5 })).toMatchObject({ confirmed: 2, complete: true });
+  });
+});
+
+describe('two-person verified numbers (round 3): rules from the view', () => {
+  const cara = { id: 'u3', display_name: 'Cara' };
+  const ben = { id: 'u2', display_name: 'Ben' };
+  const contact: CallbackContactView = {
+    id: 'a', label: 'Accounts', phone_masked: '+44*******101', status: 'VERIFIED', source: 'SIGNED_CONTRACT',
+    proposed_by: { id: 'u1', display_name: 'Amy' }, proposed_at: '2026-01-01T00:00:00Z',
+    verified_by: ben, verified_at: '2026-01-02T00:00:00Z', signature_valid: true, verifiers: [cara, ben], verifications_required: 2,
+  };
+
+  it('bars the proposer and every verifier from confirming through the number', () => {
+    expect(contactBlocker(contact, 'u1')).toBe('number-proposer');
+    expect(contactBlocker(contact, 'u2')).toBe('number-verifier');
+    expect(contactBlocker(contact, 'u3')).toBe('number-verifier'); // not `verified_by`, still a verifier
+    expect(contactBlocker(contact, 'u4')).toBeNull();
+    expect(contactBlocker(contact, null)).toBeNull();
+    // A pending number's first verifier is barred too, should it ever become dialable.
+    expect(contactBlocker({ ...contact, status: 'PENDING_VERIFICATION', verified_by: null, verified_at: null, verifiers: [cara] }, 'u3')).toBe('number-verifier');
+  });
+
+  it('only a VERIFIED number whose attestations verify is dialable, whatever the count says', () => {
+    expect(isDialable(contact)).toBe(true);
+    expect(isDialable({ ...contact, status: 'PENDING_VERIFICATION', signature_valid: false })).toBe(false);
+    expect(isDialable({ ...contact, signature_valid: false })).toBe(false);
+    expect(isDialable({ ...contact, status: 'RETIRED' })).toBe(false);
+  });
+
+  it('words how far a pending number is, and names every verifier', () => {
+    const text = (verifiers: (typeof cara)[], required: number) => verificationProgress({ verifiers, verifications_required: required })?.text;
+    expect(text([], 2)).toBe('0 of 2 verifications recorded - two finance approvers who did not add it must each verify it independently');
+    expect(text([cara], 2)).toBe('1 of 2 verifications recorded - another approver must verify independently');
+    expect(text([cara], 3)).toBe('1 of 3 verifications recorded - 2 more approvers must verify independently');
+    expect(text([cara, cara], 2)).toBe('1 of 2 verifications recorded - another approver must verify independently');
+    expect(text([], 1)).toBe('0 of 1 verification recorded - a finance approver who did not add it must verify it');
+    expect(verificationProgress({ verifiers: [], verifications_required: 0 })).toBeNull(); // a historical import needs none
+    expect(verifiedByText(contact)).toBe('by Cara and Ben');
+    expect(verifiedByText({ ...contact, verifiers: [], verified_by: null, source: 'HISTORICAL_IMPORT' })).toBe('by the ledger import');
+    expect(verifiedByText({ ...contact, verifiers: [], verified_by: null, verified_at: null })).toBe('');
   });
 });

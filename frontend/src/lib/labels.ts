@@ -403,7 +403,8 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'mandate.activation_denied': 'Mandate activation blocked: separation of duties',
   'supplier.created': 'Supplier created',
   'supplier.contact.proposed': 'Call-back number proposed',
-  'supplier.contact.verified': 'Call-back number verified (signed)',
+  // One event per approver's signed verification; `details.complete` says whether it was the last one needed.
+  'supplier.contact.verified': 'Call-back number verification signed',
   'supplier.contact.verification_denied': 'Call-back number verification blocked: separation of duties',
   'supplier.contact.retired': 'Call-back number retired',
   'export.created': 'Payment batch created',
@@ -416,6 +417,7 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'ledger.seeded': 'Supplier ledger seeded',
   'ledger.historical_import': 'Historical invoices imported',
   'security.callback_denied': 'Security: supplier denied the change',
+  'security.callback_number_retired': "Security: a supplier's last verified call-back number was retired",
   'security.signature_invalid': 'Security: signature failed verification',
   'security.audit_event_forged': 'Security: forged or altered audit events recorded by a checkpoint',
   'security.model_rejected': 'Security: model failed verification (rules only)',

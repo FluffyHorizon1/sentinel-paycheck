@@ -53,7 +53,7 @@ export const SCHEMA_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ]),
   CallbackContactView: keysOf<T.CallbackContactView>()([
     'id', 'label', 'phone_masked', 'status', 'source', 'proposed_by', 'proposed_at', 'verified_by', 'verified_at',
-    'signature_valid',
+    'signature_valid', 'verifiers', 'verifications_required',
   ]),
   CallbackView: keysOf<T.CallbackView>()([
     'id', 'outcome', 'performed_by', 'performed_at', 'contact', 'checks', 'invalidated', 'signature_valid',

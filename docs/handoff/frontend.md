@@ -89,10 +89,10 @@ The dev server binds `localhost` (loopback) because the API's default `allowed_o
 | Security notices (auth round 2) | `GET /auth/notices` after each sign-in in this tab: previous sign-in, every change since, time and network; dismissible (memory only); full list on the Account page with "New since your previous sign-in" | notices tests, axe |
 | Callback integrity | Callback dialog lists only `callback_contacts` that are `VERIFIED` with a verification signature that verifies (never pending or retired numbers, whatever the server includes); full numbers only from a `purpose="callback"` reveal and only for ids among those verified numbers, in E.164 form; the invoice's own phone is never shown; with no verified number the action is unavailable and links to the supplier record | callback tests |
 | Signed call-backs (round 2) | Every outcome needs step-up (password + fresh TOTP, cleared before the request is sent; uniform wording for wrong password / reused code, lockout says the account was signed out everywhere); the dialog says in one sentence what is being signed; the history shows each record's signature status and key fingerprint, and a record whose signature does not verify (or was never signed) is marked "Not counted", explained in a danger alert and listed as not counted in the progress panel | callback tests (step-up, error mapping, cleared secrets, invalid and unsigned records) |
-| Verified call-back numbers (round 2) | Supplier page lists every number (status, masked number, source, proposer, verifier, verification signature); add (independent source + note), verify (approvers only, own source + note + step-up, never one's own proposal - `aria-disabled` with the reason), retire (reason); source notes and reasons are write-only | supplier contact tests (role gating, proposer cannot verify, validation, step-up, 409 reload, API refusals) |
+| Verified call-back numbers (round 2; two-person since round 3) | Supplier page lists every number (status, masked number, source, proposer, every verifier, verification signature); a pending number shows "n of m verifications recorded - another approver must verify independently" from `verifiers` / `verifications_required`; add (independent source + note), verify (approvers only, own source + note + step-up, never one's own proposal and never twice - `aria-disabled` with the reason; the server's 403 message is shown as sent), retire (reason; a danger warning before the supplier's last verified number: held invoices stop and a security alert is raised); source notes and reasons are write-only | supplier contact tests (role gating, proposer and repeat verifier cannot verify, first verification leaves it pending, validation, step-up, 409 reload, last-number retirement, API refusals) |
 | Audit integrity view (round 2) | Verification status `intact` / `known_anomalies` (amber, never an all-clear: forged events exist but signed checkpoints recorded them) / `integrity_problem`; per-class totals; each problem's class and "Recorded by checkpoint #N"; each checkpoint's version, re-verified segment and signed anomaly runs - shown only when its own signature verifies | audit tests, axe on both non-intact states |
 | Dual control UX | Only `allowed_actions` are offered; `state_version` on every mutation; 409 reloads and explains; step-up secrets cleared after every attempt | approval/conflict tests |
-| Independent call-backs | Progress from `callbacks_required`/`callbacks_confirmed` ("1 of 2 independent call-backs confirmed – a different colleague must make the second call", naming only confirmers whose signature verifies); call-back greyed out (`aria-disabled` + reason) for the uploader and anyone with a confirmation in their name, also when the server left the action out; a number the user added or verified is flagged in the dialog and a confirmation through it is not sent; rules the console cannot see (the supplier's creator, the payee mandate's proposer) show the server's 403 message; the stage-2 signature greyed out, with the server's wording, for the stage-1 maker, the uploader and any confirmer (a confirmer may sign stage 1); the server enforces the same rules | call-back tests (UI and API refusals) |
+| Independent call-backs | Progress from `callbacks_required`/`callbacks_confirmed` ("1 of 2 independent call-backs confirmed – a different colleague must make the second call", naming only confirmers whose signature verifies); call-back greyed out (`aria-disabled` + reason) for the uploader and anyone with a confirmation in their name, also when the server left the action out; a number the user added or verified is flagged in the dialog and a confirmation through it is not sent; a number's proposer and every one of its verifiers (`verifiers`, round 3) are barred the same way; rules the console cannot see (the supplier's creator, the payee mandate's proposer) show the server's 403 message; the stage-2 signature greyed out, with the server's wording, for the stage-1 maker, the uploader and any confirmer (a confirmer may sign stage 1); the server enforces the same rules | call-back tests (UI and API refusals) |
 | Document tampering visible | `visual_check` override/hidden-candidate → danger alert naming fields, header flag, broken outline on the page image; `unconfirmed` → eyes-on prompt | evidence tests |
 | Supply chain | 3 runtime dependencies; exact versions; lockfile; `.npmrc` `ignore-scripts`, `engine-strict`, `save-exact` | `npm audit`: 0 vulnerabilities |
 | No source maps or mock code shipped | `sourcemap: false`; mock behind compile-time constant | `tests/dist` (also with `VITE_USE_MOCKS=1` forced on) |
@@ -113,21 +113,23 @@ and password managers everywhere, high-contrast theme, reduced motion, charts wi
 inheritance resolved across both), `FEATURE_SPECS`, status → error-code fallbacks and a message for every server
 error code (including those the request middleware writes directly, e.g. `REQUEST_TIMEOUT`, and the edge
 proxy's JSON bodies), a label for every `DOCUMENT_RISK_FLAGS` value and for every audit action the server
-appends, and a sentence for every `NOTICE_ACTIONS` entry (`auth/notifications.py`). These tests turn red when the back end adds vocabulary; the fix
+appends, and a sentence for every `NOTICE_ACTIONS` entry (`auth/notifications.py`). `policy-drift` (round 3) pins
+three small rules the console mirrors or recognises: the form of a recovery code (`auth/recovery.py`), the
+"The password ..." opening of every password-policy sentence, and the middleware's one-upload-per-user refusal. These tests turn red when the back end adds vocabulary; the fix
 is to add the mirror or label. At run time unknown reason codes, flags, actions and enum values still render
 safely (shown as their identifier, with a generic explanation where an acknowledgement is required).
 
-## 8. Results (this checkout, 2026-11-25, after round 2 batch 3)
+## 8. Results (this checkout, 2026-11-26, after round 3)
 
 | Command | Result |
 |---|---|
 | `npm run lint` | 0 problems (`--max-warnings=0`; typescript-eslint strict-type-checked, jsx-a11y strict, react-hooks) |
 | `npm run typecheck` | 0 errors (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) |
-| `npm test` | 443 tests in 27 files passed (includes 45 axe tests covering 46 states, 110 contract-drift checks, 112 token-contrast checks) |
+| `npm test` | 475 tests in 28 files passed (includes 45 axe tests covering 46 states, 113 contract-drift checks, 112 token-contrast checks) |
 | `npm run build` | passes; then `tests/dist` 7/7 (no mock code or source maps, CSP present, no eval, forced-mocks build clean) |
 | `npm run test:e2e` | 7/7 in Chrome 153 (main journeys - now with the security notices after sign-in - forced password change, tampered PDF, 320 px reflow, focus, CSP + Trusted Types) |
 | `npm audit --audit-level=high` | 0 vulnerabilities (not re-run in round 2: no dependency changed) |
-| Bundle | 26 JS chunks, 559.7 KiB raw / 183.3 KiB gzip in total; first load (entry + React + router) about 110 KiB gzip; CSS about 43 KiB / 9 KiB gzip |
+| Bundle | 26 JS chunks, 565.0 KiB raw / 185.3 KiB gzip in total; first load (entry + React + router) about 110 KiB gzip; CSS about 43 KiB / 9 KiB gzip |
 
 ## 9. Back-end must-match items and requests
 
@@ -154,6 +156,14 @@ as `current_password` only from the session that redeemed it; an expired or used
 before the current session; a login `423` carries `Retry-After` (the console words the wait from it); `408
 REQUEST_TIMEOUT` and the edge's `411` carry the JSON error body (a body-less 408 or 411 still maps to the same
 code); `locked_until` covers every sign-in block of the account and `unlock` clears them all.
+
+Round 3, relied on: `CallbackContactView.verifiers` (every approver who signed a verification, oldest first; empty
+for an import) and `verifications_required` (2 by default, 0 for an import); `verified_by`/`verified_at` stay null
+until the last required verification; a repeat verifier gets `403 SEPARATION_OF_DUTIES` with a specific message;
+retiring the last dialable number appends `security.callback_number_retired`; a password of the form of a recovery
+code is a `400 VALIDATION_ERROR` whose message begins "The password" (as every policy sentence does); a second
+concurrent upload is a `429` whose message says "Another upload of yours is still in progress"; multipart on any
+other route is `415`; a busy sign-in is `503 SERVICE_BUSY` with `Retry-After` and counts against no budget.
 
 Also relied on: page previews are redacted by default (`paycheck.policy.pages`: every `ENCRYPTED_FIELDS` region
 blacked out) and `?view=revealed` is served only within the user's audited reveal window (else 403, audited as
@@ -320,15 +330,9 @@ pairs. `ACCESSIBILITY.md` updated (1.4.1, 2.4.3, 3.3.4, 3.3.7, 4.1.2, 4.1.3).
   rules. That exposed a real reflow bug: a long unbroken detail token widened the reason list past 320 px; the list
   now wraps it. N4: the page preview never claims full redaction (section 5). `DMARC_TEMPERROR` renders with its
   catalogue title and severity like every other finding (test).
-- *Round 3 (coordinator addendum)*: `CALLBACK_NUMBER_RECENTLY_CHANGED` mirrored verbatim after `UNPROVEN_MANDATE`
-  (critical); like every reason the stage-2 acknowledgement list comes from `required_acknowledgements`, so it is
-  offered with its catalogue description (test). Call-back numbers will need two independent approver
-  verifications: until the view carries a count, a verification that leaves the number `PENDING_VERIFICATION`
-  says "1 of 2 verifications recorded - a second approver must verify independently. X cannot be used for
-  call-backs until then.", the row shows that sentence and "Second signature needed", and that approver's
-  "Verify number" becomes `aria-disabled` with the reason (kept in page memory; the server refuses a repeat with
-  its SoD message, shown as sent). Should the view later fill `verified_at`/`verified_by` on a pending number, the
-  same wording is shown from it. The mock has `contactVerifications: 2` for this (default 1).
+- *Round 3 addendum*: `CALLBACK_NUMBER_RECENTLY_CHANGED` mirrored verbatim after `UNPROVEN_MANDATE` (critical); the
+  interim "number stays pending after one verification" logic of this batch was replaced by the view's data in
+  round 3 (section 13).
 - *Drift*: `schemas_auth.py` is parsed with `schemas.py` (`AdminRecoveryView`, `SecurityNoticeView`,
   `SecurityNoticesView` mirrored and compile-checked); middleware/edge error codes and `NOTICE_ACTIONS` are
   covered too.
@@ -345,3 +349,77 @@ and expired codes, wrong code at the change, 423 wording), `features/account/not
 not after reload, changes with network, Account page), `api/client.test.ts` (408, 411, long Retry-After), evidence
 (`DMARC_TEMPERROR`, `CALLBACK_NUMBER_RECENTLY_CHANGED`), page previews (wording), drift as above, axe on 3 new
 states.
+
+## 13. Round 3 (two-person call-back numbers, authentication round-3 behaviour)
+
+Contract: `paycheck/api/schemas.py` (`CallbackContactView.verifiers`, `verifications_required`), `docs/specs/API.md`
+(sign-in throttling, "Bodies are authenticated before they are read", the upload row, the audit actions).
+
+**Two-person verification of call-back numbers (R3-1)** - the interim page-memory logic (`firstOfTwo`,
+`FIRST_OF_TWO_VERIFICATIONS`) is gone; everything comes from the view.
+
+- *Mirrors*: `verifiers: UserRef[]`, `verifications_required: number` in `types.ts` / `schemaManifest.ts`; helpers in
+  `features/invoice/callbackRules.ts` (`contactVerifiers`, `isVerifierOf`, `verificationProgress`,
+  `verifiedByText`, `approversNeeded`, `DEFAULT_VERIFICATIONS_REQUIRED`).
+- *Supplier page* (`features/suppliers/CallbackNumbers.tsx`): a pending number's Status cell reads "n of m
+  verifications recorded - another approver must verify independently" (0 of m and several-missing variants are
+  worded too); the Verified column names every verifier ("by Rita Reset and Cara Singh"; "Not yet - so far by Cara
+  Singh" while pending; "by the ledger import"); the signature cell reads "1 of 2 signed" while pending (validity
+  is reported only once complete). "Verify number" is `aria-disabled`, with the reason beside it and as its
+  description, for the proposer and for anyone in `verifiers`; a repeat attempt that reaches the server anyway
+  shows its 403 message ("You have already verified this number; ..."). The verify dialog shows "Verifications so
+  far" and says what this signature will do ("Yours is the last of the 2 ..." / "after yours, one more approver
+  must verify it ..."). After a verification that leaves the number pending the notice reads "Your verification
+  is signed: 1 of 2 verifications recorded - another approver must verify independently. X cannot be used for
+  call-backs until then." and focus stays on the (now unavailable) button. Copy that said "a finance approver who
+  did not add it" now says two (from the view where there is one, else the default): the section hint, the add
+  dialog, the supplier-created notice, the create-supplier form, the invoice's "no verified number" note (which
+  also shows "1 of 2 recorded" for a single pending number), the callback dialog and Help.
+- *Invoice side*: unchanged in who may dial - only `VERIFIED` numbers whose `signature_valid` is true - and the
+  proposer and every verifier of a number (not only `verified_by`) are warned on its option and stopped before a
+  CONFIRMED is sent; the server refuses the same. Each option names all verifiers.
+- *Retiring the last verified number*: the dialog adds a danger alert ("This is the supplier's last verified
+  call-back number": its held invoices cannot proceed until two approvers have verified a replacement, and the
+  retirement raises a security alert in your name), the button reads "Retire the last verified number", and the
+  notice afterwards is a warning that says the alert was raised. Label for `security.callback_number_retired`;
+  `supplier.contact.verified` now reads "Call-back number verification signed" (one event per verifier).
+- *`CALLBACK_NUMBER_RECENTLY_CHANGED`*: offered for acknowledgement at stage 2 from `required_acknowledgements`;
+  the checkbox reads "I acknowledge: Call-back number recently changed" with the catalogue's plain-language
+  description as its hint (what happened, why it matters, what to do). Help explains the rule in one paragraph.
+
+**Authentication round-3 behaviour**
+
+- *Uploads*: a `429` that the server words as another upload in progress reads "Another upload of yours is still
+  in progress - wait for it to finish, then upload this invoice again. Nothing from this attempt was saved."
+  (recognised by the middleware's message, pinned by a drift test; an edge rate limit keeps the general wording
+  with its wait). The chosen file is kept. `403` before the body keeps the general permission wording (the page
+  is offered to clerks only). `415` is worded as a file problem on the upload page only; elsewhere it is now
+  generic ("PayCheck does not accept this kind of content here ...") - the console never sends multipart to
+  another route.
+- *Passwords*: `hasRecoveryCodeForm()` (`lib/passwordStrength.ts`) mirrors the server's definition exactly
+  (cross-checked against the Python rule on 28 edge cases; pinned by `policy-drift`): the strength meter says
+  "Looks like a recovery code" and the form refuses it before sending; the hint mentions the rule. A `400` from
+  `POST /auth/password` is the policy speaking about the new password (e.g. the breached-password list, which the
+  browser never has), so its sentence is shown on that field through the error summary, not as a general alert.
+  **Bug found and fixed**: the administrator's "Generate a strong password" produced 20 letters and digits -
+  the exact form the server now refuses - so about half of all generated initial passwords would have been turned
+  down; it now generates 24 characters and discards any result of that form, and user creation shows a policy
+  `400` on the password field.
+- *Sign-in*: `503 SERVICE_BUSY` on the login page reads "PayCheck is busy with other sign-ins right now, so yours
+  was not checked and does not count as a failed attempt. Try again shortly - in N seconds." Hints now say the
+  dashes *between the groups* of a recovery code are optional (the server no longer ignores separators anywhere
+  else).
+
+**Mock**: numbers carry `verifier_ids` / `verifications_required` (2; 0 for imports); seeded verified numbers have
+two verifiers (Rita plus the former one, so no seeded call-back changes); Kestrel's "Accounts receivable" is at 1 of
+2 (Cara) and "Billing manager (mobile)" at 0 of 2; verify adds one verification per approver and refuses proposer
+and repeat verifier before step-up; retiring the last dialable number appends the security event; password change
+and user creation refuse the recovery-code form (and one "breached" phrase) with `400`; `setUploadInFlight()`
+answers the next upload `429`; recovery codes are canonicalised by the new rule.
+
+**Tests**: contacts (17: view-driven progress and names, repeat verifier disabled and refused, first verification
+leaves it pending, last-number retirement with the security event, ordinary retirement), call-back rules and
+dialog (every verifier barred, progress wording, dialable only when VERIFIED and valid), upload (429 in flight,
+other refusals), passwords (form rule, local refusal, server refusal on the field), admin (generator, creation),
+login (503 wording), `tests/contract/policy-drift.test.ts`. Existing axe states cover the changed views (supplier
+page as approver and clerk, verify and retire dialogs, the no-verified-number note).

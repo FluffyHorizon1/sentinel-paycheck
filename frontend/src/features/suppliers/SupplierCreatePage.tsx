@@ -1,6 +1,6 @@
 /**
  * New supplier. The first call-back number is stored PENDING_VERIFICATION with the creator's stated source:
- * no call-back can use it until a finance approver who did not add it verifies it independently.
+ * no call-back can use it until finance approvers who did not add it (two by default) have each verified it independently.
  */
 import { useState } from 'react';
 import type { SubmitEvent } from 'react';
@@ -156,8 +156,8 @@ export function SupplierCreatePage() {
         <fieldset className="fieldset" aria-describedby="supplier-callback-pending">
           <legend className="fieldset__legend">Callback number on file</legend>
           <p className="field__hint" id="supplier-callback-pending">
-            <Icon name="clock" /> This number will be awaiting verification. Before any call-back can use it, a finance approver who did
-            not add it must find the same number in an independent source and verify it.
+            <Icon name="clock" /> This number will be awaiting verification. Before any call-back can use it, finance approvers who did
+            not add it - two of them, by default - must each find the same number in an independent source and verify it.
           </p>
           <TextField id={FIELD_IDS.callbackLabel} label="Who it reaches" maxLength={200} value={draft.callbackLabel} error={errors.callbackLabel} onChange={(e) => { set('callbackLabel', e.target.value); }} />
           <TextField id={FIELD_IDS.callbackPhone} label="Phone number" type="tel" autoComplete="off" maxLength={32} value={draft.callbackPhone} error={errors.callbackPhone} onChange={(e) => { set('callbackPhone', e.target.value); }} />

@@ -93,7 +93,7 @@ function NoVerifiedNumber({ invoice }: { invoice: InvoiceDetail }) {
     <Alert tone="warning" title="No verified callback number is on file for this supplier">
       <p>
         This invoice cannot be verified by phone until a number from an independent source is added to the supplier record and
-        verified by a finance approver who did not add it.
+        verified by finance approvers who did not add it (two of them, by default).
       </p>
       {invoice.supplier ? (
         <p>

@@ -258,8 +258,10 @@ export const CONTACT_STATUSES = ['PENDING_VERIFICATION', 'VERIFIED', 'RETIRED'] 
 export type ContactStatus = (typeof CONTACT_STATUSES)[number];
 
 /**
- * A supplier's call-back number. Only a `VERIFIED` number whose verification attestation verifies
- * (`signature_valid`) may be dialled; a retired number never again.
+ * A supplier's call-back number. Only a `VERIFIED` number whose verification attestations verify
+ * (`signature_valid`) may be dialled; a retired number never again. Since review round 3 (R3-1) a number
+ * becomes `VERIFIED` only when `verifications_required` distinct finance approvers - none of them its
+ * proposer - have each signed a verification; until then it stays `PENDING_VERIFICATION`.
  */
 export interface CallbackContactView {
   id: UUID;
@@ -270,12 +272,19 @@ export interface CallbackContactView {
   /** `null` for a historical import. */
   proposed_by: UserRef | null;
   proposed_at: ISODateTime;
-  /** `null` until verified. */
+  /** The verifier whose signature completed the verification; `null` until then and for an import. */
   verified_by: UserRef | null;
-  /** `null` until verified. */
+  /** When it became `VERIFIED`; `null` until then. */
   verified_at: ISODateTime | null;
-  /** The verification attestation, re-verified server-side (`false` while pending). */
+  /** The verification attestations - all of them - re-verified server-side (`false` while pending). */
   signature_valid: boolean;
+  /**
+   * Every approver who has signed a verification of this number, oldest first (empty for an import). None of
+   * them may verify it again or confirm a call-back made through it.
+   */
+  verifiers: UserRef[];
+  /** How many distinct approver verifications the number needs (2 by default; 0 for a historical import). */
+  verifications_required: number;
 }
 
 export interface CallbackView {
@@ -484,7 +493,7 @@ export interface SupplierDetail extends SupplierSummary {
   mandate_history: MandateHistoryEntry[];
 }
 
-/** The first call-back number is created PENDING_VERIFICATION; another user must verify it before use. */
+/** The first call-back number is created PENDING_VERIFICATION; other users (approvers) must verify it before use. */
 export interface SupplierCreateRequest {
   legal_name: string;
   trading_name?: string | null;

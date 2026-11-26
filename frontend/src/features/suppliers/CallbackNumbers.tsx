@@ -1,13 +1,18 @@
 /**
- * A supplier's call-back numbers (security review round 2).
+ * A supplier's call-back numbers (security review round 2; two-person verification since round 3, R3-1).
  *
- * A number can be used for call-backs only once it is VERIFIED: a finance approver other than the person
- * who proposed it looked it up in an independent source and signed a verification statement
- * (`PAYCHECK-CONTACT-VERIFICATION-V1`, with step-up). The server re-verifies that attestation on every
- * read (`signature_valid`). Clerks and approvers may propose or retire a number; only approvers may verify
- * one, and never their own proposal - that button stays in the tab order, `aria-disabled`, with the reason
- * beside it, as for every separation-of-duties refusal. Numbers are only ever shown masked here, and the
- * free-text source notes and reasons are write-only (encrypted at rest on the server).
+ * A number can be used for call-backs only once it is VERIFIED: `verifications_required` distinct finance
+ * approvers (two by default), none of them the person who proposed it, each looked it up in an independent
+ * source and signed a verification statement (`PAYCHECK-CONTACT-VERIFICATION-V1`, with step-up). Until the
+ * last of them has signed, the number stays PENDING_VERIFICATION and the row says how far it is ("1 of 2
+ * verifications recorded - another approver must verify independently") and who has verified it so far
+ * (`verifiers`). The server re-verifies the attestations on every read (`signature_valid`). Clerks and
+ * approvers may propose or retire a number; only approvers may verify one, never their own proposal and never
+ * twice - for them the button stays in the tab order, `aria-disabled`, with the reason beside it, as for every
+ * separation-of-duties refusal (the server answers 403 with its own message, shown as sent). Retiring a
+ * supplier's last verified number is allowed but is a security event, and the dialog says so first. Numbers
+ * are only ever shown masked here, and the free-text source notes and reasons are write-only (encrypted at
+ * rest on the server).
  */
 import { useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
@@ -26,7 +31,17 @@ import { errorCode, isConflict } from '../../lib/errors';
 import { formatDateTime } from '../../lib/format';
 import { useFocusRequest } from '../../lib/hooks';
 import { CONTACT_SOURCE_LABELS, CONTACT_SOURCE_OPTIONS, lookup } from '../../lib/labels';
-import { isDialable, proposedByText, verifiedByText } from '../invoice/callbackRules';
+import {
+  approversNeeded,
+  contactVerifiers,
+  DEFAULT_VERIFICATIONS_REQUIRED,
+  isDialable,
+  isVerifierOf,
+  nameList,
+  proposedByText,
+  verificationProgress,
+  verifiedByText,
+} from '../invoice/callbackRules';
 import { isContactSource, labelError, phoneError, retireReasonError, SOURCE_RULE, sourceError, sourceNoteError } from './contactInput';
 
 export const CONTACT_CONFLICT_MESSAGE =
@@ -36,12 +51,34 @@ export const CONTACT_CONFLICT_MESSAGE =
 const STATUS_ORDER: Readonly<Record<ContactStatus, number>> = { VERIFIED: 0, PENDING_VERIFICATION: 1, RETIRED: 2 };
 
 /**
- * Round 3 moves the server to two independent approver verifications per number. Until the view carries a
- * count, the console tolerates a number that stays PENDING_VERIFICATION after a successful verification: it
- * says so with this sentence, and keeps the approver who recorded the first one from trying again (the server
- * refuses that too, with its separation-of-duties message).
+ * How many approver verifications a number proposed for this supplier will need: what its numbers on file
+ * say (the server fixes the figure per number when it is proposed), or the default.
  */
-export const FIRST_OF_TWO_VERIFICATIONS = '1 of 2 verifications recorded - a second approver must verify independently.';
+export function expectedVerifications(supplier: { contacts: readonly Pick<CallbackContactView, 'verifications_required'>[] }): number {
+  const stated = supplier.contacts.map((contact) => contact.verifications_required).filter((required) => required > 0);
+  return stated.length > 0 ? Math.max(...stated) : DEFAULT_VERIFICATIONS_REQUIRED;
+}
+
+/** What this approver's signature will do for a pending number, from the view's count. */
+function verifyOutcome(contact: CallbackContactView): string {
+  const progress = verificationProgress(contact);
+  if (!progress || progress.remaining <= 1) {
+    return progress && progress.required > 1
+      ? `Yours is the last of the ${String(progress.required)} verifications it needs: once you sign, colleagues can use it to confirm bank details by phone.`
+      : 'Only then can colleagues use it to confirm bank details by phone.';
+  }
+  const after = progress.remaining - 1;
+  return `It needs ${String(progress.required)} verifications by different approvers and has ${String(progress.recorded)}: after yours, ${
+    after === 1 ? 'one more approver' : `${String(after)} more approvers`
+  } must verify it independently before colleagues can use it to confirm bank details by phone.`;
+}
+
+/** "two finance approvers who did not add it have each found it in an independent source and verified it" */
+function untilVerified(required: number): string {
+  return required === 1
+    ? 'a finance approver who did not add it has found it in an independent source and verified it'
+    : `${approversNeeded(required)} who did not add it have each found it in an independent source and verified it`;
+}
 
 /** Collects field errors without `undefined` entries (so `Object.keys` counts only real problems). */
 function errorsOf<K extends string>(entries: readonly (readonly [K, string | undefined])[]): Partial<Record<K, string>> {
@@ -86,12 +123,15 @@ export function ContactSourceField({ id, label, value, error, onChange, disabled
   );
 }
 
-function VerificationSignature({ contact, firstSigned = false }: { contact: CallbackContactView; firstSigned?: boolean }) {
+function VerificationSignature({ contact }: { contact: CallbackContactView }) {
   if (contact.verified_at === null) {
+    // While pending the server reports no validity (`signature_valid` is false): only how many have signed.
+    const progress = verificationProgress(contact);
+    const signed = progress && progress.recorded > 0 ? `${String(progress.recorded)} of ${String(progress.required)} signed` : 'Not signed yet';
     return (
       <span className="badge badge--neutral">
         <Icon name="circle" />
-        <span>{contact.status === 'RETIRED' ? 'Never verified' : firstSigned ? 'Second signature needed' : 'Not signed yet'}</span>
+        <span>{contact.status === 'RETIRED' ? 'Never verified' : signed}</span>
       </span>
     );
   }
@@ -121,10 +161,21 @@ function NumberSummary({ supplier, contact }: { supplier: SupplierDetail; contac
           ['Number (masked)', <span key="phone" className="mono">{contact.phone_masked}</span>],
           ['Proposed', `${formatDateTime(contact.proposed_at)} ${proposedByText(contact)}`.trim()],
           ["Proposer's source", sourceLabel(contact)],
+          ...(contact.status === 'PENDING_VERIFICATION' && verificationProgress(contact)
+            ? ([['Verifications so far', verificationsSoFar(contact)]] as const)
+            : []),
         ]}
       />
     </div>
   );
+}
+
+/** "1 of 2 - by Cara Singh", "0 of 2" */
+function verificationsSoFar(contact: CallbackContactView): string {
+  const progress = verificationProgress(contact);
+  if (!progress) return '';
+  const names = contactVerifiers(contact).map((person) => person.display_name);
+  return `${String(progress.recorded)} of ${String(progress.required)}${names.length > 0 ? ` - by ${nameList(names)}` : ''}`;
 }
 
 function ProposeContactDialog({ supplier, onDone, onClose }: Omit<DialogHandlers, 'onConflict'> & { supplier: SupplierDetail }) {
@@ -212,8 +263,8 @@ function ProposeContactDialog({ supplier, onDone, onClose }: Omit<DialogHandlers
           }}
         />
         <p className="field__hint">
-          <Icon name="clock" /> The number will be awaiting verification: nobody can use it for a call-back until a finance approver who
-          did not add it finds it in an independent source and verifies it.
+          <Icon name="clock" /> The number will be awaiting verification: nobody can use it for a call-back until{' '}
+          {untilVerified(expectedVerifications(supplier))}.
         </p>
         <div className="button-row">
           <button type="submit" className="button button--primary" disabled={busy}>
@@ -315,8 +366,7 @@ function VerifyContactDialog({ supplier, contact, onDone, onConflict, onClose }:
             <Icon name="key" /> What verifying does
           </p>
           <p>
-            Your personal signing key signs a statement that you found this number in the independent source you name; only then can
-            colleagues use it to confirm bank details by phone.
+            Your personal signing key signs a statement that you found this number in the independent source you name. {verifyOutcome(contact)}
           </p>
         </div>
         <StepUpFields idPrefix="verify" values={secrets} onChange={setSecrets} errors={errors} passwordRef={passwordRef} disabled={busy} />
@@ -368,13 +418,16 @@ function RetireContactDialog({ supplier, contact, onDone, onConflict, onClose }:
       </p>
       <Alert tone="warning" title="A retired number can no longer be dialled">
         <p>Call-backs already confirmed through it remain valid evidence.</p>
-        {lastUsable ? (
-          <p>
-            <strong>This is the only verified number for this supplier.</strong> Once it is retired, no call-back can be made for its
-            invoices until another number is verified.
-          </p>
-        ) : null}
       </Alert>
+      {lastUsable ? (
+        <Alert tone="danger" title="This is the supplier's last verified call-back number">
+          <p>
+            Once it is retired, no call-back can be made for this supplier: its invoices that are held for a call-back cannot proceed until{' '}
+            {approversNeeded(expectedVerifications(supplier))} have each verified a replacement number.
+          </p>
+          <p>Retiring it also raises a security alert for the security team, recorded in the audit log in your name.</p>
+        </Alert>
+      ) : null}
       <ErrorSummary errors={error ? [{ fieldId: 'retire-reason', message: error }] : []} />
       {failure ? <ErrorAlert error={failure} title="The number was not retired" /> : null}
       <form noValidate className="form" onSubmit={(event) => void submit(event)}>
@@ -393,7 +446,7 @@ function RetireContactDialog({ supplier, contact, onDone, onConflict, onClose }:
         <div className="button-row">
           <button type="submit" className="button button--danger" disabled={busy}>
             <Icon name="minus" />
-            <span>{busy ? 'Retiring…' : 'Retire number'}</span>
+            <span>{busy ? 'Retiring…' : lastUsable ? 'Retire the last verified number' : 'Retire number'}</span>
           </button>
           <button type="button" className="button button--secondary" onClick={onClose} disabled={busy}>
             Cancel
@@ -420,21 +473,20 @@ export function CallbackNumbers({
   canPropose: boolean;
   canVerify: boolean;
   canRetire: boolean;
-  onUpdated: (updated: SupplierDetail, message: string) => void;
+  /** `caution`: the change went through but needs attention (the last verified number was retired). */
+  onUpdated: (updated: SupplierDetail, message: string, caution?: boolean) => void;
   onConflict: () => void;
 }) {
   const [modal, setModal] = useState<Modal | null>(null);
-  // Numbers this user verified here that still await a second verification (memory only, this page).
-  const [firstOfTwo, setFirstOfTwo] = useState<ReadonlySet<string>>(() => new Set());
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusHeading = useFocusRequest(headingRef);
   const contacts = [...supplier.contacts].sort((a, b) => (lookup(STATUS_ORDER, a.status) ?? 3) - (lookup(STATUS_ORDER, b.status) ?? 3));
   const usable = supplier.contacts.filter(isDialable);
   const pending = supplier.contacts.filter((contact) => contact.status === 'PENDING_VERIFICATION');
 
-  const finish = (updated: SupplierDetail, message: string, moveFocus: boolean) => {
+  const finish = (updated: SupplierDetail, message: string, moveFocus: boolean, caution = false) => {
     setModal(null);
-    onUpdated(updated, message);
+    onUpdated(updated, message, caution);
     // The button that opened the dialog may be gone (a verified or retired row has no such action).
     if (moveFocus) focusHeading();
   };
@@ -469,9 +521,9 @@ export function CallbackNumbers({
         ) : null}
       </div>
       <p className="field__hint">
-        Only a verified number may be used to confirm bank details by phone. A number becomes verified once the required finance approvers
-        - none of whom added it - have each found the same number in an independent source and signed their verification. A retired number
-        can no longer be dialled.
+        Only a verified number may be used to confirm bank details by phone. A number becomes verified once{' '}
+        {approversNeeded(expectedVerifications(supplier))} - none of whom added it - have each found the same number in an independent source
+        and signed their verification. A retired number can no longer be dialled.
       </p>
       {usable.length === 0 ? (
         <Alert tone="warning" title="No verified call-back number">
@@ -506,11 +558,11 @@ export function CallbackNumbers({
                 const invalid = contact.status === 'VERIFIED' && contact.verified_at !== null && !contact.signature_valid;
                 const ownProposal = userId !== null && contact.proposed_by?.id === userId;
                 const pendingContact = contact.status === 'PENDING_VERIFICATION';
-                // A first verification shows either in this page's memory or, should the view ever carry it, as a
-                // verification on a number that is still pending.
-                const ownFirst = pendingContact && (firstOfTwo.has(contact.id) || (userId !== null && contact.verified_by?.id === userId));
-                const awaitingSecond = pendingContact && (ownFirst || contact.verified_at !== null);
-                const verifyBlocked = ownProposal || ownFirst;
+                // Separation of duties, from the view: neither the proposer nor anyone already in `verifiers`.
+                const alreadyVerifier = pendingContact && isVerifierOf(contact, userId);
+                const verifyBlocked = ownProposal || alreadyVerifier;
+                const progress = pendingContact ? verificationProgress(contact) : null;
+                const verifierNames = contactVerifiers(contact).map((person) => person.display_name);
                 const offerVerify = pendingContact && canVerify;
                 const offerRetire = contact.status !== 'RETIRED' && canRetire;
                 const noteId = `contact-note-${contact.id}`;
@@ -520,7 +572,7 @@ export function CallbackNumbers({
                     <td className="mono">{contact.phone_masked}</td>
                     <td>
                       <ContactStatusBadge status={contact.status} />
-                      {awaitingSecond ? <span className="cell-sub">{FIRST_OF_TWO_VERIFICATIONS}</span> : null}
+                      {progress ? <span className="cell-sub">{progress.text}</span> : null}
                     </td>
                     <td>{sourceLabel(contact)}</td>
                     <td>
@@ -533,6 +585,13 @@ export function CallbackNumbers({
                           {formatDateTime(contact.verified_at)}
                           {verifiedByText(contact) ? <span className="cell-sub">{verifiedByText(contact)}</span> : null}
                         </>
+                      ) : verifierNames.length > 0 ? (
+                        <>
+                          Not yet
+                          <span className="cell-sub">
+                            {contact.status === 'RETIRED' ? 'only' : 'so far'} by {nameList(verifierNames)}
+                          </span>
+                        </>
                       ) : (
                         <>
                           <span aria-hidden="true">–</span>
@@ -541,7 +600,7 @@ export function CallbackNumbers({
                       )}
                     </td>
                     <td>
-                      <VerificationSignature contact={contact} firstSigned={awaitingSecond} />
+                      <VerificationSignature contact={contact} />
                     </td>
                     <td>
                       {offerVerify || offerRetire ? (
@@ -577,13 +636,13 @@ export function CallbackNumbers({
                           You proposed this number, so a different finance approver must verify it.
                         </span>
                       ) : null}
-                      {offerVerify && !ownProposal && ownFirst ? (
+                      {offerVerify && !ownProposal && alreadyVerifier ? (
                         <span className="cell-sub" id={noteId}>
-                          You recorded the first verification, so a second finance approver must verify it independently.
+                          You have already verified this number, so another finance approver must verify it independently.
                         </span>
                       ) : null}
-                      {contact.status === 'PENDING_VERIFICATION' && !canVerify ? (
-                        <span className="cell-sub">A finance approver who did not add it must verify it.</span>
+                      {pendingContact && !canVerify ? (
+                        <span className="cell-sub">Only finance approvers who did not add it can verify it.</span>
                       ) : null}
                     </td>
                   </tr>
@@ -598,7 +657,7 @@ export function CallbackNumbers({
           supplier={supplier}
           onClose={close}
           onDone={(updated) => {
-            finish(updated, 'Call-back number added. Nobody can use it until a finance approver who did not add it verifies it.', false);
+            finish(updated, `Call-back number added. Nobody can use it until ${untilVerified(expectedVerifications(updated))}.`, false);
           }}
         />
       ) : null}
@@ -610,10 +669,11 @@ export function CallbackNumbers({
           onConflict={conflict}
           onDone={(updated) => {
             const after = updated.contacts.find((contact) => contact.id === modal.contact.id);
-            if (after?.status === 'PENDING_VERIFICATION') {
-              // Signed, but not yet usable: the row (and its now-blocked button, which keeps focus) stays.
-              setFirstOfTwo((current) => new Set(current).add(modal.contact.id));
-              finish(updated, `${FIRST_OF_TWO_VERIFICATIONS} ${modal.contact.label} cannot be used for call-backs until then.`, false);
+            const progress = after?.status === 'PENDING_VERIFICATION' ? verificationProgress(after) : null;
+            if (progress) {
+              // Signed, but the number is not usable yet: its row stays, with a button that is now unavailable
+              // to this approver (they are in `verifiers`) and keeps focus.
+              finish(updated, `Your verification is signed: ${progress.text}. ${modal.contact.label} cannot be used for call-backs until then.`, false);
               return;
             }
             finish(updated, `Call-back number verified and signed: ${modal.contact.label} can now be used for call-backs.`, true);
@@ -627,7 +687,15 @@ export function CallbackNumbers({
           onClose={close}
           onConflict={conflict}
           onDone={(updated) => {
-            finish(updated, `Call-back number retired: ${modal.contact.label} can no longer be dialled.`, true);
+            const lastGone = isDialable(modal.contact) && !updated.contacts.some(isDialable);
+            finish(
+              updated,
+              lastGone
+                ? `Call-back number retired: ${modal.contact.label} can no longer be dialled. It was this supplier's last verified number, so a security alert was raised and no call-back can be made until a replacement is verified.`
+                : `Call-back number retired: ${modal.contact.label} can no longer be dialled.`,
+              true,
+              lastGone,
+            );
           }}
         />
       ) : null}

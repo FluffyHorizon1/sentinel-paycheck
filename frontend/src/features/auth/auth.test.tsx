@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiError, setCsrfToken, setTransport } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { createMockServer } from '../../mocks/server';
+import { errorMessage } from '../../lib/errors';
 import { freshCode, IDS, MOCK_PASSWORD, renderApp } from '../../test/render';
 import { loginErrors } from './LoginPage';
 import { qrImageSource } from './MfaPage';
@@ -154,10 +155,19 @@ describe('sign-in: password then MFA', () => {
     expect(errors.INVALID_CREDENTIALS).toBe(errors.UNAUTHENTICATED);
   });
 
+  it('says to retry shortly when the server is busy with sign-ins (503), and that the attempt was not counted', () => {
+    const busy = new ApiError(503, 'SERVICE_BUSY', 'The service is busy. Please try again in a moment.', 'r-1', 3);
+    expect(errorMessage(busy, loginErrors(busy))).toBe(
+      'PayCheck is busy with other sign-ins right now, so yours was not checked and does not count as a failed attempt. Try again shortly - in 3 seconds.',
+    );
+    const noWait = new ApiError(503, 'SERVICE_BUSY', 'The service is busy. Please try again in a moment.', 'r-2');
+    expect(errorMessage(noWait, loginErrors(noWait))).toMatch(/does not count as a failed attempt\. Try again shortly\.$/);
+  });
+
   it('tells the user where a one-time recovery code goes, and that capitals and dashes do not matter', async () => {
     renderApp('/login');
     expect(await screen.findByLabelText('Password')).toHaveAccessibleDescription(
-      'If your administrator gave you a one-time recovery code, enter it here. Capitals, spaces and dashes in the code do not matter.',
+      'If your administrator gave you a one-time recovery code, enter it here. Capitals do not matter, and the dashes between its four groups can be left out or typed as spaces.',
     );
   });
 });
@@ -190,7 +200,7 @@ describe('after an authenticator reset: signing in with the one-time recovery co
     expect(screen.getByText(/signed in with a temporary password or a one-time recovery code/)).toBeInTheDocument();
     expect(screen.getByText(/a recovery code cannot be used for another sign-in/)).toBeInTheDocument();
     const current = screen.getByLabelText('Temporary password or recovery code');
-    expect(current).toHaveAccessibleDescription(/Capitals, spaces and dashes in a recovery code do not matter/);
+    expect(current).toHaveAccessibleDescription(/In a recovery code capitals do not matter, and the dashes between its groups can be left out or typed as spaces/);
 
     await user.type(current, code.replaceAll('-', ' '));
     await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
@@ -381,6 +391,39 @@ describe('administrator-set password: change before two-step verification', () =
     await waitFor(() => {
       expect(screen.getByLabelText('Temporary password or recovery code')).toHaveFocus();
     });
+  });
+
+  it('refuses a new password shaped like a recovery code before sending, and shows a server policy refusal on the new-password field', async () => {
+    const { user, server } = await signInAsNewStarter();
+    const next = screen.getByLabelText('New password');
+    expect(next).toHaveAccessibleDescription(/do not use something shaped like a recovery code \(four groups of five letters and digits\)/);
+    const submit = async (password: string) => {
+      await user.type(screen.getByLabelText('Temporary password or recovery code'), MOCK_PASSWORD);
+      await user.type(screen.getByLabelText('New password'), password);
+      await user.type(screen.getByLabelText('Confirm new password'), password);
+      await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    };
+
+    // Four groups of five letters and digits: refused here, as the server would (400), so nothing is sent.
+    await submit('harbr-light-coppr-ketls');
+    const local = await screen.findByRole('link', { name: /^Do not use four groups of five letters and digits: that is the form of a recovery code/ });
+    expect(local).toHaveAttribute('href', '#first-password-new');
+    expect(screen.getByText(/Password strength:/).closest('p')).toHaveTextContent('Looks like a recovery code');
+    expect(server.db.audit.some((event) => event.action === 'auth.password.change_failed')).toBe(false);
+
+    // A password only the server can refuse (its breached-password list): the policy's sentence goes on the field.
+    for (const label of ['Temporary password or recovery code', 'New password', 'Confirm new password']) await user.clear(screen.getByLabelText(label));
+    await submit('correct horse battery staple');
+    const refused = await screen.findByRole('link', { name: 'The password is too common or appears in lists of breached passwords.' });
+    expect(refused).toHaveAttribute('href', '#first-password-new');
+    const field = screen.getByLabelText('New password');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription(/The password is too common or appears in lists of breached passwords\./);
+    expect(screen.queryByText('The password was not changed')).not.toBeInTheDocument();
+    for (const label of ['Temporary password or recovery code', 'New password', 'Confirm new password']) {
+      expect(screen.getByLabelText(label)).toHaveValue('');
+    }
+    expect(server.db.users.find((u) => u.username === 'new.starter')?.password).toBe(MOCK_PASSWORD);
   });
 
   it('allows signing out from the password step', async () => {

@@ -22,7 +22,9 @@ export const FRIENDLY_MESSAGES: Readonly<Record<string, string>> = {
   METHOD_NOT_ALLOWED: 'This action is not available in this version of PayCheck. Reload the page; if it persists, contact support.',
   STATE_CONFLICT: CONFLICT_MESSAGE,
   PAYLOAD_TOO_LARGE: 'The file is too large. Documents can be up to 10 MiB and emails up to 2 MiB.',
-  UNSUPPORTED_MEDIA_TYPE: 'This file type is not supported. Upload a PDF, PNG or JPEG document and, optionally, the original .eml email.',
+  // Generic on purpose: besides a rejected upload (the upload page words that one itself), the server answers
+  // 415 for a multipart body on any other route - which the console never sends.
+  UNSUPPORTED_MEDIA_TYPE: 'PayCheck does not accept this kind of content here, so nothing was saved. Reload the page and try again; if it keeps happening, contact support.',
   DOCUMENT_ANALYSIS_FAILED: 'The document could not be analysed safely in the sandbox. It has been kept in quarantine.',
   ACCOUNT_LOCKED: 'This account is temporarily locked after repeated failed attempts. Try again later or contact your administrator.',
   INTEGRITY_FAILURE:

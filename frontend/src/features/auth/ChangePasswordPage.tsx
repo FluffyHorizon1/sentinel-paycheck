@@ -67,7 +67,7 @@ export function ChangePasswordPage() {
           labelledBy="page-heading"
           submitLabel="Save and continue"
           currentLabel="Temporary password or recovery code"
-          currentHint="The one you signed in with just now. Capitals, spaces and dashes in a recovery code do not matter."
+          currentHint="The one you signed in with just now. In a recovery code capitals do not matter, and the dashes between its groups can be left out or typed as spaces."
           errorOverrides={FORCED_CHANGE_ERRORS}
         />
       </SignInTimeLimit>

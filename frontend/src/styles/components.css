@@ -274,6 +274,7 @@
 }
 
 .strength--predictable .strength__fill,
+.strength--recovery-code-form .strength__fill,
 .strength--contains-context .strength__fill {
   fill: var(--color-danger);
 }

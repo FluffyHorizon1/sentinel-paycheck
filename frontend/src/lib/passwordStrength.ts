@@ -1,8 +1,9 @@
 /**
  * Advisory password check and strength meter (ASVS 2.1.8), mirroring the structural rules of the
  * server's NIST SP 800-63B rev. 4 policy in paycheck/auth/passwords.py: NFKC normalisation, length in
- * code points, no composition rules, no control characters, no trivially predictable structure and no
- * context words (service, organisation, the user's own names) - including inside leetspeak "cores".
+ * code points, no composition rules, no control characters, not the form of a recovery code (review round
+ * 3), no trivially predictable structure and no context words (service, organisation, the user's own
+ * names) - including inside leetspeak "cores".
  *
  * The server's breached-password blocklist is deliberately not shipped to the browser, and JavaScript has
  * no exact equivalent of Python's casefold(), so the server's answer is always authoritative: this module
@@ -27,7 +28,38 @@ const LEET_COMMON: Readonly<Record<string, string>> = { '0': 'o', '3': 'e', '4':
 const LEET_TO_I: Readonly<Record<string, string>> = { ...LEET_COMMON, '1': 'i' };
 const LEET_TO_L: Readonly<Record<string, string>> = { ...LEET_COMMON, '1': 'l' };
 
-export type StrengthLevel = 'too-short' | 'too-long' | 'invalid-character' | 'predictable' | 'contains-context' | 'fair' | 'strong' | 'very-strong';
+export type StrengthLevel =
+  | 'too-short'
+  | 'too-long'
+  | 'invalid-character'
+  | 'recovery-code-form'
+  | 'predictable'
+  | 'contains-context'
+  | 'fair'
+  | 'strong'
+  | 'very-strong';
+
+/**
+ * `_CODE_FORM` in paycheck/auth/recovery.py (checked by tests/contract/policy-drift.test.ts): four groups of
+ * five Crockford symbols - letters and digits, either case, never U - with nothing or any run of ASCII
+ * whitespace, "-", "_" or "." between the groups, and optional whitespace around.
+ */
+const RECOVERY_CODE_FORM = /^[ \t\n\r\f\v]*[0-9A-TV-Za-tv-z]{5}(?:[ \t\n\r\f\v_.-]*[0-9A-TV-Za-tv-z]{5}){3}[ \t\n\r\f\v]*$/;
+const RECOVERY_CODE_MAX_INPUT = 64;
+
+/**
+ * has_recovery_code_form() in paycheck/auth/passwords.py: whether the text - NFKC-normalised, as every
+ * password is before hashing - has the form of an administrator's recovery code. The server refuses such a
+ * password (400): sign-in attempts of this form are kept out of the account-wide failure budget so that a
+ * recovery code can always be redeemed, so no chosen password may be guessable through that path.
+ */
+export function hasRecoveryCodeForm(text: string): boolean {
+  const normalised = text.normalize('NFKC');
+  return Array.from(normalised).length <= RECOVERY_CODE_MAX_INPUT && RECOVERY_CODE_FORM.test(normalised);
+}
+
+export const RECOVERY_CODE_FORM_ADVICE =
+  'Do not use four groups of five letters and digits: that is the form of a recovery code. Make it longer or shorter, or use other characters.';
 
 export interface StrengthAssessment {
   level: StrengthLevel;
@@ -104,6 +136,9 @@ export function assessPassword(password: string, context: readonly (string | nul
   }
   if (/\p{Cc}/u.test(password)) {
     return { level: 'invalid-character', score: 0, label: 'Contains a control character', advice: 'Remove tabs, line breaks and other control characters.', acceptable: false };
+  }
+  if (hasRecoveryCodeForm(password)) {
+    return { level: 'recovery-code-form', score: 1, label: 'Looks like a recovery code', advice: RECOVERY_CODE_FORM_ADVICE, acceptable: false };
   }
   if (new Set(folded).size < 4 || isRepeatedUnit(folded) || isSequence(folded)) {
     return { level: 'predictable', score: 1, label: 'Predictable', advice: 'Avoid repeated or sequential characters.', acceptable: false };

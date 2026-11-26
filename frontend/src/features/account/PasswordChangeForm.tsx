@@ -6,6 +6,7 @@
  */
 import { useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
+import { isApiError } from '../../api/client';
 import type { SessionInfo } from '../../api/types';
 import { useSession } from '../../auth/session';
 import { useAnnounce } from '../../components/Announcer';
@@ -14,6 +15,15 @@ import { ErrorSummary, PasswordField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
 import { useFocusRequest } from '../../lib/hooks';
 import { assessPassword, codePointLength, MIN_PASSWORD_LENGTH } from '../../lib/passwordStrength';
+
+/**
+ * A `400 VALIDATION_ERROR` from `POST /auth/password` is always the password policy speaking about the new
+ * password (too common or breached - a list the browser never sees -, the form of a recovery code, ...): its
+ * sentence is shown on that field, like the checks made here before sending.
+ */
+function policyRefusal(reason: unknown): string | null {
+  return isApiError(reason) && reason.status === 400 && reason.code === 'VALIDATION_ERROR' && reason.message.trim() !== '' ? reason.message : null;
+}
 
 const PASSWORD_ERRORS: Readonly<Record<string, string>> = {
   INVALID_CREDENTIALS: 'The current password is not correct.',
@@ -115,8 +125,14 @@ export function PasswordChangeForm({
       announce('Password changed. Any other sessions for your account have been signed out.');
       onChanged?.(info);
     } catch (reason) {
-      setFailure(reason);
-      focusCurrent();
+      const refused = policyRefusal(reason);
+      if (refused !== null) {
+        // The error summary takes focus and links to the field, as for a problem found before sending.
+        setErrors({ next: refused });
+      } else {
+        setFailure(reason);
+        focusCurrent();
+      }
     } finally {
       setBusy(false);
     }
@@ -149,7 +165,7 @@ export function PasswordChangeForm({
       <PasswordField
         id={`${idPrefix}-new`}
         label="New password"
-        hint={`At least ${MIN_PASSWORD_LENGTH} characters. Symbols and numbers are not required: three or four unrelated words work well. Do not include your name, your username or PayCheck. This password also protects your approval signing key.`}
+        hint={`At least ${MIN_PASSWORD_LENGTH} characters. Symbols and numbers are not required: three or four unrelated words work well. Do not include your name, your username or PayCheck, and do not use something shaped like a recovery code (four groups of five letters and digits). This password also protects your approval signing key.`}
         autoComplete="new-password"
         value={next}
         error={errors.next}

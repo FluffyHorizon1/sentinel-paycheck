@@ -69,11 +69,16 @@ export interface MockContact {
   source_note: string;
   proposed_by_id: string | null;
   proposed_at: string;
+  /** The verifier whose signature completed the verification (null until then, and for an import). */
   verified_by_id: string | null;
   verified_at: string | null;
+  /** Every approver who has signed a verification, oldest first (empty for an import). */
+  verifier_ids: string[];
+  /** Distinct approver verifications the number needs: 2 by default, 0 for a historical import. */
+  verifications_required: number;
   verification_source: ContactSource | null;
   verification_note: string | null;
-  /** Whether the verification attestation re-verifies (false while pending, or after tampering). */
+  /** Whether the verification attestations re-verify (false while pending, or after tampering). */
   signature_valid: boolean;
   retired_at: string | null;
   retire_reason: string | null;
@@ -459,6 +464,8 @@ export function contactViewOf(contact: MockContact, users: readonly MockUser[]):
     verified_by: person(contact.verified_by_id),
     verified_at: contact.verified_at,
     signature_valid: contact.signature_valid,
+    verifiers: contact.verifier_ids.map(person).filter((found) => found !== null),
+    verifications_required: contact.verifications_required,
   };
 }
 
@@ -566,29 +573,38 @@ export function createDatabase(now = Date.now()): MockDatabase {
     bank: b,
   });
   /**
-   * Call-back numbers. A number is PENDING until an approver other than its proposer verifies it, RETIRED
-   * once retired; `tampered` stands for a verification attestation that no longer verifies. Who proposed and
-   * who verified each number is chosen so that the seeded call-backs respect separation of duties.
+   * Call-back numbers. A number is PENDING until two approvers other than its proposer have each verified it
+   * (review round 3, R3-1), RETIRED once retired; `tampered` stands for verification attestations that no
+   * longer verify. Who proposed and who verified each number is chosen so that the seeded call-backs respect
+   * separation of duties: the approver named as `verifier` completed the verification, and Rita - who takes
+   * no part in any seeded call-back - gave the other one.
    */
   interface NumberSpec {
     source: ContactViewSource;
     proposer: MockUser | null;
     proposedDaysAgo: number;
-    /** An approver, or 'import' for a historical-import number attested by the import key (`verified_by` null). */
+    /** The approver who completed the verification, or 'import' for a historical-import number (no verifiers). */
     verifier?: MockUser | 'import';
     verifiedDaysAgo?: number;
+    /** A number still pending: the approvers who have verified it so far (fewer than it needs). */
+    verifiedSoFar?: readonly MockUser[];
     tampered?: boolean;
     retiredDaysAgo?: number;
   }
+  const rita = byId(U.rita);
   const callbackNumber = (id: string, label: string, phone: string, spec: NumberSpec): MockContact => {
     const verified = spec.verifier !== undefined;
     const retired = spec.retiredDaysAgo !== undefined;
+    const imported = spec.source === 'HISTORICAL_IMPORT';
+    const verifierIds =
+      spec.verifier === undefined ? (spec.verifiedSoFar ?? []).map((u) => u.id) : spec.verifier === 'import' ? [] : [rita.id, spec.verifier.id];
     return {
       id, label, phone,
       status: retired ? 'RETIRED' : verified ? 'VERIFIED' : 'PENDING_VERIFICATION',
       source: spec.source, source_note: 'Seed data',
       proposed_by_id: spec.proposer?.id ?? null, proposed_at: isoDaysAgo(now, spec.proposedDaysAgo),
       verified_by_id: spec.verifier === undefined || spec.verifier === 'import' ? null : spec.verifier.id,
+      verifier_ids: verifierIds, verifications_required: imported ? 0 : 2,
       verified_at: verified ? isoDaysAgo(now, spec.verifiedDaysAgo ?? spec.proposedDaysAgo) : null,
       verification_source: verified ? 'SIGNED_CONTRACT' : null, verification_note: verified ? 'Seed data' : null,
       signature_valid: verified && spec.tampered !== true,
@@ -634,13 +650,14 @@ export function createDatabase(now = Date.now()): MockDatabase {
       ],
     },
     {
-      // Every state of a call-back number: verified, pending (one proposed by Amy, one by Ben), retired, and a
-      // verified number whose verification signature no longer verifies.
+      // Every state of a call-back number: verified, pending (one proposed by Amy with 1 of 2 verifications, one
+      // by Ben with none), retired, and a verified number whose verification signatures no longer verify.
       id: S.kestrel, legal_name: 'Kestrel IT Consulting Ltd', trading_name: 'Kestrel IT', domains: ['kestrel-it.co.uk'], vat_number: 'GB271828182',
       companies_house_number: 'SC612345', is_sole_trader: false, status: 'ACTIVE', created_by_id: ben.id,
       contacts: [
         contact('Service desk', '+441632960555', { source: 'SIGNED_CONTRACT', proposer: ben, proposedDaysAgo: 521, verifier: cara, verifiedDaysAgo: 520 }),
-        added('Accounts receivable', '+441632960577', { source: 'OFFICIAL_WEBSITE', proposer: amy, proposedDaysAgo: 2 }),
+        // One of its two verifications is recorded (Cara's): Ben can complete it, Cara cannot verify it again.
+        added('Accounts receivable', '+441632960577', { source: 'OFFICIAL_WEBSITE', proposer: amy, proposedDaysAgo: 2, verifiedSoFar: [cara] }),
         added('Billing manager (mobile)', '+447700900588', { source: 'PRIOR_VERIFIED_CORRESPONDENCE', proposer: ben, proposedDaysAgo: 1 }),
         added('Old service desk', '+441632960500', { source: 'SIGNED_CONTRACT', proposer: ben, proposedDaysAgo: 900, verifier: cara, verifiedDaysAgo: 899, retiredDaysAgo: 521 }),
         added('Out-of-hours line', '+441632960599', { source: 'OTHER', proposer: dan, proposedDaysAgo: 30, verifier: cara, verifiedDaysAgo: 29, tampered: true }),
