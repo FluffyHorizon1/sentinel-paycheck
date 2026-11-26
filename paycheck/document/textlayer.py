@@ -114,7 +114,20 @@ STANDARD_TEXT_FONTS: Final = frozenset({
 })
 
 
-def glyphs_vouched(font: Any) -> bool:
+def _embeds_program(spec: Any) -> bool:
+    """Whether a font dictionary's own ``/FontDescriptor`` carries a font program (unknown counts as yes)."""
+    from pdfminer.pdftypes import resolve1
+
+    try:
+        descriptor = resolve1(spec.get("FontDescriptor")) if isinstance(spec, dict) else None
+    except Exception:  # hostile input: what cannot be resolved cannot be vouched for
+        return True
+    if descriptor is None:
+        return False
+    return not isinstance(descriptor, dict) or any(key in descriptor for key in ("FontFile", "FontFile2", "FontFile3"))
+
+
+def glyphs_vouched(font: Any, spec: Any = None) -> bool:
     """Whether the glyphs ``font`` draws are the characters the text layer reports for them (review finding R3-2).
 
     True only for a non-embedded standard Type 1 text font: PDFium draws it with its own built-in glyphs, chosen by
@@ -122,11 +135,14 @@ def glyphs_vouched(font: Any) -> bool:
     ``/ToUnicode`` map says otherwise, so every entry of one must agree with the encoding. Any embedded font program
     (its glyph shapes are the document's: a "0" can be drawn for "A"), a Type 3 font (glyphs are content streams), a
     CID or TrueType font, or a disagreeing ToUnicode map cannot be vouched for.
+
+    Embedding is judged on the document's own font dictionary ``spec``: for a standard name pdfminer replaces the
+    descriptor with its built-in metrics, but PDFium draws the embedded program (a "Helvetica" can carry any glyphs).
     """
-    if type(font).__name__ != "PDFType1Font" or getattr(font, "fontname", None) not in STANDARD_TEXT_FONTS:
-        return False  # PDFTrueTypeFont subclasses PDFType1Font: the exact type is checked
-    descriptor = getattr(font, "descriptor", None) or {}
-    if not isinstance(descriptor, dict) or any(key in descriptor for key in ("FontFile", "FontFile2", "FontFile3")):
+    if type(font).__name__ != "PDFType1Font" or getattr(font, "basefont", None) not in STANDARD_TEXT_FONTS:
+        return False  # PDFTrueTypeFont subclasses PDFType1Font, so the exact type is checked; the document's own
+        # name is (pdfminer reports "Arial" as "Helvetica", but PDFium substitutes for it by other rules)
+    if spec is None or _embeds_program(spec):
         return False
     unicode_map = getattr(font, "unicode_map", None)
     if unicode_map is None:
@@ -356,7 +372,7 @@ def _record_fonts(rsrcmgr: Any) -> dict[str, bool]:
     def recording(objid: Any, spec: Any) -> Any:
         font = load(objid, spec)
         name = str(getattr(font, "fontname", ""))
-        vouched[name] = vouched.get(name, True) and glyphs_vouched(font)
+        vouched[name] = vouched.get(name, True) and glyphs_vouched(font, spec)
         return font
 
     rsrcmgr.get_font = recording

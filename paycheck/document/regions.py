@@ -131,17 +131,24 @@ def _span_region(line: Line, start: int, end: int, kind: RegionKind) -> Region |
 
 
 def _scans(line: Line, sort_code_rows: Sequence[float]) -> Iterator[Region]:
-    """Unlabelled confidential values on one line (beyond the extractor's own bounded fallback scans)."""
+    """Unlabelled confidential values on one line (beyond the extractor's own bounded fallback scans).
+
+    Digits are matched on the line *as a reader takes it*: letters that look like digits inside mostly-digit tokens
+    ("4O-44-55" with a letter O) count as digits (:func:`~paycheck.document.values.repair_digits`, which maps one
+    character to one, so spans are kept), and IBANs are matched with the OCR repairs that MOD 97-10 must confirm.
+    A typo, or a font that draws "0" for "O", must not leave a sort code readable (review finding R3-2).
+    """
     text = line.text
+    digits = " ".join(vp.repair_digits(token) for token in text.split(" "))
     found: list[Region | None] = []
-    for parsed in vp.scan_ibans(text, ocr=line.source == "ocr", limit=SCAN_LIMIT):
+    for parsed in vp.scan_ibans(text, ocr=True, limit=SCAN_LIMIT):
         found.append(_span_region(line, parsed.start, parsed.end, "iban"))
-    sort_codes = vp.scan_sort_codes(text, limit=SCAN_LIMIT)
+    sort_codes = vp.scan_sort_codes(digits, limit=SCAN_LIMIT)
     for parsed in sort_codes:
         found.append(_span_region(line, parsed.start, parsed.end, "sort_code"))
     if sort_codes or any(line.top <= row <= line.bottom for row in sort_code_rows):
         # "20-00-00 12345678": an account number printed beside a sort code needs no label to be one
-        for match in list(_ACCOUNT_TOKEN.finditer(text))[:SCAN_LIMIT]:
+        for match in list(_ACCOUNT_TOKEN.finditer(digits))[:SCAN_LIMIT]:
             found.append(_span_region(line, match.start(1), match.end(1), "account_number"))
     for parsed in vp.scan_emails(text, limit=SCAN_LIMIT):
         found.append(_span_region(line, parsed.start, parsed.end, "email"))

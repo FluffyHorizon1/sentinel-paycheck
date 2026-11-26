@@ -59,7 +59,10 @@ REGION_OCR_RESERVE_S: Final = 2.0  # worker budget kept for extraction and previ
 # --- glyph shapes against the text layer (review finding R3-2) ------------------------------------------------------
 # paycheck.document.glyphs: lines drawn by fonts whose glyph shapes cannot be vouched for are read back.
 GLYPH_CHECK_DPI: Final = 120  # detection: digits stay digit-shaped (23/24 bank/total digit runs exact on a sample)
-GLYPH_CHECK_MAX_PIXELS: Final = 3_000_000  # lines read per document at that DPI (~4-6 A4 pages); the rest is reported
+# Lines read per document at that DPI. Measured ~1.4 s of tesseract per MP: a typical invoice page is 0.27 MP (+0.5 s),
+# a dense full-width page 1.04 MP. 0.6 MP covers two invoice pages and keeps the worst case under 2 s end to end;
+# pages beyond it are reported as drawn-content-not-read.
+GLYPH_CHECK_MAX_PIXELS: Final = 600_000
 
 # --- static triage ------------------------------------------------------------------------------------------------
 TRIAGE_MAX_OBJECTS: Final = 10_000

@@ -22,8 +22,8 @@ from paycheck.export.service import create_batch
 from paycheck.ingest.service import ingest_invoice
 from paycheck.ledger import repository as repo
 from paycheck.policy import approvals, callbacks, contacts, suppliers
+from paycheck.policy.acknowledgements import stage2_acknowledgements
 from paycheck.policy.activation import activation_problems
-from paycheck.policy.assessment import required_acknowledgements
 from paycheck.policy.contact_statement import build_contact_statement, contact_problems, contact_terms
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
@@ -62,6 +62,11 @@ def mallory(core):
     return create_user(core, "clerk.mallory", Role.FINANCE_CLERK)
 
 
+@pytest.fixture
+def approver3(core):
+    return create_user(core, "approver.cai", Role.FINANCE_APPROVER)
+
+
 # ------------------------------------------------------------------------------------------------------------ helpers
 def _inv(workflow, public_id):
     with workflow.database.connection() as conn:
@@ -91,7 +96,7 @@ def _call_back(workflow, user, invoice_id, contact_id, clock, *, outcome=Callbac
 def _sign(workflow, user, invoice_id, clock, stage, *, decision=ApprovalDecision.APPROVE):
     invoice = _inv(workflow, invoice_id)
     with workflow.database.connection() as conn:
-        acknowledged = required_acknowledgements(conn, invoice.current_assessment_id) if stage == 2 else []
+        acknowledged = stage2_acknowledgements(conn, workflow, invoice) if stage == 2 else []
     approvals.approve(workflow, user.principal(), invoice_id, stage=stage, decision=decision, password=user.password,
                       totp_code=user.next_totp(clock), acknowledged=acknowledged, comment=None,
                       state_version=invoice.state_version)
@@ -101,6 +106,12 @@ def _pay_all(workflow, user, clock, ids=()):
     return create_batch(workflow, user.principal(), invoice_ids=list(ids),
                         payment_date=clock.now().date() + timedelta(days=1), password=user.password,
                         totp_code=user.next_totp(clock))
+
+
+def _verify(workflow, verifier, supplier, number, clock, note="Directory listing"):
+    contacts.verify_contact(workflow, verifier.principal(), supplier.public_id, number.public_id,
+                            source="PUBLIC_DIRECTORY", source_note=note, password=verifier.password,
+                            totp_code=verifier.next_totp(clock))
 
 
 def _ghost_supplier(workflow, creator, activator, clock):
@@ -159,16 +170,20 @@ def test_n3_one_clerk_cannot_pay_a_ghost_supplier_through_deceived_colleagues(wo
     assert _inv(workflow, upload.invoice_public_id).state is InvoiceState.HELD
 
 
-def test_n3_minimum_people_stays_four(workflow, mallory, clerk2, clerk3, approver2, clock):
-    """The minimum-people argument (ADR-011): with role overlap, paying a new supplier still needs four distinct
-    people - the maker (creator, proposer of number and mandate, uploader, stage 1), an approver (activates the mandate,
-    verifies the number, stage 2) and two confirmers. Every cheaper overlap is refused."""
+def test_n3_minimum_people_is_five_for_a_new_number(workflow, mallory, clerk2, clerk3, approver2, approver3, clock):
+    """The minimum-people argument (ADR-011, round 3): with every overlap the rules permit, paying through a newly
+    added call-back number needs five distinct people - the maker (creator, proposer of number and mandate, uploader,
+    stage 1), an approver who activates the mandate, verifies the number and gives stage 2, a second approver who
+    verifies the number, and two confirmers. Every cheaper overlap is refused."""
     supplier, number = _ghost_supplier(workflow, mallory, approver2, clock)
-    contacts.verify_contact(workflow, approver2.principal(), supplier.public_id, number.public_id,
-                            source="PUBLIC_DIRECTORY", source_note="Directory listing (deceived)",
-                            password=approver2.password, totp_code=approver2.next_totp(clock))
+    _verify(workflow, approver2, supplier, number, clock, "Directory listing (deceived)")
+    with pytest.raises(SeparationOfDutiesViolation):  # one approver cannot give both verifications
+        _verify(workflow, approver2, supplier, number, clock)
+    assert _events(workflow, "supplier.contact.verification_denied")[-1]["reason"] == "repeat_verifier"
+    _verify(workflow, approver3, supplier, number, clock, "Companies House filing (deceived)")
     invoice_id = _ghost_invoice(workflow, mallory).invoice_public_id
-    for overlap, reason in ((mallory, "uploader"), (approver2, "number_proposer_or_verifier")):
+    for overlap, reason in ((mallory, "uploader"), (approver2, "number_proposer_or_verifier"),
+                            (approver3, "number_proposer_or_verifier")):
         with pytest.raises(SeparationOfDutiesViolation):
             _call_back(workflow, overlap, invoice_id, number.public_id, clock)
         assert _events(workflow, "callback.denied")[-1]["reason"] == reason
@@ -179,28 +194,28 @@ def test_n3_minimum_people_stays_four(workflow, mallory, clerk2, clerk3, approve
     _sign(workflow, mallory, invoice_id, clock, 1)
     with pytest.raises(SeparationOfDutiesViolation):  # a confirmer cannot be the checker (and a clerk cannot sign 2)
         _sign(workflow, clerk2, invoice_id, clock, 2)
-    _sign(workflow, approver2, invoice_id, clock, 2)  # the verifier may check: it confirmed nothing
+    _sign(workflow, approver2, invoice_id, clock, 2)  # a verifier may check: it confirmed nothing (no exclusion, ADR-011)
     assert _inv(workflow, invoice_id).state is InvoiceState.AUTHORISED
     with workflow.database.connection() as conn:
         actors = {r["actor_user_id"] for r in fetch_all(
             conn, "SELECT actor_user_id FROM audit_event WHERE actor_user_id IS NOT NULL AND action IN "
                   "('supplier.created', 'supplier.contact.verified', 'mandate.activated', 'callback.recorded', "
                   "'approval.signed', 'invoice.uploaded')")}
-    assert actors == {mallory.user_id, approver2.user_id, clerk2.user_id, clerk3.user_id}
+    assert actors == {mallory.user_id, approver2.user_id, approver3.user_id, clerk2.user_id, clerk3.user_id}
 
 
 def test_n3_the_supplier_creator_the_number_proposer_and_the_payee_proposer_never_confirm(
-        workflow, db, owner_conn, keyring, mallory, clerk, clerk2, clerk3, approver, approver2, clock):
+        workflow, db, owner_conn, keyring, mallory, clerk, clerk2, clerk3, approver, approver2, approver3, clock):
     supplier, number = _ghost_supplier(workflow, mallory, approver, clock)
-    contacts.verify_contact(workflow, approver2.principal(), supplier.public_id, number.public_id,
-                            source="PUBLIC_DIRECTORY", source_note="Directory listing",
-                            password=approver2.password, totp_code=approver2.next_totp(clock))
+    _verify(workflow, approver2, supplier, number, clock)
+    _verify(workflow, approver3, supplier, number, clock)
     ghost_invoice = _ghost_invoice(workflow, clerk2).invoice_public_id  # uploaded by someone else this time
     with pytest.raises(SeparationOfDutiesViolation):
         _call_back(workflow, mallory, ghost_invoice, number.public_id, clock)
     assert _events(workflow, "callback.denied")[-1]["reason"] == "supplier_creator"
     ledger = seed_supplier(db, owner_conn, keyring, history=monthly_history(clock.now(), 6))
-    extra = add_verified_number(workflow, ledger.public_id, clerk3, approver2, clock, phone="+441632960303")
+    extra = add_verified_number(workflow, ledger.public_id, clerk3, (approver2, approver3), clock,
+                                phone="+441632960303")
     suppliers.propose_mandate(workflow, clerk.principal(), ledger.public_id, MandateProposalRequest(
         sort_code="20-11-33", account_number="44556677", account_name=ACME["account_name"],
         evidence="Bank letter on headed paper"))
@@ -213,7 +228,8 @@ def test_n3_the_supplier_creator_the_number_proposer_and_the_payee_proposer_neve
         sort_code="201133", account_number="44556677", invoice_number="ASH-8800", seed=88)).invoice_public_id
     for user, contact_id, reason in ((clerk, ledger.contact_public_id, "mandate_proposer"),
                                      (clerk3, extra, "number_proposer_or_verifier"),
-                                     (approver2, extra, "number_proposer_or_verifier")):
+                                     (approver2, extra, "number_proposer_or_verifier"),  # the first verifier too
+                                     (approver3, extra, "number_proposer_or_verifier")):
         with pytest.raises(SeparationOfDutiesViolation):
             _call_back(workflow, user, invoice_id, contact_id, clock)
         assert _events(workflow, "callback.denied")[-1]["reason"] == reason
@@ -223,37 +239,43 @@ def test_n3_the_supplier_creator_the_number_proposer_and_the_payee_proposer_neve
     assert [c.signature_valid and c.number_valid for c in counted] == [True]
 
 
-@pytest.mark.parametrize("plant", ["forged_record", "no_record"])
+@pytest.mark.parametrize("plant", ["forged_pair", "forged_single", "no_record"])
 def test_n3_a_number_planted_in_the_database_is_unusable(plant, workflow, db, database, owner_conn, keyring, clerk,
-                                                         clerk2, approver, clock):
+                                                         clerk2, approver, approver2, clock):
     """With the application's database credentials an attacker can write a "VERIFIED" number for a real supplier
-    (pending row, verification record with a garbage signature, verified_at) - the database cannot check Ed25519.
-    The workflow re-verifies the attestation: the number is shown signature_valid false, never revealed, refused for
-    a call-back (with an alert) and its forged confirmations never count. A row from before migration 0014 (or
-    planted with triggers off) that is VERIFIED without any record is refused the same way."""
+    (pending row, verification records with garbage signatures by two real approvers, verified_at) - the database
+    cannot check Ed25519. Or one record only, the row claiming it needs one (``verifications_required`` is the
+    inserter's to choose; the configured minimum is not). The workflow re-verifies: the number is shown
+    signature_valid false, never revealed, refused for a call-back (with an alert) and its forged confirmations never
+    count. A row from before migration 0014 (or planted with triggers off) VERIFIED without any record likewise."""
     ledger = seed_supplier(db, owner_conn, keyring, history=monthly_history(clock.now(), 6))
     upload = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(
         sort_code=FRAUD_BANK["sort_code"], account_number=FRAUD_BANK["account_number"], invoice_number="ASH-5150"))
     assert upload.state is InvoiceState.HELD
     with _app(database) as app:
         planted = app.execute(
-            "INSERT INTO supplier_contact (supplier_id, label, phone_ct, phone_bidx, source, source_note_ct, proposed_by) "
-            "VALUES (%s, 'Accounts (new)', %s, %s, 'OTHER', %s, %s) RETURNING contact_id, public_id::text AS id",
-            (ledger.supplier_id, os.urandom(60), os.urandom(32), os.urandom(60), clerk2.user_id)).fetchone()
-        now = clock.now()
-        if plant == "forged_record":
+            "INSERT INTO supplier_contact (supplier_id, label, phone_ct, phone_bidx, source, source_note_ct, proposed_by, "
+            "verifications_required) VALUES (%s, 'Accounts (new)', %s, %s, 'OTHER', %s, %s, %s) "
+            "RETURNING contact_id, public_id::text AS id",
+            (ledger.supplier_id, os.urandom(60), os.urandom(32), os.urandom(60), clerk2.user_id,
+             1 if plant == "forged_single" else 2)).fetchone()
+        if plant != "no_record":
             row = repo.contact_by_id(app, planted["contact_id"])
-            statement = build_contact_statement(contact_terms(
-                app, row, verified_source="PUBLIC_DIRECTORY", verified_note_ct=None, verifier=approver.public_id,
-                verified_at=now, nonce=new_nonce()))
-            key = app.execute("SELECT signing_key_id FROM user_signing_key WHERE user_id = %s AND revoked_at IS NULL",
-                              (approver.user_id,)).fetchone()["signing_key_id"]
-            app.execute("INSERT INTO contact_verification (contact_id, verifier_id, signing_key_id, source, source_note_ct, "
-                        "statement, statement_sha256, signature, verified_at) VALUES (%s, %s, %s, 'PUBLIC_DIRECTORY', %s, "
-                        "%s, %s, %s, %s)", (row.contact_id, approver.user_id, key, os.urandom(60), statement,
-                                            hashlib.sha256(statement).digest(), os.urandom(64), now))
+            signers = (approver,) if plant == "forged_single" else (approver, approver2)
+            for offset, signer in enumerate(signers):
+                at = clock.now() + timedelta(seconds=offset)
+                statement = build_contact_statement(contact_terms(
+                    app, row, verified_source="PUBLIC_DIRECTORY", verified_note_ct=None, verifier=signer.public_id,
+                    verified_at=at, nonce=new_nonce()))
+                key = app.execute("SELECT signing_key_id FROM user_signing_key WHERE user_id = %s "
+                                  "AND revoked_at IS NULL", (signer.user_id,)).fetchone()["signing_key_id"]
+                app.execute("INSERT INTO contact_verification (contact_id, verifier_id, signing_key_id, source, "
+                            "source_note_ct, statement, statement_sha256, signature, verified_at) VALUES (%s, %s, %s, "
+                            "'PUBLIC_DIRECTORY', %s, %s, %s, %s, %s)",
+                            (row.contact_id, signer.user_id, key, os.urandom(60), statement,
+                             hashlib.sha256(statement).digest(), os.urandom(64), at))
             app.execute("UPDATE supplier_contact SET verified_at = %s, verified_by = %s WHERE contact_id = %s",
-                        (now, approver.user_id, row.contact_id))
+                        (at, signers[-1].user_id, row.contact_id))
     if plant == "no_record":
         owner_conn.execute("ALTER TABLE supplier_contact DISABLE TRIGGER supplier_contact_guard")
         try:
@@ -263,7 +285,10 @@ def test_n3_a_number_planted_in_the_database_is_unusable(plant, workflow, db, da
             owner_conn.execute("ALTER TABLE supplier_contact ENABLE TRIGGER supplier_contact_guard")
     with db.connection() as conn:
         number = repo.contact_by_id(conn, planted["contact_id"])
-        assert number.status == "VERIFIED" and contact_problems(conn, workflow, number)
+        problems = contact_problems(conn, workflow, number)
+        assert number.status == "VERIFIED" and problems
+        if plant == "forged_single":
+            assert "contact_verifications_missing" in problems  # the row's "needs 1" does not lower the minimum
         invoice = _inv(workflow, upload.invoice_public_id)
         detail = invoice_detail(conn, workflow, clerk2.principal(), invoice)
         revealed, _ = reveal_view(conn, workflow, invoice, purpose="callback")

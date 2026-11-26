@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 
+from paycheck.contracts import Role
 from paycheck.db.repositories import fetch_all
 from paycheck.policy.context import WorkflowContext
 from tests.workflow.workflow_kit import SHARED_ANALYSER, invoice_pdf, monthly_history, seed_supplier
@@ -54,19 +55,20 @@ def _export(client, user, clock, ids=()):
                                              "totp_code": user.next_totp(clock)})
 
 
-def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, clerk2, approver, approver2, clock):
+def test_hostile_payee_name_is_neutralised_in_the_csv(login, clerk, clerk2, approver, approver2, users, clock):
     clerk_client, approver_client = login(clerk), login(approver)
     supplier = clerk_client.post("/api/suppliers", json={
         "legal_name": "Gannet Logistics Ltd", "vat_number": "GB123456782", "domains": ["gannet-logistics.co.uk"],
         "callback_label": "Accounts", "callback_phone": "0113 496 0456", "callback_source": "SIGNED_CONTRACT",
         "callback_source_note": "Signed framework agreement, signature page"}).json()
-    # N3: the clerk's number is usable only once another approver verified it independently (approver2 - the
-    # checker, who is never a confirmer anyway; the verifier may not confirm through the number).
-    verified = login(approver2).post(
-        f"/api/suppliers/{supplier['id']}/contacts/{supplier['contacts'][0]['id']}/verify",
-        json={"source": "OFFICIAL_WEBSITE", "source_note": "Contact page of gannet-logistics.co.uk",
-              "password": approver2.password, "totp_code": approver2.next_totp(clock)})
-    assert verified.status_code == 200, verified.text
+    # N3 / R3-1: the clerk's number is usable only once two other approvers verified it independently - approver2 (the
+    # checker, who is never a confirmer anyway) and approver3; a verifier may not confirm through the number.
+    for verifier in (approver2, users.create("approver.cai", Role.FINANCE_APPROVER)):
+        verified = login(verifier).post(
+            f"/api/suppliers/{supplier['id']}/contacts/{supplier['contacts'][0]['id']}/verify",
+            json={"source": "OFFICIAL_WEBSITE", "source_note": "Contact page of gannet-logistics.co.uk",
+                  "password": verifier.password, "totp_code": verifier.next_totp(clock)})
+        assert verified.status_code == 200, verified.text
     proposal = clerk_client.post(f"/api/suppliers/{supplier['id']}/mandates", json={
         "sort_code": "40-11-22", "account_number": "12345678", "account_name": '=HYPERLINK("https://evil.example/x","pay")',
         "evidence": "Bank letter received and checked by phone"}).json()

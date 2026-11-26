@@ -16,8 +16,12 @@ from paycheck.document import analyse_document, ocr
 
 from .factory import (
     BANK_IMAGE_LINES,
+    DIGIT_GLYPHS,
+    embedded_invoice,
+    font_invoice,
     image_invoice,
     logo_image,
+    lying_font,
     make_spec,
     plain_invoice,
     rasterise,
@@ -73,6 +77,31 @@ def test_drawn_content_end_to_end_latency(doc_settings, record_property, variant
     median = statistics.median(samples)
     record_property(f"drawn_{variant}_e2e_median_s", round(median, 3))
     print(f"\n{variant} end-to-end (sandbox, region detection + OCR): median {median:.2f}s, max {max(samples):.2f}s")
+    assert median < 3 * TARGET_S
+
+
+@pytest.mark.skipif(not ocr.available(), reason="tesseract not installed")
+@pytest.mark.parametrize("variant", ["embedded-fonts", "lying-font"])
+def test_glyph_check_end_to_end_latency(doc_settings, record_property, variant: str) -> None:
+    """Glyphs of fonts that cannot be vouched for are read back (finding R3-2). ``embedded-fonts`` is the real-world
+    cost: a full invoice set in an embedded font, every line read at 120 DPI in one tesseract run. ``lying-font``
+    adds the confirming reads and the page's re-read from its rendering. Invoices in the standard fonts are not read
+    at all (test_document_glyphs.test_standard_fonts_are_vouched_for_without_reading)."""
+    pytest.importorskip("fontTools")
+    if variant == "embedded-fonts":
+        pdf = embedded_invoice(make_spec(11, include_all=True))
+    else:
+        font = lying_font("LettersAsDigits", {chr(ord("A") + i): DIGIT_GLYPHS[i] for i in range(10)})
+        pdf = font_invoice(font, (("Payment details:", "EA-EE-FF   BBCCDDEE"),))
+    analyse_document(pdf, settings=doc_settings)  # warm-up
+    samples = []
+    for _ in range(3):
+        started = time.monotonic()
+        analyse_document(pdf, settings=doc_settings)
+        samples.append(time.monotonic() - started)
+    median = statistics.median(samples)
+    record_property(f"glyphs_{variant}_e2e_median_s", round(median, 3))
+    print(f"\n{variant} end-to-end (sandbox, glyph check): median {median:.2f}s, max {max(samples):.2f}s")
     assert median < 3 * TARGET_S
 
 

@@ -94,7 +94,7 @@ def test_bank_details_of_another_supplier_are_refused(login, clerk, db, owner_co
 
 # ------------------------------------------------------------------------------------- call-back numbers (round 2, N3)
 CONTACT_KEYS = {"id", "label", "phone_masked", "status", "source", "proposed_by", "proposed_at", "verified_by",
-                "verified_at", "signature_valid"}
+                "verified_at", "signature_valid", "verifiers", "verifications_required"}
 
 
 def _audit(db, action):
@@ -113,6 +113,7 @@ def test_call_back_numbers_are_proposed_pending_and_verified_independently(login
     assert first["status"] == "PENDING_VERIFICATION" and first["source"] == "SIGNED_CONTRACT"
     assert first["proposed_by"]["id"] == clerk.public_id and first["verified_by"] is None
     assert first["verified_at"] is None and first["signature_valid"] is False
+    assert first["verifiers"] == [] and first["verifications_required"] == 2  # round 3: two independent verifiers
     base = f"/api/suppliers/{supplier['id']}/contacts"
     verify = {"source": "OFFICIAL_WEBSITE", "source_note": "Contact page of kittiwake-catering.co.uk"}
 
@@ -130,18 +131,31 @@ def test_call_back_numbers_are_proposed_pending_and_verified_independently(login
     assert own.status_code == 403 and own.json()["error"]["code"] == "SEPARATION_OF_DUTIES"
     assert _audit(db, "supplier.contact.verification_denied") == [{"contact_id": mine["id"], "reason": "proposer"}]
 
-    # The approver verifies the clerk's number with step-up (the refused attempt did not burn the code).
-    done = approver_client.post(f"{base}/{first['id']}/verify", json={**verify, "password": approver.password,
+    # The approver verifies the clerk's number with step-up (the refused attempt did not burn the code): one of two.
+    half = approver_client.post(f"{base}/{first['id']}/verify", json={**verify, "password": approver.password,
                                                                       "totp_code": code})
-    assert done.status_code == 200, done.text
-    view = next(c for c in done.json()["contacts"] if c["id"] == first["id"])
+    assert half.status_code == 200, half.text
+    view = next(c for c in half.json()["contacts"] if c["id"] == first["id"])
+    assert view["status"] == "PENDING_VERIFICATION" and view["signature_valid"] is False
+    assert [v["id"] for v in view["verifiers"]] == [approver.public_id] and view["verified_by"] is None
+    again = approver_client.post(f"{base}/{first['id']}/verify", json={
+        **verify, "password": approver.password, "totp_code": approver.next_totp(clock)})
+    assert again.status_code == 403 and again.json()["error"]["code"] == "SEPARATION_OF_DUTIES"
+    assert _audit(db, "supplier.contact.verification_denied")[-1] == {"contact_id": first["id"],
+                                                                      "reason": "repeat_verifier"}
+    second = login(approver2).post(f"{base}/{first['id']}/verify", json={
+        "source": "PUBLIC_DIRECTORY", "source_note": "Companies House filing", "password": approver2.password,
+        "totp_code": approver2.next_totp(clock)})
+    assert second.status_code == 200, second.text
+    view = next(c for c in second.json()["contacts"] if c["id"] == first["id"])
     assert view["status"] == "VERIFIED" and view["signature_valid"] is True
-    assert view["verified_by"]["id"] == approver.public_id and view["verified_at"] is not None
+    assert view["verified_by"]["id"] == approver2.public_id and view["verified_at"] is not None
+    assert [v["id"] for v in view["verifiers"]] == [approver.public_id, approver2.public_id]
     assert approver_client.post(f"{base}/{first['id']}/verify", json={
         **verify, "password": approver.password, "totp_code": approver.next_totp(clock)}).status_code == 409
     event = _audit(db, "supplier.contact.verified")[-1]
-    assert event["contact_id"] == first["id"] and event["source"] == "OFFICIAL_WEBSITE"
-    assert len(event["statement_sha256"]) == 64
+    assert event["contact_id"] == first["id"] and event["source"] == "PUBLIC_DIRECTORY"
+    assert len(event["statement_sha256"]) == 64 and (event["verifications"], event["complete"]) == (2, True)
 
     # Duplicates and numbers of another supplier are refused; HISTORICAL_IMPORT is never accepted in a request.
     assert approver_client.post(base, json={"label": "Again", "phone": "+44 113 496 0123", "source": "OTHER",
@@ -163,7 +177,7 @@ def test_call_back_numbers_are_proposed_pending_and_verified_independently(login
     assert clerk_client.post(f"{base}/{mine['id']}/retire", json={"reason": "again"}).status_code == 409
     assert login(approver2).post(f"{base}/{mine['id']}/verify", json={
         **verify, "password": approver2.password, "totp_code": approver2.next_totp(clock)}).status_code == 409
-    assert _audit(db, "supplier.contact.retired")[-1] == {"contact_id": mine["id"],
+    assert _audit(db, "supplier.contact.retired")[-1] == {"contact_id": mine["id"], "last_verified": False,
                                                          "previous_status": "PENDING_VERIFICATION"}
     with db.connection() as conn:  # free text never reaches the audit chain
         payloads = " ".join(r["p"] for r in conn.execute("SELECT convert_from(payload, 'UTF8') AS p FROM audit_event"))

@@ -6,7 +6,9 @@ Pipeline (every stage bounded; attacker input never decides what is trusted):
    (:mod:`.message`);
 2. trust boundary (:mod:`.received`): walking ``Received`` from the top past ``settings.internal_mta_hosts``, the
    first other field must be written by ``settings.boundary_mta_hosts`` - otherwise there is no boundary, SPF is
-   ``none`` and a header anomaly is reported (finding B4: every MX and front-end must be listed). The boundary field
+   ``none`` and a header anomaly is reported (finding B4: every MX and front-end must be listed). A boundary field
+   whose client is in ``settings.reinjection_clients`` leads down to the same host's field below (anomaly); any
+   other internal-looking client means no boundary (finding B3-2). The boundary field
    yields the SMTP client address, HELO and arrival time; only fields *above* it are trusted (Return-Path,
    Authentication-Results from ``settings.trusted_authserv_ids`` - :mod:`.authres`);
 3. boundary trust (threat T43, :mod:`.trust` over :mod:`.arc`): ``sealed`` when our own ARC seal vouches
@@ -73,8 +75,9 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = ["ANALYSER_VERSION", "NEW_DOMAIN_DAYS", "analyse_message"]
 
 # 1.1: ARC (T43), address match, DNS stages; 1.2: attachment digests (F9); 1.3: strict boundary walk with
-# internal_mta_hosts (B4), full UTS #39 skeleton (B10), DMARC_TEMPERROR
-ANALYSER_VERSION = "paycheck-provenance/1.3.0"
+# internal_mta_hosts (B4), full UTS #39 skeleton (B10), DMARC_TEMPERROR; 1.4: descent only for reinjection_clients
+# (B3-2), Unicode 16/17 confusables as domain prototypes (B3-8)
+ANALYSER_VERSION = "paycheck-provenance/1.4.0"
 NEW_DOMAIN_DAYS = 90
 _FAILING_DKIM = frozenset({AuthResult.FAIL, AuthResult.PERMERROR, AuthResult.TEMPERROR, AuthResult.NEUTRAL, AuthResult.POLICY})
 
@@ -266,7 +269,9 @@ def analyse_message(
     parsed = parse_message(raw, settings)
     boundary = _guard(
         "received",
-        lambda: find_boundary(parsed.headers, settings.boundary_mta_hosts, settings.internal_mta_hosts),
+        lambda: find_boundary(
+            parsed.headers, settings.boundary_mta_hosts, settings.internal_mta_hosts, settings.reinjection_clients
+        ),
         lambda: Boundary(None, None, 0, 0, anomaly="internal error"),
     )
     trusted_auth, ignored_auth = _guard(
@@ -318,6 +323,8 @@ def analyse_message(
     corroboration = next((ar.first("spf") for ar in trusted_auth if ar.first("spf") is not None), None)
     if corroboration is not None:
         spf = spf.model_copy(update={"explanation": f"{spf.explanation}; boundary A-R spf={corroboration.result}"[:512]})
+    if hop is not None and boundary.anomaly is not None:  # the boundary was reached through re-injection hops (B3-2)
+        spf = spf.model_copy(update={"explanation": f"{spf.explanation}; {boundary.anomaly}"[:512]})
 
     primary = parsed.from_mailboxes[0] if parsed.from_mailboxes else None
     dkim = _guard(

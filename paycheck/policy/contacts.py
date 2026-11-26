@@ -1,5 +1,6 @@
-"""Call-back numbers on the supplier page: propose, verify, retire (security review round 2, N3 "ghost supplier";
-threats T02, T03, T07, T41; migration 0014; API.md "Call-back and call-back number models").
+"""Call-back numbers on the supplier page: propose, verify, retire (security review round 2, N3 "ghost supplier",
+and round 3, R3-1 "lone verifier"; threats T45 and T58, with T03, T07, T41; migrations 0014 and 0016; API.md
+"Call-back and call-back number models").
 
 * :func:`propose_contact` (``supplier.write``: C, A) - an additional or replacement number, ``PENDING_VERIFICATION``,
   with its proposer, time, stated :data:`~paycheck.api.schemas.ContactSource` and an encrypted note of where it was

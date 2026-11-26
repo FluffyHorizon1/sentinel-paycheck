@@ -36,8 +36,9 @@ GMT, 718,282 bytes, SHA-256 ``96f2500ec78fd96f11561d4b40237435dfece70303b1db3c09
   always checks the file's SHA-256 and that the generated module equals what the generator derives from it.
 * **Version.** Python 3.13's ``unicodedata`` (NFD) is Unicode 15.1.0, and the verification shows the 13.0.0 data
   is skeleton-equivalent to ICU's 15.1.0 data, so NFD and the mapping are consistent. Unicode 16.0/17.0 revised
-  the data again; for Latin/Greek/Cyrillic/Armenian letters that matters for four code points only (thorn U+00FE,
-  wynn U+01BF and Greek sho U+03F8 -> "p"; Armenian yiwn U+0582 -> "i"), see ``docs/handoff/provenance.md``.
+  the data again (thorn, wynn, eng, Coptic small letters...). Until the file is refreshed, the code points whose
+  key that changes are covered by 22 entries of :data:`paycheck.provenance.lookalike.DOMAIN_PROTOTYPES`, which are
+  additive and come from an unverified transcription of the 17.0.0 file (``docs/handoff/provenance.md``, round 3).
   To refresh: gzip the official file into ``tests/provenance/data/``, set ``PINNED_SHA256`` in the generator, run
   ``python -m paycheck.provenance.confusables_build generate --source <file>``, and re-run the ICU comparison
   against an ICU built for that Unicode version.

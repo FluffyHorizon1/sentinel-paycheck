@@ -1,9 +1,28 @@
 # Handoff: quarantined, sandboxed PDF/OCR invoice parser (`paycheck.document`)
 
-Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete (round 5); `ruff check paycheck/document tests/document`,
-`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (403 tests, ~120 s on the shared host).
+Owner: document-parser engineer (Team Sentinel, CITY2165). Status: complete (round 6); `ruff check paycheck/document tests/document`,
+`bandit -q -r paycheck/document` and `mypy paycheck/document` are clean; `pytest tests/document` passes (424 tests, ~125 s on the shared host).
 
 ## 0. Change log
+
+### Round 6 (review finding R3-2, round-3 review, 2026-11-26): glyphs that differ from their text layer
+
+The text layer is what a font's `/ToUnicode` map (or encoding) *claims* each glyph is; an embedded font program draws
+whatever shapes it contains. Reviewer variant A - a DejaVu copy whose cmap sends "A".."J" to the digit glyphs - showed
+"40-44-55 11223344" for the text "EA-EE-FF BBCCDDEE": no image, no annotation (so no render diff), nothing bank-shaped
+in the text layer, so nothing extracted, cross-checked or redacted (reproduced: `regions=0`, 0 pixels painted, the
+redacted preview read both values).
+
+| # | Requirement | Resolution |
+|---|---|---|
+| 1 | Bank-shaped content drawn by such a font is painted and reaches extraction / the cross-check, or is flagged | New `glyphs.py` (s6.7), the reviewer's option (b) applied to every glyph the document itself supplies. Lines drawn by a font that cannot be vouched for are read back at 120 DPI in one tesseract run. A sort code, account number, IBAN, phone number, e-mail address or strongly labelled total that the text layer does not explain at that place is re-read at two sharper text heights. If both still show it, the page is read from its rendering (as a page with hidden text is): fields, regions and phone numbers come from what is drawn. Flag `text-layer-visual-mismatch`; warnings `text-layer-visual-mismatch:<field>` and `hidden-text-layer-ignored`. |
+| 2 | Robust against adversarial fonts | Nothing about a font program is trusted, only what it draws: embedded Type 1/TrueType/CFF, CID/Identity-H without glyph names, Type 3 and lying maps are all read back. Vouched for (`textlayer.glyphs_vouched`) is only a **non-embedded standard Type 1 text font** whose ToUnicode, if any, agrees with its encoding - PDFium draws those from its own glyphs by name. Three bypasses were closed on the way: embedding is judged on the document's font dictionary (pdfminer swaps in built-in metrics for standard names, PDFium draws the embedded program); the document's `BaseFont` must be standard (pdfminer reports "Arial" as "Helvetica"); every font is seen, direct dictionaries included, and a name is vouched for only if every font of that name is. |
+| 3 | No false alarms | An honest embedded-font invoice raises nothing (tested on two layouts; 0 suspicious lines on 8 at any setting). A letter O typed for a zero is no mismatch: both sides are read as a reader takes them (`repair_digits`) - and region rule 2 now does the same, so such a value is redacted instead of left readable (s6.4). |
+| 4 | Fail closed | Unvouched text beyond `GLYPH_CHECK_MAX_PIXELS` or the budget -> `drawn-content-not-read`; tesseract failing or missing -> `visual-check-unavailable`; values the detection read saw but the confirming reads could not check -> painted. |
+| 5 | Variant B (a located value drawn as other digits) | Already caught by the visual cross-check: override to the drawn value, flag. (The reviewer's script embedded variant A's font for B - reportlab reuses an embedding by internal font name - so its B document drew the genuine digits; the port gives each font its own name and checks what the preview shows.) |
+| 6 | Latency | Standard-font invoices (the whole corpus): no glyph read, unchanged. Embedded-font invoice, every line read: 1.23 s end to end (max 1.29 s); bounded by the cap (s8.3). |
+
+Tests: 21 new (s9). No contract change (s12).
 
 ### Round 5 (review finding N4, confirmed by the round-2 adversarial review, 2026-11-25): content drawn without a text layer
 
@@ -127,6 +146,7 @@ documents cannot be analysed."); `detail` contains only reason, exit status, std
 | `visual.py` | sandbox | visual cross-check of text-layer money fields against the rendering; populates `visual_check` (s6) |
 | `regions.py` | sandbox | `ExtractionResult.sensitive_regions`: every confidential candidate, phone, e-mail, concealed value and bank block (s6.4) |
 | `unaccounted.py` | sandbox | content text-layer pages draw without text (images, annotation appearances): render-diff detection, region OCR, merged pages, contested values, fail-closed painting (s6.6) |
+| `glyphs.py` | sandbox | glyphs of fonts that cannot be vouched for are read back; a page whose glyphs show values its text layer does not say is read from its rendering (s6.7) |
 | `redact.py` | sandbox (painting); geometry is pure | redaction geometry (`normalise_box`, `pixel_rect`, padding, fail-closed rules) and the redacted previews (s6.5); importing it never imports Pillow |
 
 ## 3. Data flow
@@ -140,7 +160,8 @@ spawn: python -I [-m paycheck.document.worker]  self-check (uid, no_new_privs, R
   no_new_privs, setres[ug]id(nobody),           (password -> exit 5) -> page count (> max_pages -> exit 4)
   PDEATHSIG, RLIMIT_AS last                     -> visible glyphs per page (content-order visibility model, s6.1);
 stdin: PCW1|hdr|len|document  ───────────────►    OCR pages with < 25 visible chars, hidden text, image occlusion or
-                                                  /Rotate -> label extraction -> text-layer pages with images or
+                                                  /Rotate, or glyphs that contradict the text layer (s6.7)
+                                                  -> label extraction -> text-layer pages with images or
                                                   annotations: render diff -> region OCR -> merged pages (s6.6)
                                                   -> visual cross-check (visual_check; contested region values)
                                                   -> sensitive regions (visible pass + concealed-text underlay
@@ -331,6 +352,10 @@ depends on which candidate won extraction:
 | 4 bank block | Labels of **>= 2 distinct bank fields** (sort code, account number, IBAN, account name) within 2.5 line heights vertically and 12 horizontally (rows of side-by-side labels). Each label is taken with its value cell (first column run right of it) and its linked candidates (`Candidate.label_box`: values below the label, multi-run values). The block is padded by **0.6 line heights**; overlapping blocks from the visible and underlay passes are merged. A lone label is no block. | bank_block |
 | 5 drawn content (round 5) | On text-layer pages, what images and annotation appearances add to the rendering is OCR'd (s6.6) and merged with the page's text-layer words; rules 1, 2 and 4 then run on that merged page, so pasted bank details are candidates, scans and blocks like printed ones. A region that is not read within the bounds, or whose ink is text the read cannot vouch for, is painted **whole**. | as above; unread region: bank_block |
 
+* **As a reader takes it (round 6).** Rule 2 matches sort codes and account numbers with letters that look like
+  digits inside mostly-digit tokens counted as digits (`values.repair_digits`: "4O-44-55" with a letter O), and
+  IBANs with the OCR repairs that MOD 97-10 must confirm - on text-layer lines too. A typo, or a font drawing "0"
+  for "O", no longer leaves a sort code readable. This can only add regions; extraction is unchanged.
 * **Frames.** `layout.normalised_bbox` maps text-layer points (visible-page frame) and OCR pixels into the preview
   frame. For deskewed OCR it rotates the box back. Regions are tight word boxes; the workflow adds its own padding
   (`max(4 px, 0.35 x height)`), and bank blocks carry their own padding on top of that. Every box is widened to at
@@ -394,6 +419,30 @@ region. Text drawn over a background image is the text layer's: its words repeat
 raises nothing (tested). A searchable scan - one page image under an invisible OCR layer - reads its whole page as one
 region (~0.7 s): its words repeat the invisible layer, and only true disagreements are contested (tested: no false
 alarm).
+
+### 6.7 Glyph shapes against the text layer (`glyphs.py`, round 6)
+
+**Why read back, not inspect the font.** Comparing glyph names or charstrings with ToUnicode works only for fonts
+that have names; CID/Identity-H fonts have none, Type 3 glyphs are content streams, and a subset can be built to look
+consistent. What a font *draws* cannot be faked, so that is what is read. The only glyphs not read are those the
+document does not supply:
+
+| Font | Glyph shapes come from | Read back? |
+|---|---|---|
+| Standard Type 1 text font (Helvetica, Times, Courier families), not embedded, ToUnicode absent or equal to the encoding | PDFium's built-in font, chosen by glyph name - the names pdfminer reports | no (vouched) |
+| The same with a ToUnicode entry that differs from the encoding | PDFium's font, but the text layer reports other characters | yes |
+| Any embedded program (also under a standard name), TrueType, CID/Type 0, Type 3, any other name | the document | yes |
+
+| Step | What | Bound / rule |
+|---|---|---|
+| select | Text-layer lines holding a word of an unvouched font, with their labels (context), padded 0.35 line heights | first and last page first; `GLYPH_CHECK_MAX_PIXELS` 0.6 MP per document at 120 DPI; pages beyond -> `drawn-content-not-read` |
+| detect | Lines rendered at `GLYPH_CHECK_DPI` (120) with the preview's flags, background lifted, no deskew (text-layer lines are level); one tesseract run | failure/absence -> `visual-check-unavailable` |
+| compare | The words read go through region rules 1, 2 and 4 and the extractor. *Suspicious*: a sort code, account number, IBAN, phone number or e-mail address with no text-layer region covering half of it, or a total behind a specific label with no equal text-layer total there. The text layer is read OCR-tolerantly for this, so reading noise and confusable typos do not count. | - |
+| confirm | Suspicious lines re-read at 30 px and 44 px text height (the visual check's confirmation sizes); the page is contradicted only if **both** still show an unexplained value | confirming reads cannot run -> the values seen are painted, `drawn-content-not-read` |
+| act | The page is read from its rendering at `ocr_dpi` (the hidden-text path): extraction, regions, phone numbers and the cross-checks then work on what is drawn. Flag `text-layer-visual-mismatch`. | - |
+
+A value drawn *where the text layer has another value* (reviewer variant B) is explained for redaction - that place is
+painted either way - and is the visual cross-check's case: every located money field is read and overridden (s6.3).
 
 ## 7. Static triage
 
@@ -507,6 +556,10 @@ for this single-threaded pipeline) is the reliable figure. Final code:
 | Round 5, bank details only in a pasted image / only in a `/Circle` appearance | - | 0.67-0.85 s / 0.70-0.73 s |
 | Round 5, genuine details in the text layer, new ones in an image (2 confirmation reads per contested field) | - | 1.14-1.40 s |
 | Round 5, searchable scan (page image + invisible OCR layer: whole page read as one region) | - | 1.36-1.62 s |
+| Round 6, invoice in the standard fonts (the corpus): glyphs vouched for, nothing read | 0 | 0.56 s (unchanged) |
+| Round 6, invoice set entirely in an embedded font (24 lines, 0.27 MP read back) | glyph check 0.45-0.64 s | 1.23 s (max 1.29 s) |
+| Round 6, lying font (detect, two confirming reads, page re-read at 200 DPI) | - | 1.24 s (max 1.30 s) |
+| Round 6, cost model | ~1.4 s of tesseract per MP of lines at 120 DPI; dense full-width page 1.04 MP = 1.53 s | cap 0.6 MP: worst case about +1.1 s |
 
 Target < 3 s per invoice: met for every single-page path; multi-page scans cost ~1.4 s CPU per extra page. Round 5
 adds at most its caps: 6 MP of region OCR (~1.5-2 s of tesseract on dense text), a turned re-read within the same 6 MP,
@@ -514,7 +567,7 @@ and two confirmation reads per contested field. Anything beyond the caps is pain
 performance work: tesseract is fed uncompressed netpbm instead of PNG (-0.25 s per OCR call), and ASCII85 image
 chains are not re-decoded in triage (they cost ~2 s per scanned page in pure-Python ASCII85).
 
-## 9. Tests (`tests/document`, 403 tests; ~120 s on the shared host)
+## 9. Tests (`tests/document`, 424 tests; ~125 s on the shared host)
 
 `test_document_sniff` (polyglots, signatures, size-first) - `test_document_values` (Hypothesis round-trips for amounts, dates,
 sort codes, IBANs; totality on arbitrary text) - `test_document_triage` (JS/OpenAction, Launch, EmbeddedFile, AA/URI/SubmitForm/XFA,
@@ -566,6 +619,21 @@ Round 4 added (21 tests):
 * Pixel-level redaction check (`factory.redaction_problems`) on the end-to-end paths: text layer, 2-page (page 2
   byte-identical), F4 overlay, PNG and JPEG OCR (deskewed), and over the unix socket. Mutation-checked: it fails for
   an unredacted image, for unpadded boxes and for over-painting.
+
+Round 6 added (21 tests):
+* `test_document_glyphs` (19). Lying fonts are reportlab's bundled Vera with a rewritten cmap (fontTools, already in
+  the dev lock); each test first checks that the preview really shows the drawn digits.
+  * variant A through the real sandbox: flagged, page read from its rendering, sort code extracted, both values
+    painted, redacted preview reads neither;
+  * variant B: the visual check overrides both fields to the drawn values;
+  * a lying `/ToUnicode` on a non-embedded Helvetica: caught;
+  * no false alarm: an honest embedded-font invoice on two layouts (every line read, all fields verified); confusable
+    typos ("4O-44-55", "l1223344") raise nothing and are redacted;
+  * standard fonts are not read at all;
+  * vouching rules on real pdfminer fonts (7 cases, including an embedded program under a standard name) and the
+    name-collision rule;
+  * fail closed: over the cap, tesseract failing, confirming reads unable to run (values painted).
+* `test_document_performance` (2): the embedded-font invoice and the lying font end to end.
 
 Round 5 added (80 tests; documents generated in the tests, no binaries). "Readable" is judged by an independent
 reader: tesseract on the served PNG, upscaled 2x (`factory.ocr_text`). Every redaction assertion first checks that
@@ -628,6 +696,12 @@ the *unredacted* preview shows the secret, so none is vacuous.
   * For any geometry on the server side, import it from `paycheck.document.redact`: the functions are pure, and
     importing them never imports Pillow.
   * Keep Pillow out of the API image; a test guards the document package's parent-side imports.
+* **Glyphs that differ from their text layer (round 6).**
+  * `text-layer-visual-mismatch` can now also mean that a font draws bank details or a total its text layer does not
+    say; the page is then read from its rendering (`ocr_used` true, fields `source="ocr"`).
+  * `drawn-content-not-read` can now also mean that text in an embedded font was beyond the glyph check's bound.
+  * Workflow limitation 1's "Still visible" list should drop nothing and add the round-6 residuals (text sent to
+    the lead).
 * **Content drawn without a text layer (round 5).**
   * Pasted images and annotation appearances on text-layer pages are now read, extracted and redacted (s6.6).
   * What could not be read is painted whole, as a `bank_block` region. The warning is `drawn-content-not-read`, or
@@ -679,8 +753,19 @@ the *unredacted* preview shows the secret, so none is vacuous.
     painted whole regardless);
   * a document can push drawn content beyond the caps on purpose. That content is then painted and reported
     (`drawn-content-not-read`), but neither extracted nor cross-checked;
-  * glyphs that differ from their own text layer through the font (a lying `ToUnicode`, unmapped `(cid:n)` glyphs,
-    Type 3 glyphs) are cross-checked only where the text layer locates a money field (s6.3), as before.
+  * (closed in round 6: glyphs that differ from their own text layer through the font, s6.7.)
+* Round-6 residuals (glyph check, s6.7):
+  * it looks for values a reader would act on - sort codes, account numbers, IBANs, phone numbers, e-mail addresses,
+    labelled totals. A font that swaps glyphs without showing such a value the text layer lacks is not detected: for
+    example an account *name* drawn differently from its text layer (names carry no pattern, and the visual
+    cross-check covers sort code, account number, IBAN and total only);
+  * a value drawn where the text layer has a *different* confidential value is painted, but only located money fields
+    are corrected (by the visual cross-check); an unlabelled one keeps its text-layer reading;
+  * unvouched text beyond 0.6 MP per document (roughly two invoice pages; a dense full-width page alone is ~1 MP) is
+    not read: reported as `drawn-content-not-read`, neither painted nor cross-checked;
+  * glyphs OCR cannot read (stylised, turned within the line) are not detected - the same limit as for any OCR'd
+    page;
+  * cost: invoices that embed their fonts (most real ones) pay about 0.5 s per invoice page read.
 * The parent cannot check that a redacted preview really is redacted: that would need an image decoder in the
   key-holding process, which is exactly what C44 forbids. It checks structure and dimensions only; the pixels are
   the worker's guarantee (tested end to end). A *compromised* worker could emit unredacted bytes - the same power
@@ -696,6 +781,9 @@ the *unredacted* preview shows the secret, so none is vacuous.
 * Synthetic corpus only: real-world label/layout variety will be wider; re-measure on the team corpus (`tools/corpus`).
 
 ## 12. Requested contract changes
+
+Round 6: no contract change. Reused: risk flag `text-layer-visual-mismatch`; warnings `text-layer-visual-mismatch:<f>`,
+`hidden-text-layer-ignored` (the page's text layer was set aside), `drawn-content-not-read`, `visual-check-unavailable`.
 
 Round 5: one additive change, made by the lead: warning `drawn-content-not-read` in `DOCUMENT_WARNINGS`. It marks
 drawn content painted whole unread: over the caps, out of budget, unrenderable, or text OCR cannot vouch for.

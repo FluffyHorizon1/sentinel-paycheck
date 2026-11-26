@@ -29,7 +29,7 @@ boundary MTA directly, so no corpus verdict changed (no fixture problem found).
 **B10 - Latin-script homoglyphs avoided the lookalike hold.** The hand-picked map is replaced by the full UTS #39
 skeleton (`paycheck/provenance/confusables.py`: NFD, `Default_Ignorable_Code_Point` removed, all 6,311 prototypes,
 NFD - the Unicode 15.1 definition). `lookalike.skeleton` applies it to every non-ASCII code point, then version 1's
-folds, plus `DOMAIN_PROTOTYPES`: the fifteen UTS #39 prototypes onto which version 1's curated homoglyphs map (small
+folds, plus `DOMAIN_PROTOTYPES`: fifteen UTS #39 prototypes onto which version 1's curated homoglyphs map (small
 capitals, Greek pi/mu/chi/omega, Cyrillic sha, U+A793 for epsilon...), keyed on the prototype so that each extends to
 its whole confusable class - e.g. U+025B LATIN OPEN E shares Greek epsilon's class and now folds to `e`. A non-ASCII
 candidate is also scored as a typo between the two skeletons, so mixing folded homoglyphs with one unlisted
@@ -57,9 +57,8 @@ generator derives from the file, the parser's strictness, the default-ignorable 
 Unicode version is present - the ICU equivalence. npm and Go-proxy copies were all derived tables (one with custom
 "amendments"); none was used.
 
-*Residual (data version).* Unicode 16.0/17.0 revised `confusables.txt` again; for Latin/Greek/Cyrillic/Armenian letters
-the only effective differences for PayCheck's keys are U+00FE thorn, U+01BF wynn and U+03F8 Greek sho (-> `p`) and
-U+0582 Armenian yiwn (-> `i`) (measured against a third-party table, unverified). Refresh from the official file when
+*Residual (data version).* Unicode 16.0/17.0 revised `confusables.txt` again; the letters this
+affected are now covered by `DOMAIN_PROTOTYPES` (round 3 below; the four listed here in round 2 were incomplete). Refresh from the official file when
 unicode.org is reachable: gzip it into `tests/provenance/data/`, update `PINNED_SHA256`, run the generator, and repeat the
 ICU comparison with an ICU of the same Unicode version (Python 3.13 = 15.1; 3.14 = 16.0).
 
@@ -69,6 +68,39 @@ related fix: an ambiguous From (several mailboxes) is now `permerror` even when 
 without DNS, and a sender could otherwise choose a first mailbox whose `_dmarc` lookup fails to turn `DMARC_FAIL` into
 a temporary error (features unchanged: both results give `dmarc_pass = dmarc_fail = 0`).
 
+### Round 3 (stream B findings B3-2 and B3-8; analyser 1.4.0)
+
+**B3-2 - the re-injection descent trusted an attacker-written field.** When the boundary field recorded an internal
+client, the walk descended into the next field "by" a boundary host. Behind a source-NAT load balancer or proxy the MX
+records an internal address for *every* sender, so that next field was the attacker's forged one (SPF and DMARC passed
+for the supplier). Now the walk descends **only** when the client is in the new setting **`reinjection_clients`**
+(`PAYCHECK_REINJECTION_CLIENTS`, comma-separated addresses/CIDRs; default `127.0.0.0/8, ::1/128`; an empty value
+disables descent; unparseable or `/0` entries are ignored), **only** into a field by the *same host* (fields by
+`internal_mta_hosts` in between - a content filter's own field - are passed over), at most 5 times, and **every
+descent is a header anomaly** (`HEADER_ANOMALY`; the SPF explanation says "boundary reached through N re-injection
+hop(s) by <host> (client <address>)"). Any other internal-looking boundary client (RFC 1918, link-local, ULA, or
+loopback when not configured) means **boundary absent**: SPF `none`, explanation "trust boundary unknown: boundary
+Received field by <host> records the internal client <address>, which is not in reinjection_clients: a front-end must
+pass the real client address (PROXY protocol or XCLIENT)", plus `HEADER_ANOMALY`. The same applies when a
+re-injection field has no same-host field below it (previously the loopback field itself became the boundary).
+**Deployment:** a load balancer or proxy in front of the MX must hand the real client address to it - PROXY protocol
+(Postfix `smtpd_upstream_proxy_protocol = haproxy`, Exim `hosts_proxy`) or XCLIENT. List an address in
+`reinjection_clients` only if nothing but our own re-injection can connect from it; if inbound mail reaches the MX
+through a *local* proxy on loopback, set the setting to empty. Messages re-injected by a content filter now carry one
+header anomaly each (`header_anomaly_count` +1 for them); no corpus message is re-injected, and all 920 corpus reports
+are unchanged. Residual: with the default, a field by the MX from loopback is still followed (flagged) - by
+construction only a process on the MX itself can produce it.
+
+**B3-8 - Unicode 16.0/17.0 confusables.** `DOMAIN_PROTOTYPES` gained 22 keys (37 in total): thorn (whose 13.0.0 class
+holds wynn and Greek sho) -> `p`, eng -> `n`, Cyrillic dzhe -> `u`, Armenian ghad -> `n` and yiwn -> `i`, twelve Coptic
+small letters, Devanagari (and Gujarati) digit three, Malayalam tta, two Myanmar letters and Khmer zero. The set was
+derived systematically: it is exactly what makes every code point's key equal the key the 17.0 data would give (49
+code points changed, all to the 17.0 key). Round 2's list of four was incomplete - it missed letters whose 17.0
+prototype carries a combining mark, and Coptic. The 17.0 mappings come from a third-party transcription with that
+project's own amendments removed, i.e. an **unverified** source, used only because these entries can add holds and
+never remove one; regenerate from the official file when possible. ASCII keys are untouched (all keys are non-ASCII;
+property test unchanged). `acme-su` + wynn/thorn/sho + `lies` now score 0.97-0.99 and hold.
+
 Shared files touched (minimal, additive): `paycheck/config.py` (`internal_mta_hosts`, its environment variable and an
 explicit `settings_for_tests` value) and `paycheck/contracts.py` (`ReasonCode.DMARC_TEMPERROR` and its catalogue
 entry). The feature schema (`fs-2`, `FEATURE_SPECS`, hash) and `paycheck/features/builder.py` are untouched.
@@ -77,7 +109,7 @@ entry). The feature schema (`fs-2`, `FEATURE_SPECS`, hash) and `paycheck/feature
 
 | Module | API |
 |---|---|
-| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.3.0"`; `NEW_DOMAIN_DAYS = 90`; fills `attachment_sha256` |
+| `__init__` | `analyse_message(raw, *, directory, resolver, registry, settings, now) -> ProvenanceReport` (conforms to `AnalyseMessage`); `ANALYSER_VERSION = "paycheck-provenance/1.4.0"`; `NEW_DOMAIN_DAYS = 90`; fills `attachment_sha256` |
 | `confusables` | `uts39_skeleton(text, *, map_ascii=True)` (UTS #39 s4); `prototype(char)`; `DEFAULT_IGNORABLE_RANGES`; `ASCII_SOURCES` |
 | `confusables_build` | build time only: `parse_confusables(bytes)`, `render_data_module(source)`, CLI `generate` / `check`; `confusables_data` is its generated output |
 | `dns` | `FixtureResolver(records, servfail)`, `.from_dict(doc)`, `.from_path(p)`; `LiveResolver(nameservers=None, timeout_s=2.0, retries=1, max_cname_chain=8)`; `CountingResolver(inner, max_queries=128, time_budget_s=10.0)` with `.stage(reserve=, max_queries=, time_budget_s=) -> StageResolver`; `resolver_from_settings(settings)` (uses `dns_nameservers`, `dns_timeout_s`); `stage_time_budget(settings, spf=False)` |
@@ -85,7 +117,7 @@ entry). The feature schema (`fs-2`, `FEATURE_SPECS`, hash) and `paycheck/feature
 | `arc` | `verify_arc(raw, resolver, *, now) -> ArcVerdict(status, instances, sealer, sealed_at, aar, reason)` (RFC 8617 s5.2); `claimed_sealer(headers)` |
 | `trust` | `assess_boundary(raw, parsed, boundary, settings, resolver, *, now) -> BoundaryAssessment(trust, evidence, contradiction, reason)` |
 | `message` | `parse_message(raw, settings) -> ParsedMessage` (incl. `attachment_sha256`); `parse_address_list(value)`; `decode_rfc2047`; `find_embedded_addresses`; `decode_payload(data, cte)`; `is_attachment(...)`; `parameter(params, name)` (RFC 2231) |
-| `received` | `parse_received(field)`; `find_boundary(headers, boundary_hosts, internal_hosts=()) -> Boundary` (`.anomaly`, `.skipped_internal`) |
+| `received` | `parse_received(field)`; `find_boundary(headers, boundary_hosts, internal_hosts=(), reinjection_clients=loopback) -> Boundary` (`.anomaly`, `.skipped_internal`, `.internal_hops`) |
 | `authres` | `evaluate_trust(headers, trusted_ids, trusted_index)`; `parse_authentication_results(field)` |
 | `spf` | `check_spf(ip, mail_from, helo, resolver, *, now, receiver) -> SpfEvaluation` (`.outcome() -> SpfOutcome`) |
 | `dkim` | `verify_dkim(raw, resolver, *, now, from_domain=None) -> tuple[DkimSignatureOutcome, ...]` |
@@ -106,8 +138,9 @@ fires during the fuzz runs.
 * **Boundary.** `Received` fields are walked from the top; fields by `settings.internal_mta_hosts` are skipped and
   the first other field must be by a host in `settings.boundary_mta_hosts`, else there is no boundary (anomaly,
   SPF `none`; section 0, B4). Only the top 25 trace fields are searched, because our MTA always prepends. If the
-  boundary field shows an internal client (loopback, RFC 1918, link-local or ULA, i.e. a content filter
-  re-injecting the message), the search follows contiguous boundary hops downwards, at most 5. "Internal" uses
+  boundary field's client is in `settings.reinjection_clients` (default loopback: a content filter re-injecting
+  the message), the search follows fields by the same host downwards, at most 5, each descent flagged as an
+  anomaly; any other internal-looking client means no boundary (section 0, round 3). "Internal" uses
   explicit network lists, **not** `ipaddress.is_private`: that is `True` for the RFC 5737 ranges the corpus uses
   for *external* senders.
 * **Client IP and HELO.** Both are read from the MTA's own TCP-info comment and never from the HELO token. A
@@ -424,8 +457,8 @@ text.
     listed one by one; until suffix patterns are supported (they would need the same care as B4), such mail gets SPF
     `none` plus an anomaly and authenticates through DKIM, or `arc-required` with our own seal. A topmost `Received`
     field without a `by` clause (some MDAs) is also treated as unrecognised.
-11. UTS #39 data is 13.0.0, verified equal to ICU 74.2's Unicode 15.1.0 data; four Latin/Greek/Armenian letters
-    revised in 16.0/17.0 are not yet folded (section 0). Cyrillic be (U+0431) no longer folds to `b` (UTS #39 says
+11. UTS #39 data is 13.0.0, verified equal to ICU 74.2's Unicode 15.1.0 data; the 16.0/17.0 additions are covered
+    by 22 `DOMAIN_PROTOTYPES` keys taken from an unverified transcription (section 0, round 3). Cyrillic be (U+0431) no longer folds to `b` (UTS #39 says
     `6`); a `б`-for-`b` substitution still holds as a one-edit typo in names of seven or more characters.
 
 ## 7. Requested contract changes

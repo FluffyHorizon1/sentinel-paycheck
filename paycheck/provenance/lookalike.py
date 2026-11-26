@@ -37,7 +37,9 @@ supplier's key. Steps:
    the prototype of Greek beta, and U+A793 C WITH BAR as the prototype of Greek epsilon. They are the version-1
    curated homoglyphs that UTS #39 maps to such a prototype; keying them on the prototype extends each to its whole
    confusable class (U+025B LATIN SMALL LETTER OPEN E shares Greek epsilon's class, so it folds to ``e`` as epsilon
-   did);
+   did). A second group of 22 keys adds what the Unicode 16.0/17.0 data maps and the pinned 13.0.0 file does not
+   (thorn, wynn and Greek sho as ``p``, eng, Cyrillic dzhe, Armenian ghad and yiwn, Coptic small letters, a few
+   digits); with them, every code point's key equals the key the 17.0 data would give (review round 3, B3-8);
 4. case folding, NFKD with combining marks removed (diacritic folding - stricter than UTS #39, which keeps marks),
    and removal of ASCII punctuation that a prototype can introduce (U+0491 CYRILLIC GHE WITH UPTURN -> ``r'``;
    never present in an LDH label);
@@ -118,6 +120,33 @@ DOMAIN_PROTOTYPES: dict[int, str] = {
     0x0448: "w",  # CYRILLIC SMALL LETTER SHA              [Cyrillic sha] (Unicode 17.0 data maps it to w as well)
     0x03C9: "w",  # GREEK SMALL LETTER OMEGA               [Greek omega]
     0x03C7: "x",  # GREEK SMALL LETTER CHI                 [Greek chi]
+    # Unicode 16.0/17.0 confusables.txt mappings missing from the pinned 13.0.0 file (round 3, finding B3-8): each key
+    # is its own 13.0.0 prototype, mapped to the ASCII key its 17.0.0 prototype yields (17.0.0 prototype in brackets).
+    # Taken from a third-party transcription of the 17.0.0 file with that project's own amendments excluded - an
+    # unverified source, acceptable only because an entry here can add matches (holds), never remove one. Replace by
+    # regenerating from the official 17.0.0 file when unicode.org is reachable (paycheck.provenance.confusables).
+    0x00FE: "p",  # LATIN SMALL LETTER THORN               [p]   (class also holds wynn and Greek sho)
+    0x014B: "n",  # LATIN SMALL LETTER ENG                 [n + combining vertical line below]
+    0x045F: "u",  # CYRILLIC SMALL LETTER DZHE             [u + combining vertical line below]
+    0x0572: "n",  # ARMENIAN SMALL LETTER GHAD             [n + combining vertical line below]
+    0x0582: "i",  # ARMENIAN SMALL LETTER YIWN             [i]
+    0x03ED: "o",  # COPTIC SMALL LETTER SHIMA              [o]
+    0x2C83: "b",  # COPTIC SMALL LETTER VIDA               [small capital B]
+    0x2C8F: "h",  # COPTIC SMALL LETTER HATE               [small capital H]
+    0x2C91: "o",  # COPTIC SMALL LETTER THETHE             [o + combining short stroke overlay]
+    0x2C93: "i",  # COPTIC SMALL LETTER IAUDA              [i]
+    0x2C99: "m",  # COPTIC SMALL LETTER MI                 [turned w, the prototype of Cyrillic em]
+    0x2CA1: "n",  # COPTIC SMALL LETTER PI                 [Greek pi]
+    0x2CA7: "t",  # COPTIC SMALL LETTER TAU                [small capital T]
+    0x2CA9: "y",  # COPTIC SMALL LETTER UA                 [y]
+    0x2CCB: "9",  # COPTIC SMALL LETTER DIALECT-P HORI     [9]
+    0x2CCF: "p",  # COPTIC SMALL LETTER OLD COPTIC HA      [p]
+    0x2CD3: "6",  # COPTIC SMALL LETTER OLD COPTIC HEI     [6]
+    0x0969: "3",  # DEVANAGARI DIGIT THREE                 [3] (class also holds Gujarati digit three)
+    0x0D1F: "s",  # MALAYALAM LETTER TTA                   [s]
+    0x1004: "c",  # MYANMAR LETTER NGA                     [c]
+    0x105A: "c",  # MYANMAR LETTER MON NGA                 [c]
+    0x17E0: "o",  # KHMER DIGIT ZERO                       [o]
 }
 _DROP_PUNCTUATION = {code: None for code in range(0x21, 0x7F) if not chr(code).isalnum() and chr(code) != "-"}
 _MULTI = (("rn", "m"), ("vv", "w"), ("cl", "d"))

@@ -1,5 +1,6 @@
 """Independently verified call-back numbers: the contact-verification statement and its re-verification (security
-review round 2, N3 "ghost supplier"; threats T02, T03, T07, T41; migration 0014).
+review round 2, N3 "ghost supplier", and round 3, R3-1 "lone verifier"; threats T45 and T58, with T03, T07, T41;
+migrations 0014 and 0016).
 
 A call-back is only as independent as the number it dials. A number typed in by one person - the clerk who onboards
 a supplier, or adds a "new accounts line" - may ring a phone that person controls, and every honest colleague who

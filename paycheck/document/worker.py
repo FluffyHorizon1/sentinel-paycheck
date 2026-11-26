@@ -191,7 +191,7 @@ def _analyse_pdf(
     import pypdfium2.raw as pdfium_c
 
     from paycheck.contracts import PdfTriage
-    from paycheck.document import ocr, unaccounted, visual
+    from paycheck.document import glyphs, ocr, unaccounted, visual
     from paycheck.document.extract import finalise, find_candidates, select_all
     from paycheck.document.layout import PageText
     from paycheck.document.redact import page_boxes, redacted_preview
@@ -266,6 +266,18 @@ def _analyse_pdf(
             if angle:
                 notes.append("deskewed")
             pages.append(ocr_text)
+        # Glyphs of fonts that cannot be vouched for are read back; a page whose glyphs show values its text layer
+        # does not say is read from its rendering instead, like a page with hidden text (paycheck.document.glyphs).
+        unvouched = layer.unvouched if layer is not None else {}
+        glyph_check = glyphs.check(doc, {i: p for i, p in enumerate(pages) if p.source == "text-layer" and i in unvouched},
+                                   unvouched, deadline=deadline)
+        flags.extend(glyph_check.risk_flags)
+        notes.extend(glyph_check.warnings)
+        for index in glyph_check.pages:
+            bitmap = render_page(doc[index], dpi=request.ocr_dpi, max_pixels=OCR_MAX_RENDER_PIXELS, grayscale=True)
+            pages[index], angle = ocr.ocr_page(bitmap, index=index, deadline=deadline)
+            if angle:
+                notes.append("deskewed")
         found = find_candidates(pages)
         if found.overprinted:
             flags.append("overprinted-text")
@@ -290,6 +302,7 @@ def _analyse_pdf(
             regions.extend(hidden_regions(underlay_pages(layer, pages, mapped)))
         drawn_regions, drawn_phones = unaccounted.merged_regions(drawn, drawn_found)
         regions.extend(drawn_regions)
+        regions.extend(glyph_check.painted)
         phones = list(extraction.phone_numbers)
         phones.extend(n for n in dict.fromkeys(drawn_phones) if n not in extraction.phone_numbers)
         sensitive = finalise_regions(regions, page_count=page_count)

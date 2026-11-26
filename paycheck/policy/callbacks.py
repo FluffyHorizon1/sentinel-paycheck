@@ -169,8 +169,8 @@ def _check(conn: psycopg.Connection[Any], context: WorkflowContext, principal: P
             or contact.status == "RETIRED"):
         raise ValidationFailed("The call-back must use a verified number on file for this supplier.")
     if contact.status != "VERIFIED":
-        raise ValidationFailed("This number has not been independently verified yet: a finance approver who did not "
-                               "propose it must verify it before any call-back.")
+        raise ValidationFailed("This number has not been independently verified yet: finance approvers other than its "
+                               "proposer must each verify it (two by default) before any call-back.")
     problems = contact_problems(conn, context, contact)
     if problems:
         raise _ForgedNumber(contact.public_id, problems)

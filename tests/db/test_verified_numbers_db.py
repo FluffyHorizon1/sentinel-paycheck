@@ -1,6 +1,7 @@
-"""Migration 0014 in the database alone: call-back numbers, their verification records, the call-back counts and the
-N5 mandate rejection (security review round 2, N3/N5). The arrangement is written by the superuser with triggers off
-(``session_replication_role = replica``); every statement under test runs as the application role or the owner.
+"""Migrations 0014/0016 in the database alone: call-back numbers, their verification records (two independent
+verifiers since round 3, R3-1), the call-back counts and the N5 mandate rejection (security review round 2, N3/N5).
+The arrangement is written by the superuser with triggers off (``session_replication_role = replica``); every
+statement under test runs as the application role or the owner.
 
 The database cannot verify an Ed25519 signature, so the rows here carry garbage signatures: what is tested is what
 SQL can enforce on its own - record presence, consistency, immutability, separation of duties and the counting rule
@@ -45,8 +46,10 @@ class Scene:
     """Users, a supplier created by ``creator``, an ACTIVE never-paid mandate proposed by ``mandate_proposer``, a
     HELD invoice uploaded by ``uploader`` and call-back numbers in every state."""
 
-    NAMES = ("uploader", "creator", "proposer", "verifier", "mandate_proposer", "caller1", "caller2", "revoked")
-    ROLES: ClassVar[dict[str, str]] = {"verifier": "FINANCE_APPROVER", "caller2": "FINANCE_APPROVER"}
+    NAMES = ("uploader", "creator", "proposer", "verifier", "verifier2", "mandate_proposer", "caller1", "caller2",
+             "revoked")
+    ROLES: ClassVar[dict[str, str]] = {"verifier": "FINANCE_APPROVER", "verifier2": "FINANCE_APPROVER",
+                                       "caller2": "FINANCE_APPROVER"}
 
     def __init__(self, database: Any) -> None:
         self.su = _connect(database.admin_dsn)
@@ -95,22 +98,27 @@ class Scene:
         return _connect(self.app_dsn)
 
     def contact(self, *, verified_at: datetime | None = T0 - timedelta(days=5), retired_at: datetime | None = None,
-                record: bool = True) -> int:
+                record: bool = True, verifiers: tuple[str, ...] = ("verifier", "verifier2")) -> int:
+        """A number verified at ``verified_at`` by the last of ``verifiers`` (the others an hour earlier each)."""
         contact_id = self.one(
             "INSERT INTO supplier_contact (supplier_id, label, phone_ct, phone_bidx, source, source_note_ct, proposed_by, "
             "proposed_at, verified_at, verified_by, retired_at) VALUES (%s, 'Accounts', %s, %s, 'OFFICIAL_WEBSITE', %s, "
             "%s, %s, %s, %s, %s) RETURNING contact_id",
             (self.supplier["supplier_id"], os.urandom(40), os.urandom(32), os.urandom(40), self.user["proposer"],
-             T0 - timedelta(days=6), verified_at, self.user["verifier"] if verified_at else None, retired_at),
+             T0 - timedelta(days=6), verified_at, self.user[verifiers[-1]] if verified_at else None, retired_at),
         )["contact_id"]
         if record and verified_at is not None:
-            statement = canonical_json({"arranged": "contact-verification", "n": next(self._n)})
-            self.su.execute(
-                "INSERT INTO contact_verification (contact_id, verifier_id, signing_key_id, source, source_note_ct, "
-                "statement, statement_sha256, signature, verified_at) VALUES (%s, %s, %s, 'PUBLIC_DIRECTORY', %s, %s, "
-                "%s, %s, %s)", (contact_id, self.user["verifier"], self.key["verifier"], os.urandom(40), statement,
-                                hashlib.sha256(statement).digest(), os.urandom(64), verified_at))
+            for back, who in enumerate(reversed(verifiers)):
+                self.verification(contact_id, who, verified_at - timedelta(hours=back))
         return contact_id
+
+    def verification(self, contact_id: int, who: str, at: datetime) -> None:
+        statement = canonical_json({"arranged": "contact-verification", "n": next(self._n)})
+        self.su.execute(
+            "INSERT INTO contact_verification (contact_id, verifier_id, signing_key_id, source, source_note_ct, "
+            "statement, statement_sha256, signature, verified_at) VALUES (%s, %s, %s, 'PUBLIC_DIRECTORY', %s, %s, "
+            "%s, %s, %s)", (contact_id, self.user[who], self.key[who], os.urandom(40), statement,
+                            hashlib.sha256(statement).digest(), os.urandom(64), at))
 
     def callback(self, who: str, contact_id: int, *, at: datetime = T0, outcome: str = "CONFIRMED") -> int:
         statement = canonical_json({"arranged": "callback-statement", "n": next(self._n)})
@@ -146,8 +154,8 @@ def test_sql_counts_mirror_counts_towards(scene):
     """Coordinator round-2 audit: 0001's confirmed_callback_by counted the uploader. Now both SQL counts exclude
     exactly the performers counts_towards excludes - and count only through numbers verified before the call."""
     verified = scene.contact()
-    for who in ("uploader", "creator", "proposer", "verifier", "mandate_proposer", "revoked"):
-        scene.callback(who, verified)
+    for who in ("uploader", "creator", "proposer", "verifier", "verifier2", "mandate_proposer", "revoked"):
+        scene.callback(who, verified)  # "verifier" is the first verifier, not the one recorded as verified_by
     assert scene.counted() == (set(), None)
     scene.callback("caller1", verified)
     assert scene.counted() == ({scene.user["caller1"]}, scene.user["caller1"])
@@ -155,6 +163,7 @@ def test_sql_counts_mirror_counts_towards(scene):
 
 @pytest.mark.parametrize(("number", "counts"), [
     ({"verified_at": None}, False),                                       # pending: never dialable
+    ({"verifiers": ("verifier",)}, False),                               # one verification of the two required
     ({"record": False}, False),                                          # verified_at without its record
     ({"verified_at": T0 + timedelta(minutes=5)}, False),                 # verified only after the call
     ({"retired_at": T0 - timedelta(minutes=1)}, False),                  # retired before the call
@@ -187,7 +196,7 @@ def test_supplier_contact_guard(scene, owner_conn):
                 app.execute(insert, (sid, os.urandom(40), os.urandom(32), *params))
         for statement, message in (
             ("UPDATE supplier_contact SET verified_at = now(), verified_by = %(v)s WHERE contact_id = %(c)s",
-             "verified only with its signed verification record"),
+             "verified only with its last signed verification record"),
             ("UPDATE supplier_contact SET retired_at = now() WHERE contact_id = %(c)s", "when, by whom and why"),
         ):
             with pytest.raises(psycopg.errors.CheckViolation, match=message):
@@ -251,8 +260,19 @@ def test_contact_verification_guard(scene, owner_conn):
         scene.su.execute("UPDATE supplier_contact SET proposed_by = %s WHERE contact_id = %s",
                          (scene.user["proposer"], pending))
         attempt(app, "verifier")  # positive control: consistent, by an approver other than the proposer
+        with pytest.raises(psycopg.errors.CheckViolation, match="must come from another user"):
+            attempt(app, "verifier")  # the same approver cannot give the second verification
+        with pytest.raises(psycopg.errors.CheckViolation, match="verified only by 2 different users"):
+            app.execute("UPDATE supplier_contact SET verified_at = %s, verified_by = %s WHERE contact_id = %s",
+                        (T0, scene.user["verifier"], pending))
+        statement = _statement(scene, pending, verifier="verifier2", at=T0 + timedelta(minutes=5))
+        app.execute(record, (pending, scene.user["verifier2"], scene.key["verifier2"], os.urandom(40), statement,
+                             hashlib.sha256(statement).digest(), os.urandom(64), T0 + timedelta(minutes=5)))
+        with pytest.raises(psycopg.errors.CheckViolation, match="last signed verification record"):
+            app.execute("UPDATE supplier_contact SET verified_at = %s, verified_by = %s WHERE contact_id = %s",
+                        (T0, scene.user["verifier"], pending))  # not with the earlier one
         app.execute("UPDATE supplier_contact SET verified_at = %s, verified_by = %s WHERE contact_id = %s",
-                    (T0, scene.user["verifier"], pending))
+                    (T0 + timedelta(minutes=5), scene.user["verifier2"], pending))
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             app.execute("UPDATE contact_verification SET signature = %s WHERE contact_id = %s", (os.urandom(64), pending))
     with pytest.raises(psycopg.errors.CheckViolation, match="verifications are immutable"):

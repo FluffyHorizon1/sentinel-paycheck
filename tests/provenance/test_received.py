@@ -172,14 +172,19 @@ class TestBoundary:
             field(_received("192.0.2.10"), 2),
             field(_received("198.51.100.99", by="mail.acme-supplies.co.uk"), 3),
         ]
-        boundary = find_boundary(headers, BOUNDARY)
+        # 10.0.0.5 re-injects as well: followed only when configured (round 3, B3-2: the default is loopback only)
+        boundary = find_boundary(headers, BOUNDARY, reinjection_clients=("127.0.0.0/8", "10.0.0.5"))
         assert boundary.hop.client_ip == ipaddress.ip_address("192.0.2.10")
         assert (boundary.trusted_index, boundary.internal_hops) == (2, 2)
+        assert boundary.anomaly is not None and "2 re-injection hop(s)" in boundary.anomaly  # every descent is flagged
+        default = find_boundary(headers, BOUNDARY)
+        assert default.hop is None and default.anomaly is not None and "internal client 10.0.0.5" in default.anomaly
 
-    def test_walk_stops_at_foreign_hop(self) -> None:
+    def test_reinjection_must_lead_to_the_same_host(self) -> None:
         headers = [field(_received("127.0.0.1"), 0), field(_received("192.0.2.10", by="relay.attacker.example"), 1)]
         boundary = find_boundary(headers, BOUNDARY)
-        assert boundary.hop.client_ip == ipaddress.ip_address("127.0.0.1") and boundary.trusted_index == 0
+        assert boundary.hop is None and boundary.trusted_index is None  # a loopback address is never the SMTP client
+        assert boundary.anomaly is not None and "not by the same host" in boundary.anomaly
 
     def test_documentation_range_client_is_external(self) -> None:
         headers = [field(_received("192.0.2.10"), 0), field(_received("203.0.113.1"), 1)]
