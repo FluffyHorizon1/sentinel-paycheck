@@ -3,7 +3,7 @@
 *Team Sentinel, CITY2165. One log of every finding of the independent security reviews of PayCheck — two reviewer
 streams, three attack rounds and one verification round — with the reviewer's own identifier, title, severity,
 status and component, and then the fix, the control it became, the regression tests that fail if the fix is removed
-and the state on 26 November 2026 (branch `round3-hardening`, commit `073fb1d`). The design behind each fix is in [`SECURITY.md`](SECURITY.md), the threats and controls in
+and the state on 26 November 2026 (branch `round3-hardening`; code as of commit `d6852c0`, the commit of the final confirmation run - later commits change documents and reports only). The design behind each fix is in [`SECURITY.md`](SECURITY.md), the threats and controls in
 [`THREAT_MODEL.md`](THREAT_MODEL.md) (T44–T65, C58–C90) and the complete test list of every control in
 [`TRACEABILITY.md`](TRACEABILITY.md). Read §2 before relying on any of it.*
 
@@ -48,8 +48,7 @@ exercise.
 reviewers' own tables, as handed to the documentation lead by the integrator on 26 November 2026: stream A's record
 of rounds 1–4 and stream B's record of rounds 2–3, with the reviewer's round-4 report. They are kept outside the
 repository; this log is their copy in it. Stream A's record was compiled on 26 November from the reviewer's round
-reports, and the integrator states that **its round-1 rows were reconstructed** rather than copied from a table made
-at the time; consistently with that, it gives the round-1 informational items only as one summary row without
+reports, and the reviewer itself reported to the integrator that **its round-1 rows were reconstructed** from the fix documentation and its later reports rather than copied from a table made at the time (its verbatim round-1 report was no longer in its working context); consistently with that, it gives the round-1 informational items only as one summary row without
 identifiers. Treat the round-1 titles and severities as the reviewer's later restatement. Fix summaries, controls,
 tests and states are this log's own, written from the code and the component hand-offs; the "owners' record"
 remarks in the State column repeat what those hand-offs say about re-running a PoC. The PoC files themselves live
@@ -241,3 +240,20 @@ The fixes close every reported path; what remains is stated as residual risk, wi
 
 Discrepancies found while documenting the fixes (none reopens a finding) are listed in
 [`TRACEABILITY.md`](TRACEABILITY.md) §6.
+
+## 8. Found at integration, outside the review rounds
+
+Three things were found and fixed by the integrator while verifying the owners' round-3 work (26 November 2026).
+They are listed here because no reviewer reported them, and because each shows a limit of the process above.
+
+| Item | What was wrong | Fix | Tests |
+|---|---|---|---|
+| A second mailbox in From stepped around rule R3 | A From with several mailboxes is a DMARC *permanent error*. Provenance reported `DMARC_FAIL`, but the frozen model feature `dmarc_fail` means "result == fail", so R3 (DMARC fail from a known sender) never fired and the invoice went to READY. Found while checking the owner's note that the temperror floor "does not cover permerror" | Policy floor in `paycheck/ingest/analysis.py`: a permanent error is held with `DMARC_FAIL` to acknowledge, whichever mailbox the analyser took as the sender | `tests/workflow/test_review_round3.py::test_r3_a_second_mailbox_in_from_no_longer_steps_around_the_dmarc_rule` (both orders of the mailboxes); looked at by the round-4 reviewer |
+| The B3-8 fix was incomplete and rested on an unnamed source | The owner's 22 keys came from a third-party transcription of the Unicode 17.0 data and were reported as making "every code point's key equal the key the 17.0 data would give". Checked against the official 17.0.0 file (ICU 78.3): the 22 were correct, 48 further code points were missing | 46 keys added; `python -m paycheck.provenance.confusables_build compare` makes the check repeatable for any release of the data | `tests/provenance/test_lookalike.py::test_official_unicode_17_keys`, `::test_look_alikes_known_only_to_unicode_17_are_held`, `tests/provenance/test_confusables.py::test_compare_reports_a_look_alike_that_only_a_newer_release_knows` |
+| The replay could not finish three invoices under the final separation of duties | A payee change needs two confirmers who are neither the uploader nor the proposer of the payee mandate. With three simulated clerks, a second invoice to a newly proposed mandate uploaded by another clerk had one eligible confirmer: three of 1,000 invoices stayed HELD (`callback:no_independent_clerk`). The product failed safe; the simulation was one person short | The simulated finance manager (who holds the clerk role) may make call-backs; upload and approval pools unchanged | `tests/replay/test_replay_simulator_batches.py::test_the_finance_manager_can_make_call_backs_but_never_uploads_or_approves`. A real finance team needs at least four people who may confirm call-backs for this case, five for a new call-back number ([`THREAT_MODEL.md`](THREAT_MODEL.md) §6) |
+
+**The hardening did not move the evaluation.** After all of the above, the independent corpus B was replayed on the
+final code (commit `d6852c0`) with a fresh database: every one of the 1,000 hold decisions and risk scores is
+identical to the run made before the first review, all workflows completed (849 paid in 79 signed batches, 150
+rejected, 1 left unpaid by design), and the audit chain verified (10,436 events, 103 signed checkpoints, no problem)
+([`reports/confirmation_corpus_b.md`](../reports/confirmation_corpus_b.md), `README.md` §Evaluation).

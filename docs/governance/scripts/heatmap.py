@@ -27,8 +27,8 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")  # headless, no display server needed
-import matplotlib.pyplot as plt  # noqa: E402  (backend must be chosen first)
-from matplotlib.patches import Patch, Rectangle  # noqa: E402
+import matplotlib.pyplot as plt  # after matplotlib.use(): the backend must be chosen first
+from matplotlib.patches import Patch, Rectangle
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CSV = HERE.parent / "risk_register.csv"

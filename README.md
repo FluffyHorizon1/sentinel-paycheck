@@ -218,7 +218,9 @@ applied unchanged to corpus B.
 |---|---|---|
 | ≥ 95 % of simulated mandate and domain-spoofing attacks detected | **100 % (120/120)** on corpus B, 95 % CI [96.9 %, 100 %] (Clopper-Pearson lower bound 97.0 %); 100 % (42/42) on the corpus-A temporal test block | `reports/confirmation_corpus_b.md`, `reports/EVALUATION.md` §3 |
 | < 5 % false-positive holds | **4.9 % (42/850)** of benign invoices held on corpus B, of which 29 are mandatory verification holds (genuine bank changes, first payments to new mandates); discretionary false alarms **1.5 %**; 2.4 % on the corpus-A test block | `reports/confirmation_corpus_b.md` |
-| < 3 s parse + score per invoice | median **0.71 s**, p95 **1.61 s** end to end on a shared 2-vCPU host; text PDFs < 1 s; worst case 3.44 s (an OCR scan) | `reports/confirmation_corpus_b.json` |
+| < 3 s parse + score per invoice | median **0.63 s**, p95 **1.35 s**, worst case 2.38 s end to end on a 2-vCPU host (final code, native scorer); the corpus PDFs use the standard fonts, so these figures exclude the glyph check that embedded-font documents pay (about +0.5 s per page read, capped; 1.23 s median for a single-page embedded-font invoice in `tests/document/test_document_performance.py`) | `reports/confirmation_corpus_b.json` |
+
+The corpus-B figures are from the **final hardened code** (commit `d6852c0`, after three rounds of independent security review and a fourth verification round), run on a fresh database: all 1,000 hold decisions and risk scores are identical to the run made before the reviews, so the added controls cost no detection and no extra false alarm on this corpus. Every workflow completed under the final separation-of-duties rules (849 invoices paid in 79 signed batches, 150 rejected, 1 left unpaid by design because its payee was superseded), and the audit chain verified afterwards (10,436 events, 103 signed checkpoints, no problem).
 
 All fraud classes including duplicate/inflated invoices: 94.7 % (142/150) on corpus B. Over-billing by a genuine
 supplier with otherwise clean signals is the documented gap: duplicates are always held, but some inflated amounts are
