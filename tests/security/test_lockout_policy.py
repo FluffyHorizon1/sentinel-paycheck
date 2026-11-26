@@ -212,6 +212,137 @@ def test_parallel_anonymous_attempts_cannot_exceed_the_budget():
     assert allowed.count(True) == 5
 
 
+# ------------------------------------------------------------------------------- round 3: B3-3, memory, refusals
+def test_code_shaped_attempts_are_outside_the_account_wide_counter():
+    throttle = _throttle()
+    account = throttle.account_key("approver.rae")
+    for network in range(4):  # the reviewer's attack: four networks, five wrong passwords each
+        results = [_fail(throttle, account, source=f"203.0.113.{network}").allowed for _ in range(6)]
+        assert results == [True] * 5 + [False]
+    blocked = _fail(throttle, account, source="198.51.100.77")
+    assert not blocked.allowed and blocked.blocked_scope == SCOPE_ACCOUNT  # an ordinary password: refused anywhere
+    code = throttle.reserve(account, source="198.51.100.77", device=None, now=T0, code_shaped=True)
+    assert code.allowed and [p.scope for p in code.placed] == [SCOPE_SOURCE]  # the code: counted per client only
+    throttle.succeeded(code)
+    # ... and nothing a code-shaped guess does reaches the account-wide counter either.
+    other = throttle.account_key("approver.sam")
+    for network in range(40):
+        for _ in range(5):
+            assert throttle.reserve(other, source=f"192.0.2.{network}", device=None, now=T0, code_shaped=True).allowed
+        refused = throttle.reserve(other, source=f"192.0.2.{network}", device=None, now=T0, code_shaped=True)
+        assert not refused.allowed and refused.blocked_scope == SCOPE_SOURCE  # each client blocks itself
+    first = throttle.reserve(other, source="198.51.100.77", device=None, now=T0)
+    assert first.allowed and first.failures(SCOPE_ACCOUNT) == 1  # 200 code-shaped failures left no trace here
+
+
+def test_a_refused_attempt_allocates_nothing():
+    throttle = _throttle()
+    account = throttle.account_key("approver.amy")
+    for i in range(20):
+        _fail(throttle, account, source=f"192.0.2.{i}")
+    assert (len(throttle), throttle.source_counters) == (1, 20)
+    for i in range(500):  # blocked account-wide: new clients are refused before anything is created for them
+        assert not _fail(throttle, account, source=f"203.0.113.{i}").allowed
+    assert (len(throttle), throttle.source_counters) == (1, 20)
+    blocked_client = throttle.account_key("approver.bob")
+    for _ in range(5):
+        throttle.reserve(blocked_client, source="203.0.113.1", device=None, now=T0, code_shaped=True)
+    for _ in range(500):  # blocked per client: the same holds
+        assert not throttle.reserve(blocked_client, source="203.0.113.1", device=None, now=T0, code_shaped=True).allowed
+    assert (len(throttle), throttle.source_counters) == (2, 21)
+
+
+def test_an_attempt_that_never_ran_leaves_no_entry_behind():
+    throttle = _throttle()
+    for i in range(100):  # 503 from the Argon2 gate: released
+        reservation = throttle.reserve(throttle.account_key(f"ghost.{i}"), source="198.51.100.1", device=None, now=T0)
+        throttle.release(reservation)
+    assert (len(throttle), throttle.source_counters) == (0, 0)
+    account = throttle.account_key("approver.amy")
+    kept = _fail(throttle, account)
+    released = throttle.reserve(account, source="203.0.113.5", device=None, now=T0)
+    throttle.release(released)
+    assert (len(throttle), throttle.source_counters) == (1, 1) and kept.failures(SCOPE_ACCOUNT) == 1
+    assert _fail(throttle, account).failures(SCOPE_ACCOUNT) == 2  # the released attempt was not counted
+
+
+def test_clients_per_account_and_overall_are_capped_and_the_overflow_is_counted_account_wide():
+    throttle = _throttle(max_sources=32, max_source_counters=40)
+    first = throttle.account_key("approver.amy")
+    for i in range(50):  # per account: 32 counters, least recently used first
+        throttle.reserve(first, source=f"192.0.2.{i}", device=None, now=T0, code_shaped=True)
+    assert throttle.source_counters == 32
+    second = throttle.account_key("approver.bob")
+    for i in range(8):
+        assert [p.scope for p in _fail(throttle, second, source=f"192.0.2.{i}").placed] == [SCOPE_SOURCE, SCOPE_ACCOUNT]
+    assert throttle.source_counters == 40  # the ceiling
+    overflow = _fail(throttle, second, source="203.0.113.99")
+    assert overflow.allowed and [p.scope for p in overflow.placed] == [SCOPE_ACCOUNT]  # no counter of its own
+    assert overflow.failures(SCOPE_ACCOUNT) == 9 and throttle.source_counters == 40
+    for _ in range(11):
+        _fail(throttle, second, source="203.0.113.99")
+    assert not _fail(throttle, second, source="203.0.113.99").allowed  # ... so guessing stays bounded all the same
+    code = throttle.reserve(second, source="203.0.113.98", device=None, now=T0, code_shaped=True)
+    assert code.allowed and code.placed == ()  # a recovery code is still never caught by the account-wide counter
+    known = throttle.reserve(second, source="192.0.2.3", device=None, now=T0, code_shaped=True)
+    assert [p.scope for p in known.placed] == [SCOPE_SOURCE]  # clients that have a counter keep it
+    # Quiet for a whole cap after the last block ended: the stale entries are swept and the room comes back.
+    later = T0 + WINDOW + CAP + timedelta(seconds=1)
+    fresh = throttle.reserve(throttle.account_key("approver.cat"), source="198.51.100.1", device=None, now=later)
+    assert [p.scope for p in fresh.placed] == [SCOPE_SOURCE, SCOPE_ACCOUNT]
+    assert (len(throttle), throttle.source_counters) == (1, 1)
+
+
+def test_the_worst_case_memory_of_the_throttle_is_a_few_dozen_mebibytes():
+    """Every ceiling reached at once - 50,000 accounts, 65,536 client counters - must stay far below the 1 GiB
+    container (review round 3: the old ceilings allowed about 2.8 GiB)."""
+    import tracemalloc
+
+    throttle = _throttle()
+    assert (throttle.max_accounts, throttle.max_sources, throttle.max_source_counters) == (50_000, 32, 65_536)
+    tracemalloc.start()
+    before, _ = tracemalloc.get_traced_memory()
+    for i in range(throttle.max_accounts + 500):
+        account = throttle.account_key(f"user.{i}")
+        for j in range(2):
+            throttle.reserve(account, source=f"2001:db8:{i:x}:{j:x}::/64", device=None, now=T0)
+    used, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(throttle) == throttle.max_accounts and throttle.source_counters == throttle.max_source_counters
+    assert used - before < 64 * 1024 * 1024, used - before
+
+
+def test_refusals_are_reported_once_per_account_per_interval_with_a_count():
+    throttle = _throttle()
+    account = throttle.account_key("approver.amy")
+    for _ in range(5):
+        _fail(throttle, account)
+    reports = [_fail(throttle, account, now=T0 + timedelta(seconds=second)).report_refused for second in range(60)]
+    assert reports == [1] + [0] * 59  # the first refusal at once, then silence
+    assert _fail(throttle, account, now=T0 + timedelta(seconds=60)).report_refused == 60  # ... then the sum
+    assert _fail(throttle, account, now=T0 + timedelta(seconds=61)).report_refused == 0
+    # What has not been reported travels with the next attempt that runs (or back, if that one never ran).
+    after_block = T0 + WINDOW
+    allowed = throttle.reserve(account, source="198.51.100.1", device=None, now=after_block)
+    assert allowed.allowed and allowed.refused_before == 1
+    throttle.release(allowed)
+    assert throttle.reserve(account, source="198.51.100.1", device=None, now=after_block).refused_before == 1
+    assert throttle.reserve(account, source="198.51.100.2", device=None, now=after_block).refused_before == 0
+
+
+def test_refusal_reports_are_bounded_overall():
+    throttle = _throttle(max_reports=3)
+    accounts = [throttle.account_key(f"user.{i}") for i in range(10)]
+    for account in accounts:
+        for _ in range(5):
+            _fail(throttle, account)
+    first_minute = [_fail(throttle, account).report_refused for account in accounts for _ in range(20)]
+    assert sum(1 for count in first_minute if count) == 3  # 200 refusals, three audit events
+    next_minute = T0 + timedelta(seconds=60)
+    reported = [_fail(throttle, account, now=next_minute).report_refused for account in reversed(accounts)]
+    assert [count for count in reported if count] == [21, 21, 21]  # the waiting accounts' counts were kept
+
+
 def test_memory_is_bounded_and_eviction_spares_blocks():
     throttle = _throttle(max_accounts=8, max_sources=4)
     victim = throttle.account_key("approver.amy")

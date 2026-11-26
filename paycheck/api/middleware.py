@@ -8,12 +8,13 @@ Order of checks
    request's id. The client address is resolved once with the rightmost-untrusted-hop rule
    (:class:`paycheck.auth.network.TrustedProxies`). Both are stored in ``scope["state"]`` (``request_id``,
    ``client_address``) and the id is returned as ``X-Request-ID``.
-2. **Body size** (ASVS 12.1.1, 13.1.x): a declared ``Content-Length`` above the limit is refused with ``413``
-   before the application runs; streamed/chunked bodies are counted as they are read and the read fails with
-   ``413`` as soon as the limit is crossed. Limits: ``multipart/form-data`` (invoice upload)
-   ``max_upload_bytes + max_eml_bytes + 1 MiB`` - only for requests authenticated before their body (step 5), so
-   never for login/logout whatever ``Content-Type`` they declare; everything else 1 MiB (JSON bodies are tiny; a
-   large JSON document is only useful to an attacker).
+2. **Body size and type** (ASVS 12.1.1, 13.1.x): a declared ``Content-Length`` above the limit is refused with
+   ``413`` before the application runs; streamed/chunked bodies are counted as they are read and the read fails
+   with ``413`` as soon as the limit is crossed. Limits: ``multipart/form-data`` on the one route that takes it -
+   the invoice upload, :data:`UPLOAD_ROUTE` - ``max_upload_bytes + max_eml_bytes + 1 MiB``; everything else 1 MiB
+   (JSON bodies are tiny; a large JSON document is only useful to an attacker). ``multipart/form-data`` on any
+   other unsafe request is refused with ``415 UNSUPPORTED_MEDIA_TYPE`` before a body byte is read (round 3,
+   B3-7): no other route parses it, and FastAPI would otherwise spool it to disk for whoever sent it.
 3. **Cross-site request checks for unsafe methods** (everything except GET/HEAD/OPTIONS; ASVS 4.2.2, 13.2.3):
    ``Sec-Fetch-Site: cross-site`` is refused; ``Origin`` must be present and in ``Settings.allowed_origins``
    (modern browsers send ``Origin`` on every POST/PUT/PATCH/DELETE, so absence means a non-browser client or an
@@ -24,15 +25,20 @@ Order of checks
 5. **Authentication before the body** (review round 2, B6) for unsafe ``/api`` requests except login and logout:
    the session is resolved from the cookie (a thread-pool database lookup) and the CSRF header compared, in
    constant time, with the session's *stored* MAC - all before a single body byte is read. No live session ->
-   ``401 UNAUTHENTICATED`` (stale cookie cleared); MAC mismatch -> ``403 CSRF_FAILED``; a ``multipart/form-data``
-   body (only the invoice upload takes one) additionally needs stage ``mfa_verified`` -> ``403 MFA_REQUIRED`` /
-   ``PASSWORD_CHANGE_REQUIRED``. Round 1 checked only the cookie-derived token here, so a self-made cookie and its
-   derived token passed, and FastAPI parsed and spooled a whole 13 MiB multipart body before the route's
-   dependency answered 401. The resolved session is handed to :func:`paycheck.api.deps.optional_session`
-   (``scope["state"]["paycheck_session"]``), so the request costs one lookup, as before.
-6. **Upload slots**: at most ``Settings.upload_max_concurrent`` multipart bodies in flight per process (each spools
-   up to the multipart limit to the temp directory) -> ``503 SERVICE_BUSY``, and at most
-   :data:`UPLOADS_PER_USER` per user -> ``429 RATE_LIMITED``, both with ``Retry-After``, before the body is read.
+   ``401 UNAUTHENTICATED`` (stale cookie cleared); MAC mismatch -> ``403 CSRF_FAILED``. The upload
+   (``multipart/form-data`` on :data:`UPLOAD_ROUTE`) is **authorised here as well** (round 3, B3-7): stage
+   ``mfa_verified`` (else ``403 MFA_REQUIRED`` / ``PASSWORD_CHANGE_REQUIRED``) and the route's permission from
+   :data:`paycheck.auth.rbac.ROUTE_PERMISSIONS` (``invoice.upload``; else ``403 FORBIDDEN``, audited as
+   ``access.denied`` exactly like the route's own guard). Round 1 checked only the cookie-derived token here, so a
+   self-made cookie and its derived token passed, and FastAPI parsed and spooled a whole 13 MiB multipart body
+   before the route's dependency answered 401; round 2 still let any signed-in user - an auditor, say - do the
+   same and hold the upload slots while the route answered 403 at the end. The resolved session is handed to
+   :func:`paycheck.api.deps.optional_session` (``scope["state"]["paycheck_session"]``), so the request costs one
+   lookup, as before.
+6. **Upload slots**, taken only by a request that passed step 5 - a user who may upload, on the upload route: at
+   most ``Settings.upload_max_concurrent`` multipart bodies in flight per process (each spools up to the multipart
+   limit to the temp directory) -> ``503 SERVICE_BUSY``, and :data:`UPLOADS_PER_USER` (one) per user ->
+   ``429 RATE_LIMITED``, both with ``Retry-After``, before the body is read.
 7. **Total body deadline**: a body must arrive within ``Settings.request_body_timeout_seconds`` of the request
    head, however it trickles (``408 REQUEST_TIMEOUT``). The edge streams uploads to the API instead of buffering
    them (deploy/nginx/nginx.conf), so this - not nginx's per-read ``client_body_timeout`` - is the overall bound
@@ -46,6 +52,10 @@ Order of checks
 9. **Last-resort error handler** (ASVS 7.4.1/7.4.3): an exception escaping the application is logged with its
    stack trace server-side and answered with ``500 INTERNAL_ERROR`` + request id - and, unlike Starlette's
    outermost ``ServerErrorMiddleware``, the answer still carries the security headers.
+
+The application runs inside one :meth:`paycheck.auth.argon2gate.Argon2Gate.request_scope` per request (round 3,
+B3-1): the Argon2 reservation a successful step-up keeps for the signature that follows it lives there and is
+returned when the response starts - not when the client has finished reading it.
 
 Access log lines record method, path (query string omitted - it may carry search terms), status, duration,
 request id and the client's *network* (``/24`` or ``/48``, never the full address - see
@@ -71,10 +81,14 @@ from starlette.requests import cookie_parser
 from starlette.responses import Response as StarletteResponse
 
 from paycheck.auth.network import TrustedProxies, network_label, parse_address
+from paycheck.auth.rbac import ROUTE_PERMISSIONS, has_permission
 from paycheck.auth.sessions import FULLY_AUTHENTICATED, SessionContext, client_fingerprint, csrf_matches_session_token
 from paycheck.config import Settings
+from paycheck.errors import Forbidden
+from paycheck.interfaces import AuditValue, Principal
 
 if TYPE_CHECKING:  # imported lazily: the security core imports the API schemas
+    from paycheck.auth.argon2gate import RequestScope
     from paycheck.auth.core import SecurityCore
 
 logger = logging.getLogger("paycheck.api")
@@ -92,7 +106,9 @@ CSRF_EXEMPT: frozenset[tuple[str, str]] = frozenset({("POST", "/api/auth/login")
 # Unsafe routes that must work without a live session: login (no session yet) and logout (any stage, even none).
 EARLY_AUTH_EXEMPT: frozenset[tuple[str, str]] = frozenset({("POST", "/api/auth/login"), ("POST", "/api/auth/logout")})
 SESSION_STATE_KEY = "paycheck_session"  # scope["state"] key read by paycheck.api.deps.optional_session
-UPLOADS_PER_USER = 2
+# The only route that takes multipart/form-data. Its permission is read from paycheck.auth.rbac.ROUTE_PERMISSIONS.
+UPLOAD_ROUTE: tuple[str, str] = ("POST", "/api/invoices")
+UPLOADS_PER_USER = 1  # one upload in flight per user (deploy/nginx/nginx.conf says the same)
 UPLOAD_RETRY_AFTER_SECONDS = 5
 MIB = 1024 * 1024
 NON_MULTIPART_BODY_LIMIT = MIB
@@ -215,8 +231,12 @@ class SecurityMiddleware:
     def is_multipart(headers: Headers) -> bool:
         return headers.get("content-type", "").lower().startswith("multipart/form-data")
 
-    def body_limit(self, headers: Headers) -> int:
-        return self.multipart_limit if self.is_multipart(headers) else self.default_limit
+    def body_limit(self, method: str, path: str, headers: Headers) -> int:
+        """The multipart limit only ever applies on the upload route (whose body is read after authentication and
+        authorisation); every other request keeps the small limit whatever ``Content-Type`` it declares."""
+        if (method, path) == UPLOAD_ROUTE and self.is_multipart(headers):
+            return self.multipart_limit
+        return self.default_limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -234,11 +254,15 @@ class SecurityMiddleware:
         deadline = time.monotonic() + self.body_timeout_seconds  # the whole body must arrive by then (step 7)
         state = {"started": False, "status": 500, "body_timeout": False, "replaced": False}
 
+        argon2_scope: list[RequestScope] = []
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 state["started"] = True
                 state["status"] = int(message["status"])
                 self.apply_security_headers(MutableHeaders(scope=message), path, request_id)
+                for held in argon2_scope:
+                    held.release()  # the endpoint is done: a slow reader of the response holds no Argon2 memory
             await send(message)
 
         async def send_secured(message: Message) -> None:
@@ -256,20 +280,23 @@ class SecurityMiddleware:
 
         upload_user: int | None = None
         try:
-            # The multipart limit only ever applies to a request that is authenticated before its body is read;
-            # login and logout (exempt) keep the small limit whatever Content-Type the client declares.
-            limit = self.body_limit(headers) if self.needs_session_first(method, path) else self.default_limit
+            limit = self.body_limit(method, path, headers)
             rejection = self.precheck(method, path, headers, limit)
             if rejection is None and self.needs_session_first(method, path):
-                rejection, upload_user = await self.authenticate_first(scope, headers)
+                rejection, upload_user = await self.authenticate_first(scope, method, path, headers, client_address)
             if rejection is not None:
                 logger.warning("request rejected before routing code=%s method=%s path=%s client_net=%s request_id=%s",
                                rejection.code, method, _printable(path), client_net, request_id)
                 await send_error(send_with_headers, rejection.status, rejection.code, rejection.message, request_id,
                                  extra_headers=rejection.headers)
                 return
-            await self.app(scope, limited_receive(receive, limit, deadline=deadline, on_timeout=on_body_timeout),
-                           send_secured)
+            limited = limited_receive(receive, limit, deadline=deadline, on_timeout=on_body_timeout)
+            if self.core is None:
+                await self.app(scope, limited, send_secured)
+            else:
+                with self.core.argon2_gate.request_scope() as held:
+                    argon2_scope.append(held)
+                    await self.app(scope, limited, send_secured)
         except Exception:
             logger.exception("unhandled error method=%s path=%s request_id=%s", method, _printable(path), request_id)
             if not state["started"]:
@@ -305,6 +332,9 @@ class SecurityMiddleware:
             session_token = cookie_parser(headers.get("cookie", "")).get(self.cookie_name)
             if not csrf_matches_session_token(headers.get(CSRF_HEADER), session_token):
                 return Rejection(403, "CSRF_FAILED", "The request failed cross-site request forgery validation.")
+        if self.is_multipart(headers) and (method, path) != UPLOAD_ROUTE:
+            # Nothing else parses multipart; refused before the body, whoever sends it (login and logout included).
+            return Rejection(415, "UNSUPPORTED_MEDIA_TYPE", "The content type is not supported.")
         return None
 
     @staticmethod
@@ -312,9 +342,10 @@ class SecurityMiddleware:
         return (method not in SAFE_METHODS and (path == "/api" or path.startswith("/api/"))
                 and (method, path) not in EARLY_AUTH_EXEMPT)
 
-    async def authenticate_first(self, scope: Scope, headers: Headers) -> tuple[Rejection | None, int | None]:
-        """Resolve the session and check CSRF against its stored MAC before the body is read (step 5); for a
-        multipart body also take an upload slot (step 6). Returns ``(rejection, user id holding a slot)``."""
+    async def authenticate_first(self, scope: Scope, method: str, path: str, headers: Headers,
+                                 client_address: str) -> tuple[Rejection | None, int | None]:
+        """Resolve the session and check CSRF against its stored MAC before the body is read (step 5); authorise an
+        upload and take its slot (steps 5-6). Returns ``(rejection, user id holding a slot)``."""
         token = cookie_parser(headers.get("cookie", "")).get(self.cookie_name)
         core = self.core
         context = None
@@ -328,18 +359,39 @@ class SecurityMiddleware:
             return Rejection(403, "CSRF_FAILED", "The request failed cross-site request forgery validation."), None
         if not self.is_multipart(headers):
             return None, None
+        # A multipart body: precheck() has already refused it everywhere but on the upload route.
         if context.stage != FULLY_AUTHENTICATED:
             if context.stage == "password_change_required":
                 return Rejection(403, "PASSWORD_CHANGE_REQUIRED", "You must change your password before continuing."), None
             return Rejection(403, "MFA_REQUIRED", "Multi-factor authentication must be completed first."), None
-        refused = self.uploads.acquire(context.user.user_id)
+        principal = context.principal()
+        wanted = ROUTE_PERMISSIONS[UPLOAD_ROUTE]
+        if not has_permission(principal, *wanted):
+            # The route's own guard would say the same after the body; say it before (and audit it the same way).
+            await anyio.to_thread.run_sync(self._record_upload_denial, core, principal, wanted, client_address)
+            return Rejection(403, Forbidden.code, Forbidden.public_message), None
+        refused = self.uploads.acquire(principal.user_id)
         if refused == "user":
             return Rejection(429, "RATE_LIMITED", "Another upload of yours is still in progress. Try again shortly.",
                              ((b"retry-after", str(UPLOAD_RETRY_AFTER_SECONDS).encode("ascii")),)), None
         if refused == "process":
             return Rejection(503, "SERVICE_BUSY", "The service is busy. Please try again in a moment.",
                              ((b"retry-after", str(UPLOAD_RETRY_AFTER_SECONDS).encode("ascii")),)), None
-        return None, context.user.user_id
+        return None, principal.user_id
+
+    @staticmethod
+    def _record_upload_denial(core: SecurityCore, principal: Principal, wanted: frozenset[Any],
+                              client_address: str) -> None:
+        """``access.denied`` with the details :func:`paycheck.api.deps._record_denial` writes for this route."""
+        details: dict[str, AuditValue] = {
+            "permission": "|".join(sorted(permission.value for permission in wanted)),
+            "method": UPLOAD_ROUTE[0], "route": UPLOAD_ROUTE[1],
+        }
+        label = network_label(client_address)
+        if label is not None:
+            details["client_net"] = label
+        with core.database.transaction() as conn:
+            core.audit.append(conn, action="access.denied", actor_user_id=principal.user_id, details=details)
 
     @staticmethod
     def _resolve_session(core: SecurityCore, token: str, user_agent: str | None) -> SessionContext | None:

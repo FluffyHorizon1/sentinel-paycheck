@@ -1,19 +1,25 @@
 """Review round 2, B6: unsafe requests are authenticated - session and CSRF against the *stored* MAC - before any
 body byte is read; multipart bodies also need a fully authenticated session and an upload slot; every body has a
-total deadline. Port of /tmp/review_b test_B_unauthenticated_multipart_is_parsed_before_auth, asserting it fails."""
+total deadline. Port of /tmp/review_b test_B_unauthenticated_multipart_is_parsed_before_auth, asserting it fails.
+
+Review round 3, B3-7 (port of /tmp/review_b/r3 test_upload_slots.py, asserting it fails): the upload is also
+*authorised* before the body - only a holder of ``invoice.upload``, on ``POST /api/invoices``, gets a slot and has
+a body parsed; multipart anywhere else is 415; one upload in flight per user."""
 
 from __future__ import annotations
 
 import secrets
+import time
 
 import anyio
+import httpx
 import pytest
 import starlette.formparsers as formparsers
 
-from paycheck.api.middleware import UPLOADS_PER_USER, SecurityMiddleware, UploadSlots
+from paycheck.api.middleware import UPLOAD_ROUTE, UPLOADS_PER_USER, SecurityMiddleware, UploadSlots
 from paycheck.auth.sessions import client_fingerprint, csrf_token_for
 from paycheck.contracts import Role
-from tests.api.conftest import new_client
+from tests.api.conftest import login_client, new_client
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
@@ -231,3 +237,117 @@ def test_without_a_core_the_middleware_fails_closed(settings):
     status, _, _ = anyio.run(lambda: _call(middleware, _scope("POST", "/api/suppliers", headers), [b"{}"]))
     assert status == 401
     assert client_fingerprint("ua")  # (the fingerprint helper the middleware shares with the dependencies)
+
+
+# ------------------------------------------------------------------------------------ round 3, B3-7 (PoC port)
+BOUNDARY = "----reviewB"
+MULTIPART = f"multipart/form-data; boundary={BOUNDARY}"
+
+
+def _audit(core, action):
+    with core.database.connection() as conn:
+        return [r["p"] for r in conn.execute(
+            "SELECT convert_from(payload, 'UTF8') AS p FROM audit_event WHERE action = %s ORDER BY seq", (action,))]
+
+
+def test_users_who_may_not_upload_cannot_hold_the_upload_slots(app, core, users, clock, parse_spy):
+    """PoC test_B6_slots_exhausted_by_users_without_upload_permission: two SECURITY_AUDITORs (no ``invoice.upload``)
+    each trickled two multipart bodies, held all four process slots for as long as they liked - 4 MiB were parsed
+    and spooled for them before the route said 403 - and the clerk's genuine upload got 503. Now each of them is
+    refused before a body byte is read, takes no slot, and the clerk uploads."""
+    auditors = [users.create(f"auditor.{n}", Role.SECURITY_AUDITOR) for n in ("one", "two")]
+    clerk = users.create("clerk.zoe", Role.FINANCE_CLERK)
+    sessions = [login_client(app, user, clock) for user in (*auditors, clerk)]
+    sent = {"chunks": 0}
+    results: dict[str, tuple[int, str | None, float]] = {}
+
+    async def slow_body(seconds: float):
+        yield (f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="document"; filename="x.pdf"\r\n'
+               "Content-Type: application/pdf\r\n\r\n%PDF-1.7\n").encode()
+        for _ in range(int(seconds / 0.25)):
+            await anyio.sleep(0.25)
+            sent["chunks"] += 1
+            yield b"A" * 65536
+        yield f"\r\n--{BOUNDARY}--\r\n".encode()
+
+    def headers(session, **extra):
+        return {"Origin": "https://testserver", "User-Agent": "testclient",
+                "X-CSRF-Token": session.headers["X-CSRF-Token"], **extra}
+
+    async def main() -> None:
+        transport = httpx.ASGITransport(app=app)
+
+        async def slow(tag: str, session) -> None:
+            async with httpx.AsyncClient(transport=transport, base_url="https://testserver",
+                                         cookies=dict(session.cookies.items())) as client:
+                started = time.monotonic()
+                response = await client.post("/api/invoices", content=slow_body(3.0),
+                                             headers=headers(session, **{"Content-Type": MULTIPART}))
+                results[tag] = (response.status_code, response.json()["error"]["code"], time.monotonic() - started)
+
+        async with anyio.create_task_group() as group:
+            for index, session in enumerate((sessions[0], sessions[0], sessions[1], sessions[1])):
+                group.start_soon(slow, f"auditor-{index}", session)
+            await anyio.sleep(0.5)  # the four trickling bodies are "in flight" (were: holding every slot)
+            async with httpx.AsyncClient(transport=transport, base_url="https://testserver",
+                                         cookies=dict(sessions[2].cookies.items())) as client:
+                response = await client.post(
+                    "/api/invoices", files={"document": ("inv.pdf", b"%PDF-1.7\n%%EOF\n", "application/pdf")},
+                    headers=headers(sessions[2]))
+                results["clerk"] = (response.status_code, response.json().get("error", {}).get("code"), 0.0)
+
+    anyio.run(main)
+    for index in range(4):
+        status, code, seconds = results[f"auditor-{index}"]
+        assert (status, code) == (403, "FORBIDDEN") and seconds < 2.0  # at once - not after their 3 s body
+    assert results["clerk"][0] not in {429, 503} and results["clerk"][1] not in {"SERVICE_BUSY", "RATE_LIMITED"}
+    assert parse_spy["calls"] == 1  # the clerk's body, and nobody else's, was parsed
+    denials = [event for event in _audit(core, "access.denied") if '"route":"/api/invoices"' in event]
+    assert len(denials) == 4 and all('"permission":"invoice.upload"' in e and '"method":"POST"' in e for e in denials)
+
+
+def test_an_unauthorised_upload_takes_no_slot_and_never_reaches_the_application(core, login, auditor, clerk):
+    async def never(scope, receive, send):  # pragma: no cover - must not be reached
+        raise AssertionError("the application must not run")
+
+    middleware = SecurityMiddleware(never, settings=core.settings, core=core)
+    upload = {"content-type": MULTIPART, "content-length": "4"}
+
+    async def main():
+        refused = await _call(middleware, _scope("POST", "/api/invoices", _session_headers(login(auditor), core, **upload)),
+                              [b"data"], stall=True)  # ... although its body never arrives
+        elsewhere = await _call(middleware, _scope("POST", "/api/suppliers", _session_headers(login(clerk), core, **upload)),
+                                [b"data"], stall=True)
+        return refused, elsewhere
+
+    (status, headers, body), (other_status, _, other_body) = anyio.run(main)
+    assert status == 403 and b'"code": "FORBIDDEN"' in body and headers["x-content-type-options"] == "nosniff"
+    assert other_status == 415 and b"UNSUPPORTED_MEDIA_TYPE" in other_body
+    assert middleware.uploads.in_flight == 0 and UPLOAD_ROUTE == ("POST", "/api/invoices")
+
+
+def test_multipart_is_refused_everywhere_but_on_the_upload_route(app, login, clerk, approver, client, parse_spy):
+    """Only the invoice upload parses multipart. Anywhere else FastAPI would still parse (and spool) such a body
+    for whoever sent it before answering 422 - so it is refused first, authenticated or not."""
+    files = {"document": ("x.pdf", b"%PDF-1.7\n" + b"A" * 300_000, "application/pdf")}
+    signed_in = login(clerk)
+    for path in ("/api/suppliers", "/api/exports", "/api/invoices/", "/api/auth/password", "/api/auth/logout",
+                 "/api/invoices/0b9f6a52-7f1c-4d0e-9a53-2f4f0a6f7c11/approvals", "/not-an-api-path"):
+        response = signed_in.post(path, files=files)
+        assert response.status_code == 415 and response.json()["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE", path
+        assert response.headers["x-content-type-options"] == "nosniff"
+    for path in ("/api/auth/login", "/api/auth/logout", "/api/suppliers"):  # nobody signed in: the same answer
+        assert client.post(path, files=files).status_code in {403, 415}, path
+    assert client.post("/api/auth/login", files=files).status_code == 415
+    assert login(approver).put("/api/invoices", files=files).status_code == 415  # the route is POST, nothing else
+    assert parse_spy == {"calls": 0, "bytes": 0}
+    assert signed_in.get("/api/auth/session").json()["stage"] == "mfa_verified"  # a 415 costs the session nothing
+
+
+def test_the_multipart_size_limit_exists_on_the_upload_route_only(login, clerk):
+    two_mib = b"x" * (2 * 1024 * 1024)
+    client = login(clerk)
+    elsewhere = client.post("/api/suppliers", content=two_mib, headers={"content-type": MULTIPART})
+    assert elsewhere.status_code == 413  # the 1 MiB limit applies whatever Content-Type is declared
+    upload = client.post("/api/invoices", content=two_mib, headers={"content-type": MULTIPART})
+    assert upload.status_code not in {413, 415}  # within the upload limit: read and handed to the route

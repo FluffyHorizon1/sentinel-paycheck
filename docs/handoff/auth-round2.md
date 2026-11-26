@@ -132,6 +132,7 @@ calls `revoke_active` or writes `user_signing_key.revoked_at`.
 | `device_cookie_name` / `device_cookie_days` | `__Host-paycheck_device` / 90 | default | `__Host-` prefix (also at start-up, any env) |
 | `temporary_credential_ttl_hours` | 24 (1..168) | default | <= 72 |
 | `argon2_memory_budget_mib` / `argon2_max_waiting` / `argon2_wait_seconds` | 256 / 16 / 2.0 | 64 / 16 / 10.0 | budget >= one computation; with uploads <= half cgroup limit (start-up) |
+| `argon2_anonymous_share_percent` / `argon2_anonymous_max_waiting` (round 3) | 50 (10..90) / 4 (0..256) | default | the anonymous share and the remainder each >= one computation |
 | `upload_max_concurrent` | 4 | default | spool fits temp dir and memory (start-up) |
 | `request_body_timeout_seconds` | 120 (1..900) | 60 | - |
 
@@ -175,6 +176,94 @@ in the audit chain; `--password-file` refused) and `tests/foundation/test_crypto
   could pass `reason=` to `revoke`.
 * Residual: anonymous counters are per process and reset on restart (multi-instance needs a shared store behind
   `LoginThrottle`); a genuine user on a *new* device can be blocked during a distributed attack (administrator unlock
-  clears this process's state); an authenticated insider can hold up to 2 upload slots for the body deadline; a TOTP
+  clears this process's state); a user who may upload can hold one upload slot for the body deadline (round 3:
+  one per user, and only holders of `invoice.upload`); a TOTP
   attacker who already has the password can block the account's step-up (deliberate: it also revokes their session
   and is audited); device cookies are per browser profile and one account at a time.
+
+## 7. Review round 3 (stream B re-attack: B3-1, B3-3, B3-7, INFO)
+
+All round-2 PoCs still fail; the three new ones (`/tmp/review_b/r3/poc_tests/test_{gate_dos,recovery_blocked,
+upload_slots}.py`) now fail to exploit and are ported as regression tests.
+
+### B3-1 - an anonymous login flood can no longer starve step-up (`argon2gate.py`, `stepup.py`, `authentication.py`)
+* **Two lanes** in the gate. *Anonymous* = password checks of logins without a valid device cookie (real and unknown
+  usernames alike): at most `argon2_anonymous_share_percent` (50 %) of the budget and `argon2_anonymous_max_waiting`
+  (4) waiting places. *Session* (default) = step-up, signing, password change, logins from a trusted device,
+  administration: may use the whole budget - so the other half is always its own - and its waiters go first (no
+  anonymous admission while session work waits). Nested admissions stay in the lane of the enclosing one.
+* **Cheap refusal**: with the anonymous waiting room full, a login without a device cookie is answered `503` before
+  the database is asked - no lookup, no counter, no audit event, no Argon2 (PoC re-run: 1.4 M refusals in 8 s next
+  to six successful step-ups; refusals are logged at most once per 10 s per lane).
+* **One admission per sign-off**: step-up reserves `max(password check, signing-key unwrap)` *before* anything is
+  spent, in the session lane, with `carry=True`; the API middleware runs every request inside
+  `gate.request_scope()`, so on success the reservation stays with the request and `sign_statement` (once or twice)
+  runs inside it - it never asks the gate again, hence never `503` after the TOTP step was consumed. A failed
+  step-up keeps nothing. The reservation is returned when the response *starts* (a slow reader holds none); a
+  computation still running in it keeps it until it ends, so the budget is never exceeded. Outside a request
+  (CLI, direct calls) nothing is kept and behaviour is as before. No workflow code changed.
+* Ceiling for parameters read from storage = what every lane can admit (`gate.ceiling_kib`, the anonymous share).
+  A configuration whose anonymous share cannot hold one computation is refused when the core is built, in every
+  environment (no login could run); production additionally requires the remainder to hold one.
+* Residual: during such a flood a sign-in from a browser *without* a device cookie can itself meet `503` (the
+  flood and the newcomer share the anonymous lane; the edge's per-client limits are what thins the flood). Known
+  browsers and signed-in users are unaffected. A holder of valid credentials can still occupy session-lane slots
+  with successful sign-offs, at the edge's rate and one per TOTP step - attributable and audited.
+* nginx: every limit zone is keyed on `$client_key` - the IPv4 address or the IPv6 **/64** (a `map` over nginx's
+  textual address; its regular expressions are executed in `tests/security/test_edge_config.py` against a port of
+  `ngx_inet6_ntop`, and agree with `rate_limit_key`). The listener is still IPv4-only (`listen 8443`); the keys
+  matter as soon as an IPv6 listener or a dual-stack front is added.
+
+### B3-3 - a recovery code can always be redeemed (`lockout.py`, `recovery.py`, `passwords.py`)
+* A sign-in attempt whose password has the **form of a recovery code** is neither refused by nor counted in the
+  account-wide counter - per client only (five, then back-off; ample for 100 random bits). The form is decided on
+  the submitted text alone, so real, unknown and reset accounts behave identically (no oracle).
+* What makes that safe: `canonical_code` now defines the form narrowly - four groups of five Crockford symbols, any
+  case, separators only *between* the groups, after NFKC (the normalisation every password gets) - and the password
+  policy refuses new passwords of that form (`recovery_code_form`). A text verifies against a password exactly when
+  both normalise to the same string, so nothing of that form verifies against a policy-compliant password.
+* Not covered: an administrator-set *initial password* (not code-shaped) is still subject to the account-wide
+  counter - prefer `reset-password` / `reset-mfa` (codes) for accounts under attack. Passwords set before this rule
+  that happen to have the form would get per-client throttling only (none exist: pre-production).
+
+### B3-7 - uploads are authorised before the body (`middleware.py`)
+* `multipart/form-data` is accepted on `POST /api/invoices` only, and only from a fully authenticated holder of the
+  route's permission in `ROUTE_PERMISSIONS` (`invoice.upload`): otherwise `403 FORBIDDEN` (audited `access.denied`,
+  same details as the route guard) before a body byte is read and **without taking a slot**. On every other unsafe
+  request multipart is `415 UNSUPPORTED_MEDIA_TYPE`, authenticated or not (login and logout included); the 13 MiB
+  body limit exists on the upload route only. `UPLOADS_PER_USER = 1`; the nginx comment says the same (a test
+  compares them).
+
+### INFO
+* **Throttle memory**: refusals are decided on existing entries and allocate nothing; an attempt that never ran
+  (`503`) gives its entries back; ceilings 50,000 accounts, 32 clients + 16 devices per account, 65,536 client
+  counters overall (beyond: counted account-wide only; code-shaped attempts not at all); stale entries are swept.
+  Measured with every ceiling reached: 31 MiB (about 45 MiB if every counter also holds a block) - was ~2.8 GiB.
+* **Throttled logins in the audit log**: aggregated - first refusal of an account at once, then at most one event
+  per account per minute with `refused: <count>`, at most 30 per minute overall; the remainder travels as
+  `refused_before` on the account's next audited attempt. A blocked login now writes nothing in the common case.
+* **Slow readers** (nginx; `proxy_max_temp_file_size 0` met uvicorn's `--limit-concurrency 100`): buffers of
+  272 KiB per connection hold every JSON answer, so the API connection is released at once; the console's hashed
+  bundles are served from an nginx cache (`/assets/`, only what the API marks cacheable, key = path); page previews
+  get ~1 MiB buffers and caps (6 per client, 32 overall). Locations with their own `limit_conn` now repeat
+  `limit_conn perip 30` (nginx inherits none otherwise - the upload and step-up locations had silently lost it).
+  Proxy container: tmpfs 48 MiB, `mem_limit` 512 MiB. Residual: a signed-in client reading an answer larger than
+  its buffers (a preview above ~1 MiB, a JSON answer above 272 KiB) holds one API connection while it reads -
+  bounded per client (30) and, for previews, overall (32 of the API's 100).
+* **Step-up limits** cover all five step-up routes (added `invoices/{id}/callback` and
+  `suppliers/{id}/contacts/{contact_id}/verify`); a test derives the routes from the request models.
+
+### Settings, wire, tests
+* Settings: `argon2_anonymous_share_percent` (50), `argon2_anonymous_max_waiting` (4) - table in section 3.
+* Wire: multipart anywhere but `POST /api/invoices` -> `415`; upload without `invoice.upload` -> `403` before the
+  body; one upload in flight per user (`429`); a new password of recovery-code form -> `400`; recovery codes accept
+  separators only between the groups; audit details `refused`, `refused_before`, `code_shaped`. API.md updated.
+* Tests: `tests/security/test_edge_config.py` (new), additions to `tests/security/test_{argon2_gate,
+  lockout_policy,passwords}.py` and `tests/api/test_auth_round2_{argon2,recovery,lockout,uploads}.py`. The memory
+  probe now reads `VmHWM` (`ru_maxrss` is inherited across fork+exec, which made it vacuous in a large test run).
+* nginx is still not installed here: the configuration was not parsed by nginx. Run `nginx -t` in the image before
+  release (new directives: `map` with named captures, `proxy_cache_path`/`proxy_cache*`, `proxy_buffers`,
+  `limit_conn_zone $server_name`).
+* For others: `deploy/README.md` (proxy section) and `docs/OPERATIONS.md`/`docs/SECURITY.md` (settings tables) do
+  not yet mention the two settings, the asset cache or the page-preview caps.
+

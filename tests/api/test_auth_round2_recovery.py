@@ -1,6 +1,9 @@
 """Review round 2, B2: an administrator reset replaces the password with a single-use, short-lived recovery code
 (shown once, never stored or audited in clear), so a phished password plus a help-desk reset no longer takes the
-account over. Port of /tmp/review_b test_B_mfa_reset_lets_old_password_holder_take_over, asserting it fails."""
+account over. Port of /tmp/review_b test_B_mfa_reset_lets_old_password_holder_take_over, asserting it fails.
+
+Review round 3, B3-3 (port of /tmp/review_b/r3 test_recovery_blocked.py, asserting it fails): nobody can keep the
+user from redeeming the code by exhausting the account-wide failure counter."""
 
 from __future__ import annotations
 
@@ -15,6 +18,8 @@ from paycheck.auth.recovery import canonical_code
 from paycheck.auth.totp import code_for_step, time_step
 from paycheck.contracts import Role
 from paycheck.db.repositories import users as users_repo
+from paycheck.errors import AccountLocked, InvalidCredentials
+from tests.api.conftest import login_client, new_client
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
@@ -204,3 +209,93 @@ def test_a_code_reset_that_keeps_the_authenticator_asks_for_it_first(users, core
     assert changed.status_code == 204
     assert _session(client)["stage"] == "mfa_verified"
     assert '"method":"recovery_code"' in _events(core, "admin.password.reset")[-1]
+
+
+# ------------------------------------------------------------------------------------ round 3, B3-3 (PoC port)
+WRONG_GUESS = "Wrong-Guess-12345"  # gitleaks:allow - fictional test password
+WRONG_CODE = "ABCDE-FGHJK-MNPQR-STVWX"
+
+
+def _attempt(core, username, password, source) -> str:
+    try:
+        core.authenticator.login(username=username, password=password, user_agent="testclient", presented_token=None,
+                                 client_address=source)
+    except AccountLocked:
+        return "423"
+    except InvalidCredentials:
+        return "401"
+    return "200"
+
+
+def _account_wide_block(core, username, now):
+    return core.login_throttle.blocked_until(core.login_throttle.account_key(username), now)
+
+
+def test_a_recovery_code_is_redeemable_while_the_account_wide_counter_is_kept_blocked(app, core, users, clock):
+    """PoC test_B1_recovery_code_cannot_be_redeemed_during_distributed_block: a reset voids every device cookie, so
+    the user redeeming the code is an untrusted client; four networks x five wrong passwords exhausted the
+    account-wide budget and one more request after each block kept it shut past the code's 24 h - the genuine code
+    got 423 every time. The same attack, sustained for hours: the code still signs the user in."""
+    victim = users.create("approver.rae", Role.FINANCE_APPROVER)
+    admin = users.create("admin.ann", Role.SYSTEM_ADMIN)
+    code = login_client(app, admin, clock).post(f"/api/admin/users/{victim.public_id}/reset-mfa").json()["recovery_code"]
+    issued_at = clock.now()
+    attacker = [[_attempt(core, victim.username, WRONG_GUESS, f"203.0.113.{n}") for _ in range(5)] for n in (1, 2, 3, 4)]
+    assert attacker == [["401", "401", "401", "401", "423"]] * 4
+    assert _attempt(core, victim.username, WRONG_GUESS, "198.51.100.77") == "423"  # the account-wide block is real
+    for _ in range(5):  # sustain it: one more failure as soon as each block ends (15 min, 30 min, ... 8 h)
+        clock.advance(seconds=(_account_wide_block(core, victim.username, clock.now()) - clock.now()).total_seconds() + 1)
+        assert _attempt(core, victim.username, WRONG_GUESS, "203.0.113.9") == "423"
+    assert clock.now() - issued_at > timedelta(hours=7)
+    assert _account_wide_block(core, victim.username, clock.now()) - clock.now() > timedelta(hours=7)
+    assert _attempt(core, victim.username, "Still-Not-The-Code-1", "198.51.100.77") == "423"  # passwords: still refused
+    assert _attempt(core, victim.username, code, "198.51.100.77") == "200"  # the genuine code: redeemed
+    assert '"method":"recovery_code"' in _events(core, "auth.login.succeeded")[-1]
+
+
+def test_wrong_codes_block_their_sender_only_and_are_treated_alike_for_every_account(make_app, users, login, admin, core):
+    """Code-shaped guesses are counted per client - enough for a 100-bit secret - and never account-wide, whatever
+    the account: a reset one, an ordinary one, or none at all (the shape of the text decides; no oracle)."""
+    app = make_app(trusted_proxies=("10.0.0.0/8",))
+    security = app.state.security
+    reset_user = users.create("approver.reset", Role.FINANCE_APPROVER)
+    ordinary = users.create("approver.ordinary", Role.FINANCE_APPROVER)
+    code = _reset(login(admin), reset_user).json()["recovery_code"]
+
+    def client(address):
+        return new_client(app, peer=("10.0.0.5", 443), **{"X-Forwarded-For": address})
+
+    for username in (reset_user.username, ordinary.username, "nobody.at.all"):
+        for network in range(6):  # 30 wrong codes from six networks: more than the account-wide budget of 20
+            statuses = [_login(client(f"203.0.113.{network}"), username, WRONG_CODE).status_code for _ in range(6)]
+            assert statuses == [401, 401, 401, 401, 423, 423], username
+        fresh = _login(client("198.51.100.77"), username, WRONG_CODE.lower().replace("-", " "))
+        assert fresh.status_code == 401, username  # a client that has not failed is still heard, for every account
+        assert _login(client("198.51.100.78"), username, WRONG_GUESS).status_code == 401  # nothing was counted account-wide
+    assert security.login_throttle.blocked_until(security.login_throttle.account_key(ordinary.username),
+                                                 security.clock.now()) is not None  # the per-client blocks exist
+    failures = [event for event in _events(core, "auth.login.failed") if '"code_shaped":true' in event]
+    assert failures and all("untrusted_failures" not in event for event in failures)
+    assert code not in "".join(_payloads(core))
+    redeemed = _login(client("198.51.100.77"), reset_user.username, code)
+    assert redeemed.status_code == 200 and redeemed.json()["stage"] == "password_change_required"
+    assert _login(client("198.51.100.79"), ordinary.username, ordinary.password).status_code == 200
+
+
+def test_nobody_can_choose_a_password_of_the_form_of_a_recovery_code(login, admin, clerk, make_client, core):
+    """The exemption above is safe because only genuine codes have that form: not a user's new password ..."""
+    code = _reset(login(admin), clerk).json()["recovery_code"]
+    client = make_client()
+    assert _login(client, clerk.username, code).status_code == 200
+    for chosen in (WRONG_CODE, "abcde fghjk mnpqr stvwx", "correcthorsebattery1", code):
+        refused = client.post("/api/auth/password", json={"current_password": code, "new_password": chosen})
+        assert refused.status_code == 400 and refused.json()["error"]["code"] == "VALIDATION_ERROR", chosen
+        assert "form of a recovery code" in refused.json()["error"]["message"] and chosen not in refused.text
+    assert client.post("/api/auth/password", json={"current_password": code,
+                                                   "new_password": OWN_PASSWORD}).status_code == 204
+    # ... and not one an administrator sets for somebody else.
+    new_user = {"username": "clerk.codeform", "display_name": "Code Form", "roles": ["FINANCE_CLERK"]}
+    admin_client = login(admin)
+    created = admin_client.post("/api/admin/users", json={**new_user, "initial_password": WRONG_CODE})
+    assert created.status_code == 400 and "form of a recovery code" in created.json()["error"]["message"]
+    assert admin_client.post("/api/admin/users", json={**new_user, "initial_password": OWN_PASSWORD}).status_code == 201

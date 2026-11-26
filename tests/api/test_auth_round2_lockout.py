@@ -190,3 +190,38 @@ def test_a_password_login_does_not_refill_the_second_factor_budget(client, clerk
     assert attempts == [401] * (settings.login_max_failures - 1) + [423]
     assert _failed_logins(core, clerk.user_id)["locked_until"] is not None
     assert '"source":"mfa"' in _events(core, "auth.lockout")[-1]
+
+
+# ------------------------------------------------------------------------------- round 3: refusals and the audit log
+def test_refused_logins_do_not_buy_audit_writes(make_app, users, clock, settings):
+    """Review round 3: a blocked login costs no Argon2 work, and each one used to write an audit event - a cheap
+    amplifier on the hash-chained log. Now: one event when the refusals start, then one per account per minute
+    carrying the count; what is left over is reported with the next attempt that runs."""
+    app = _behind_proxy(make_app)
+    core = app.state.security
+    victim = users.create("approver.eve", Role.FINANCE_APPROVER)
+    attacker = new_client(app, peer=PROXY, **{"X-Forwarded-For": ATTACKER_NET})
+    for _ in range(settings.login_max_failures):
+        _login(attacker, victim.username)
+    for username in (victim.username, "nobody.at.all"):  # the unknown account: blocked the same way first
+        if username != victim.username:
+            for _ in range(settings.login_max_failures):
+                _login(attacker, username)
+        before = len(_events(core, "auth.login.failed"))
+        statuses = {_login(attacker, username).status_code for _ in range(200)}
+        assert statuses == {423}
+        throttled = _events(core, "auth.login.failed")[before:]
+        assert len(throttled) == 1 and '"reason":"throttled"' in throttled[0] and '"refused":1' in throttled[0]
+    clock.advance(seconds=61)
+    before = len(_events(core, "auth.login.failed"))
+    assert _login(attacker, victim.username).status_code == 423
+    summary = _events(core, "auth.login.failed")[before:]
+    assert len(summary) == 1 and '"refused":200' in summary[0] and '"scope":"source"' in summary[0]
+    for _ in range(7):
+        assert _login(attacker, victim.username).status_code == 423
+    # The seven refusals since the last event travel with the next attempt that is actually checked.
+    genuine = new_client(app, peer=PROXY, **{"X-Forwarded-For": VICTIM_NET})
+    assert _login(genuine, victim.username, victim.password).status_code == 200
+    assert '"refused_before":7' in _events(core, "auth.login.succeeded")[-1]
+    assert _login(genuine, victim.username, victim.password).status_code == 200
+    assert "refused_before" not in _events(core, "auth.login.succeeded")[-1]

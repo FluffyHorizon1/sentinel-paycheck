@@ -8,9 +8,11 @@ from paycheck.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PasswordPolicyViolation,
     PasswordService,
+    has_recovery_code_form,
     load_blocklist,
     normalise_password,
 )
+from paycheck.auth.recovery import canonical_code, new_code
 from paycheck.config import Argon2Params
 from paycheck.errors import ConfigurationError
 
@@ -61,6 +63,43 @@ def test_acceptable_passwords_need_no_composition_rules(service, password):
 )
 def test_policy_rejections(service, password, expected):
     assert reason(service, password, username="clerk.amy", display_name="Amy Clerk") == expected
+
+
+# Review round 3, B3-3: sign-in attempts of the form of a recovery code stay out of the account-wide failure counter,
+# so no password anybody chooses may have that form (it would be guessable past that counter).
+@pytest.mark.parametrize(
+    "password",
+    ["7KQ2M-X9TRC-4HWBN-ZD3FP", "7kq2m x9trc 4hwbn zd3fp", "7KQ2MX9TRC4HWBNZD3FP", "correcthorsebattery1",
+     "\uff53\uff41\uff46\uff46\uff52-onGla-cierH-arp31",  # full-width "saffr": NFKC makes it the plain text
+     "  ABCDE.FGHJK_MNPQR-STVWX  ", "glacierharpsaffron31"],
+)
+def test_passwords_of_the_form_of_a_recovery_code_are_refused(service, password):
+    assert has_recovery_code_form(password)
+    assert reason(service, password, username="clerk.amy", display_name="Amy Clerk") == "recovery_code_form"
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["Saffron-Glacier-Harp-31",  # 20 letters and digits, but not grouped as a code
+     "7KQ2M-X9TRC-4HWBN-ZD3FU",  # "U" is not in the alphabet
+     "7KQ2M-X9TRC-4HWBN-ZD3FP7", "7KQ2M-X9TRC-4HWBN-ZD3F", "7KQ2M/X9TRC/4HWBN/ZD3FP", "tangerine oyster violin"],
+)
+def test_the_form_is_narrow(service, password):
+    assert not has_recovery_code_form(password) and canonical_code(password) is None
+    assert reason(service, password) != "recovery_code_form"
+
+
+def test_the_form_is_decided_on_the_text_that_is_hashed():
+    """Whatever verifies against a stored password has the same NFKC form as that password - so one check on the
+    normalised text covers every spelling an attacker could submit (and every genuine code has the form)."""
+    for _ in range(50):
+        code = new_code()
+        assert has_recovery_code_form(code) and canonical_code(code) == code
+    fullwidth = "".join(chr(ord(ch) + 0xFEE0) if ch.isalnum() else ch for ch in "ABCDE-FGHJK-MNPQR-STVWX")
+    assert fullwidth != "ABCDE-FGHJK-MNPQR-STVWX" and not fullwidth[0].isascii()
+    assert normalise_password(fullwidth) == "ABCDE-FGHJK-MNPQR-STVWX" and has_recovery_code_form(fullwidth)
+    assert canonical_code("ABCDE\u00a0FGHJK\u3000MNPQR\u2003STVWX") == "ABCDE-FGHJK-MNPQR-STVWX"  # NBSP & co. are spaces
+    assert canonical_code("x" * 65) is None
 
 
 def test_length_counts_code_points_after_nfkc(service):
