@@ -5,8 +5,13 @@
 version: 2
 updates:
   # Python: pyproject.toml and the hash-pinned pip-compile locks (requirements/*.in -> *.txt).
+  # Policy lists in requirements/ (audit exceptions, sdist allow-list) are not pip manifests;
+  # exclude them so Dependabot does not try to parse them as requirement files.
   - package-ecosystem: pip
     directories: ["/", "/requirements"]
+    exclude-paths:
+      - "**/audit-exceptions.txt"
+      - "**/sdist-allowlist.txt"
     schedule:
       interval: weekly
       day: monday
