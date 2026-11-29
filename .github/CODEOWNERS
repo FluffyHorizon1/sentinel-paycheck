@@ -3,73 +3,70 @@
 # GitHub treats several owners on one line as "any one of" - security-critical paths list the security owner and
 # the domain owner so that either can review, and the PR template's security checklist must still be completed.
 #
-# PLACEHOLDERS: the handles below are team-style placeholders, not real accounts. Replace them with the real
-# organisation teams (or user names) before enabling the branch protection rule:
-#   @sentinel/finnian   security architecture, cryptography, DevSecOps, supply chain
-#   @sentinel/cameron   database, documentation, risk engine and ML
-#   @sentinel/dawid     web console, document pipeline, synthetic corpus
+# Owner: @FluffyHorizon1 (Secured Cyber Solutions Ltd).
+# Path lists below record the original component areas; every path is owned by the same account.
 
-# Default: any team member.
-*                                       @sentinel/finnian @sentinel/cameron @sentinel/dawid
+# Default.
+*                                       @FluffyHorizon1
 
 # --- database, documentation, risk -----------------------------------------------------------------------------------
-/db/                                    @sentinel/cameron
-/docs/                                  @sentinel/cameron
-/paycheck/risk/                         @sentinel/cameron
-/paycheck/features/                     @sentinel/cameron
-/paycheck/ml/                           @sentinel/cameron
-/paycheck/ledger/                       @sentinel/cameron
-/paycheck/retention/                    @sentinel/cameron
+/db/                                    @FluffyHorizon1
+/docs/                                  @FluffyHorizon1
+/paycheck/risk/                         @FluffyHorizon1
+/paycheck/features/                     @FluffyHorizon1
+/paycheck/ml/                           @FluffyHorizon1
+/paycheck/ledger/                       @FluffyHorizon1
+/paycheck/retention/                    @FluffyHorizon1
 
 # --- web console and document pipeline ---------------------------------------------------------------------------------
-/frontend/                              @sentinel/dawid
-/paycheck/document/                     @sentinel/dawid
-/paycheck/provenance/                   @sentinel/dawid
-/paycheck/ingest/                       @sentinel/dawid
-/tools/corpus/                          @sentinel/dawid
+/frontend/                              @FluffyHorizon1
+/paycheck/document/                     @FluffyHorizon1
+/paycheck/provenance/                   @FluffyHorizon1
+/paycheck/ingest/                       @FluffyHorizon1
+/tools/corpus/                          @FluffyHorizon1
 
 # --- security-critical (last, so these win) ------------------------------------------------------------------------------
 # Identity, sessions, keys, audit chain, dual control, payment export
-/paycheck/auth/                         @sentinel/finnian
-/paycheck/crypto/                       @sentinel/finnian
-/paycheck/audit/                        @sentinel/finnian
-/paycheck/policy/                       @sentinel/finnian
-/paycheck/export/                       @sentinel/finnian
-/paycheck/config.py                     @sentinel/finnian
-/paycheck/errors.py                     @sentinel/finnian
-/paycheck/api/middleware.py             @sentinel/finnian
-/paycheck/api/deps.py                   @sentinel/finnian
+/paycheck/auth/                         @FluffyHorizon1
+/paycheck/crypto/                       @FluffyHorizon1
+/paycheck/audit/                        @FluffyHorizon1
+/paycheck/policy/                       @FluffyHorizon1
+/paycheck/export/                       @FluffyHorizon1
+/paycheck/config.py                     @FluffyHorizon1
+/paycheck/errors.py                     @FluffyHorizon1
+/paycheck/api/middleware.py             @FluffyHorizon1
+/paycheck/api/deps.py                   @FluffyHorizon1
 # Database invariants and privileges (DB-1..DB-9)
-/db/migrations/                         @sentinel/finnian @sentinel/cameron
-/db/bootstrap_roles.sql                 @sentinel/finnian @sentinel/cameron
+/db/migrations/                         @FluffyHorizon1
+/db/bootstrap_roles.sql                 @FluffyHorizon1
 # Model integrity (signed bundles, CWE-502) and memory-unsafe code that parses model files
-/paycheck/ml/serving.py                 @sentinel/finnian @sentinel/cameron
-/paycheck/ml/model_format.py            @sentinel/finnian @sentinel/cameron
-/paycheck/ml/native.py                  @sentinel/finnian @sentinel/cameron
-/native/                                @sentinel/finnian @sentinel/cameron
+/paycheck/ml/serving.py                 @FluffyHorizon1
+/paycheck/ml/model_format.py            @FluffyHorizon1
+/paycheck/ml/native.py                  @FluffyHorizon1
+/native/                                @FluffyHorizon1
 # Hostile-content sandbox boundary (TB3)
-/paycheck/document/sandbox.py           @sentinel/finnian @sentinel/dawid
-/paycheck/document/service.py           @sentinel/finnian @sentinel/dawid
-/paycheck/document/worker.py            @sentinel/finnian @sentinel/dawid
-/paycheck/document/protocol.py          @sentinel/finnian @sentinel/dawid
-/paycheck/document/limits.py            @sentinel/finnian @sentinel/dawid
+/paycheck/document/sandbox.py           @FluffyHorizon1
+/paycheck/document/service.py           @FluffyHorizon1
+/paycheck/document/worker.py            @FluffyHorizon1
+/paycheck/document/protocol.py          @FluffyHorizon1
+/paycheck/document/limits.py            @FluffyHorizon1
 # Browser security policy and the one reviewed web-storage exception (.semgrep/paycheck.yml)
-/frontend/vite.config.ts                @sentinel/finnian @sentinel/dawid
-/frontend/src/lib/preferences.ts        @sentinel/finnian @sentinel/dawid
-/frontend/package-lock.json             @sentinel/finnian @sentinel/dawid
-/frontend/.npmrc                        @sentinel/finnian @sentinel/dawid
+/frontend/vite.config.ts                @FluffyHorizon1
+/frontend/src/lib/preferences.ts        @FluffyHorizon1
+/frontend/package-lock.json             @FluffyHorizon1
+/frontend/.npmrc                        @FluffyHorizon1
 # Dependencies, threat model, deployment, pipeline, policy
-/pyproject.toml                         @sentinel/finnian @sentinel/cameron
-/docs/THREAT_MODEL.md                   @sentinel/finnian @sentinel/cameron
-/docs/handoff/devsecops.md              @sentinel/finnian
-/requirements/                          @sentinel/finnian
-/deploy/                                @sentinel/finnian
-/scripts/                               @sentinel/finnian
-/.github/                               @sentinel/finnian
-/.semgrep/                              @sentinel/finnian
-/.gitleaks.toml                         @sentinel/finnian
-/.pre-commit-config.yaml                @sentinel/finnian
-/.dockerignore                          @sentinel/finnian
-/.gitignore                             @sentinel/finnian
-/Makefile                               @sentinel/finnian
-/SECURITY.md                            @sentinel/finnian
+/pyproject.toml                         @FluffyHorizon1
+/docs/THREAT_MODEL.md                   @FluffyHorizon1
+/docs/handoff/devsecops.md              @FluffyHorizon1
+/requirements/                          @FluffyHorizon1
+/deploy/                                @FluffyHorizon1
+/scripts/                               @FluffyHorizon1
+/.github/                               @FluffyHorizon1
+/.semgrep/                              @FluffyHorizon1
+/.gitleaks.toml                         @FluffyHorizon1
+/.pre-commit-config.yaml                @FluffyHorizon1
+/.dockerignore                          @FluffyHorizon1
+/.gitignore                             @FluffyHorizon1
+/Makefile                               @FluffyHorizon1
+/SECURITY.md                            @FluffyHorizon1
