@@ -68,6 +68,20 @@ def _second_id(original_id: bytes, label: str) -> ByteStringObject:
     return ByteStringObject(hashlib.sha256(original_id + label.encode("utf-8")).digest()[:16])
 
 
+def _apply_incremental_file_id(writer: PdfWriter, id_label: str) -> None:
+    """Keep ID[0] and regenerate ID[1] (PDF 32000-1 14.4).
+
+    pypdf 7.2 renamed the private ``PdfWriter._ID`` attribute to ``_file_identifiers``.
+    There is no public setter that preserves a deterministic second identifier
+    (``generate_file_identifiers`` uses random bytes), so this helper writes the
+    7.2 name when present and otherwise the 7.1 name.
+    """
+    attr = "_file_identifiers" if hasattr(writer, "_file_identifiers") else "_ID"
+    current = getattr(writer, attr, None)
+    if current:
+        setattr(writer, attr, ArrayObject([current[0], _second_id(bytes(current[0]), id_label)]))
+
+
 def overlay_bank_details(pdf: bytes, replacements: list[Replacement], *, producer: str, modified: datetime,
                          id_label: str) -> bytes:
     """Return ``pdf`` plus one incremental update that overlays ``replacements`` on page 1."""
@@ -99,8 +113,7 @@ def overlay_bank_details(pdf: bytes, replacements: list[Replacement], *, produce
     contents.append(writer._add_object(restore))
     page[NameObject("/Contents")] = contents
     writer.add_metadata({"/Producer": producer, "/ModDate": pdf_date(modified)})
-    if writer._ID:  # PDF 32000-1 14.4: keep ID[0], regenerate ID[1]
-        writer._ID = ArrayObject([writer._ID[0], _second_id(bytes(writer._ID[0]), id_label)])
+    _apply_incremental_file_id(writer, id_label)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
@@ -116,8 +129,7 @@ def fill_form_fields(pdf: bytes, values: dict[str, str], *, modified: datetime, 
     if producer:
         metadata["/Producer"] = TextStringObject(producer)
     writer.add_metadata(metadata)
-    if writer._ID:
-        writer._ID = ArrayObject([writer._ID[0], _second_id(bytes(writer._ID[0]), id_label)])
+    _apply_incremental_file_id(writer, id_label)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
