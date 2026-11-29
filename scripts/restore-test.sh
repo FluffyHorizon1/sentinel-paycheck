@@ -38,6 +38,7 @@
 #        PAYCHECK_BACKUP_CERT=cert.pem PAYCHECK_BACKUP_SIGNER_CERT=backup-signer-certs.pem \
 #        scripts/restore-test.sh /path/paycheck-db-<stamp>.dump.cms
 set -euo pipefail
+python="${PAYCHECK_PYTHON:-python3}"
 shopt -s inherit_errexit  # command substitutions keep set -e, so a failing helper aborts with its own message
 umask 077
 
@@ -134,7 +135,7 @@ bad="$(sed -E '/^;/d; /^[[:space:]]*$/d; s/^[0-9]+; [0-9]+ [0-9]+ //' "$work/toc
 
 # Admin DSN: password moved to a private PGPASSFILE (read from the environment, never from argv).
 export PGPASSFILE="$work/.pgpass"
-admin_dsn="$(PAYCHECK_PGPASS_OUT="$PGPASSFILE" python3 -I - <<'PY'
+admin_dsn="$(PAYCHECK_PGPASS_OUT="$PGPASSFILE" "$python" -I - <<'PY'
 import os
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -153,7 +154,7 @@ PY
 # 5. Scratch database owned by an ephemeral role that is a member of nothing (B3-4). The password never appears in
 #    argv or SQL text: libpq computes the SCRAM-SHA-256 verifier client-side (PQencryptPasswordConn).
 restore_dsn="$(ADMIN="$admin_dsn" DB="$scratch" ROLE="$restore_role" PAYCHECK_PGPASS_OUT="$PGPASSFILE" \
-  STATEMENT_TIMEOUT="${PAYCHECK_RESTORE_STATEMENT_TIMEOUT:-15min}" python3 -I - <<'PY'
+  STATEMENT_TIMEOUT="${PAYCHECK_RESTORE_STATEMENT_TIMEOUT:-15min}" "$python" -I - <<'PY'
 import os
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -227,5 +228,5 @@ fi
 
 # 6. Audit verification (hash chain, MACs, signed checkpoints, witness) as the ephemeral role.
 PAYCHECK_ADMIN_DSN="$restore_dsn" PAYCHECK_DATABASE_URL="$restore_dsn" PAYCHECK_DATA_DIR="$data_dir" \
-  python3 -m paycheck.cli audit verify
+  "$python" -m paycheck.cli audit verify
 echo "restore-test: $name authenticated (pinned signer, at $stamp), decrypted, restored into $scratch by an isolated non-superuser role, and the audit chain verified"

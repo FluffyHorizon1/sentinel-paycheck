@@ -85,13 +85,18 @@ def quiet_libraries() -> None:
     for blocked in ("pandas", "numpy"):
         if blocked not in sys.modules:
             sys.modules[blocked] = None  # type: ignore[assignment]
-    import pypdf.filters
+    import pypdf
 
-    pypdf.filters.ZLIB_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
-    pypdf.filters.LZW_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
-    pypdf.filters.RUN_LENGTH_MAX_OUTPUT_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
-    pypdf.filters.MAX_DECLARED_STREAM_LENGTH = TRIAGE_MAX_STREAM_DECOMPRESSED
-    pypdf.filters.JBIG2DEC_BINARY = None  # never spawn the external jbig2dec decoder
+    # pypdf 7 removed the module-level cap constants: assigning them makes PdfReader
+    # raise (apply_legacy_configuration), which the object walk reports as
+    # object-walk-incomplete on every document. Use the Configuration API instead.
+    pypdf.overwrite_configuration(
+        zlib_maximum_output_length=TRIAGE_MAX_STREAM_DECOMPRESSED,
+        lzw_maximum_output_length=TRIAGE_MAX_STREAM_DECOMPRESSED,
+        run_length_maximum_output_length=TRIAGE_MAX_STREAM_DECOMPRESSED,
+        maximum_declared_stream_length=TRIAGE_MAX_STREAM_DECOMPRESSED,
+        jbig2dec_binary=None,  # never spawn the external jbig2dec decoder
+    )
 
 
 def _no_new_privs() -> int | None:
