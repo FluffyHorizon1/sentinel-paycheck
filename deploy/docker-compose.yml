@@ -245,7 +245,7 @@ services:
   # =====================================================================================================================
   proxy:
     <<: *hardening
-    image: nginx:1.30-trixie          # current stable branch (1.28 no longer receives fixes); OpenSSL 3.5
+    image: nginx:1.31-trixie          # current stable branch (1.28 no longer receives fixes); OpenSSL 3.5
     restart: unless-stopped
     user: "101:101"                   # the image's nginx uid: the master process never runs as root
     entrypoint: ["nginx", "-e", "stderr", "-g", "daemon off;"]   # bypasses the image's config-rewriting scripts
