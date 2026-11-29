@@ -35,6 +35,7 @@
 #        PAYCHECK_DATA_DIR=/var/lib/paycheck scripts/backup.sh [OUT_DIR]
 set -euo pipefail
 umask 077
+python="${PAYCHECK_PYTHON:-python3}"
 
 : "${PAYCHECK_ADMIN_DSN:?set PAYCHECK_ADMIN_DSN (owner-capable DSN)}"
 : "${PAYCHECK_BACKUP_CERT:?set PAYCHECK_BACKUP_CERT (recipient certificate, PEM)}"
@@ -68,7 +69,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Password out of argv: libpq reads it from a private PGPASSFILE; pg_dump gets a password-free DSN.
 export PGPASSFILE="$work/.pgpass"
-dsn="$(PAYCHECK_PGPASS_OUT="$PGPASSFILE" python3 -I - <<'PY'
+dsn="$(PAYCHECK_PGPASS_OUT="$PGPASSFILE" "$python" -I - <<'PY'
 import os
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 

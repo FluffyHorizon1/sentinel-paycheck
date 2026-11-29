@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "data" / "corpus"
 LEDGER = ROOT / "data" / "fixtures" / "ledger_seed.json"
 
+pytestmark.append(pytest.mark.skipif(not (CORPUS / "manifest.jsonl").exists(), reason="corpus not generated"))
+
 
 def test_seed_then_replay_forty_invoices(settings, db, owner_conn, tmp_path):
     core = SecurityCore.build(settings, db)

@@ -23,6 +23,7 @@ import base64
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import psycopg
@@ -86,6 +87,10 @@ def populated(database, db, settings, keyring):
 
 def _env(settings, keys: dict[str, Path], **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("PAYCHECK_")}
+    # backup.sh / restore-test.sh invoke python -I to parse DSNs; CI runs pytest from
+    # .venv/bin/python, so the system python3 has no psycopg. Point the scripts at us.
+    env["PAYCHECK_PYTHON"] = sys.executable
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     ring = ",".join(f"{kid}:{base64.b64encode(raw).decode()}" for kid, raw in settings.root_keys.items())
     env.update(
         PAYCHECK_ENV="test",
