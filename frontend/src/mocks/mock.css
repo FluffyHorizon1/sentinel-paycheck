@@ -12,3 +12,16 @@
   padding: 0 0.25rem;
   border-radius: 3px;
 }
+
+.mock-banner__control {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 400;
+}
+
+.mock-banner__control select {
+  max-width: 100%;
+  font: inherit;
+}

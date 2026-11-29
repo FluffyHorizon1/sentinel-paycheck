@@ -1,10 +1,14 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { setCsrfToken, setTransport } from '../../api/client';
+import { ApiError, setCsrfToken, setTransport } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { createMockServer } from '../../mocks/server';
-import { freshCode, MOCK_PASSWORD, renderApp } from '../../test/render';
+import { errorMessage } from '../../lib/errors';
+import { freshCode, IDS, MOCK_PASSWORD, renderApp } from '../../test/render';
+import { loginErrors } from './LoginPage';
 import { qrImageSource } from './MfaPage';
+
+const NEW_PASSWORD = 'harbour lights over copper kettles';
 
 describe('sign-in: password then MFA', () => {
   it('walks login → MFA verify → the clerk start page', async () => {
@@ -135,10 +139,138 @@ describe('sign-in: password then MFA', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Sign-in is temporarily blocked/);
     });
     expect(screen.getByRole('alert')).not.toHaveTextContent(/account/i);
+    // The wait comes from Retry-After (the block doubles each time), never a fixed figure.
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Sign-in is temporarily blocked after repeated failed attempts. Try again later - in about 20 minutes - or ask your administrator to lift the block.',
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/15 minutes/);
+  });
+
+  it('words a block without Retry-After as "try again later", and every 401 the same way', () => {
+    expect(loginErrors(new ApiError(423, 'ACCOUNT_LOCKED', 'x', null)).ACCOUNT_LOCKED).toBe(
+      'Sign-in is temporarily blocked after repeated failed attempts. Try again later, or ask your administrator to lift the block.',
+    );
+    expect(loginErrors(new ApiError(423, 'ACCOUNT_LOCKED', 'x', null, 7200)).ACCOUNT_LOCKED).toMatch(/Try again later - in about 2 hours - /);
+    const errors = loginErrors(null);
+    expect(errors.INVALID_CREDENTIALS).toBe(errors.UNAUTHENTICATED);
+  });
+
+  it('says to retry shortly when the server is busy with sign-ins (503), and that the attempt was not counted', () => {
+    const busy = new ApiError(503, 'SERVICE_BUSY', 'The service is busy. Please try again in a moment.', 'r-1', 3);
+    expect(errorMessage(busy, loginErrors(busy))).toBe(
+      'PayCheck is busy with other sign-ins right now, so yours was not checked and does not count as a failed attempt. Try again shortly - in 3 seconds.',
+    );
+    const noWait = new ApiError(503, 'SERVICE_BUSY', 'The service is busy. Please try again in a moment.', 'r-2');
+    expect(errorMessage(noWait, loginErrors(noWait))).toMatch(/does not count as a failed attempt\. Try again shortly\.$/);
+  });
+
+  it('tells the user where a one-time recovery code goes, and that capitals and dashes do not matter', async () => {
+    renderApp('/login');
+    expect(await screen.findByLabelText('Password')).toHaveAccessibleDescription(
+      'If your administrator gave you a one-time recovery code, enter it here. Capitals do not matter, and the dashes between its four groups can be left out or typed as spaces.',
+    );
   });
 });
 
-const NEW_PASSWORD = 'harbour lights over copper kettles';
+describe('after an authenticator reset: signing in with the one-time recovery code', () => {
+  /** An administrator resets Dan's authenticator; the code is what they would read out over the phone. */
+  async function resetDan(server: ReturnType<typeof createMockServer>): Promise<string> {
+    server.signIn('admin.eve');
+    setTransport(server.transport);
+    setCsrfToken((await api.session()).csrf_token);
+    const { recovery_code: code } = await api.resetMfa(IDS.users.dan);
+    await api.logout();
+    setCsrfToken(null);
+    return code;
+  }
+
+  async function signInWith(user: ReturnType<typeof renderApp>['user'], password: string) {
+    await user.type(await screen.findByLabelText('Username'), 'clerk.dan');
+    await user.type(screen.getByLabelText('Password'), password);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+  }
+
+  it('code as the password (any case, no dashes) → new password (the code again) → new authenticator → notices', async () => {
+    const server = createMockServer();
+    const code = await resetDan(server);
+    const { user } = renderApp('/queue', { server });
+
+    await signInWith(user, code.replaceAll('-', '').toLowerCase());
+    expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
+    expect(screen.getByText(/signed in with a temporary password or a one-time recovery code/)).toBeInTheDocument();
+    expect(screen.getByText(/a recovery code cannot be used for another sign-in/)).toBeInTheDocument();
+    const current = screen.getByLabelText('Temporary password or recovery code');
+    expect(current).toHaveAccessibleDescription(/In a recovery code capitals do not matter, and the dashes between its groups can be left out or typed as spaces/);
+
+    await user.type(current, code.replaceAll('-', ' '));
+    await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
+    await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+
+    // No authenticator any more: enrolment comes after the change.
+    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step verification' })).toBeInTheDocument();
+    await user.type(await screen.findByLabelText('6-digit code'), freshCode());
+    await user.click(screen.getByRole('button', { name: 'Confirm and continue' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Approval queue' })).toBeInTheDocument();
+
+    const notices = await screen.findByRole('region', { name: 'Security notices' });
+    for (const text of [
+      /^An administrator reset your authenticator and replaced your password with a one-time recovery code\.$/,
+      /^A one-time recovery code was used to sign in to your account\.$/,
+      /^The password of your account was changed\.$/,
+      /^An authenticator app was set up for your account\.$/,
+    ]) {
+      expect(within(notices).getByText(text)).toBeInTheDocument();
+    }
+    expect(server.db.users.find((u) => u.username === 'clerk.dan')?.password).toBe(NEW_PASSWORD);
+  });
+
+  it('the old password no longer works after the reset', async () => {
+    const server = createMockServer();
+    await resetDan(server);
+    const { user } = renderApp('/login', { server });
+    await signInWith(user, MOCK_PASSWORD);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^You could not be signed inThe username or password is not correct\./);
+  });
+
+  it('a used or expired code is a plain 401 that mentions both possibilities without saying which', async () => {
+    const server = createMockServer();
+    const code = await resetDan(server);
+    const { user } = renderApp('/login', { server });
+    await signInWith(user, code);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
+    // Signing out before the change: the redeemed code opens nothing any more.
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    await signInWith(user, code);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'The username or password is not correct. A one-time recovery code works for one sign-in only, until it expires: if yours was used already or has expired, ask your administrator for a new one.',
+    );
+
+    // A fresh code past its expiry is refused the same way.
+    const again = await resetDan(server);
+    const dan = server.db.users.find((u) => u.username === 'clerk.dan');
+    if (dan?.recovery) dan.recovery.expiresAt = Date.now() - 1;
+    await signInWith(user, again);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/^You could not be signed inThe username or password is not correct\./);
+    });
+  });
+
+  it('the forced change accepts the code only from the session that redeemed it, and says what to enter', async () => {
+    const server = createMockServer();
+    const code = await resetDan(server);
+    const { user } = renderApp('/login', { server });
+    await signInWith(user, code);
+    await screen.findByRole('heading', { level: 1, name: 'Choose a new password' });
+    await user.type(screen.getByLabelText('Temporary password or recovery code'), 'AAAAA-AAAAA-AAAAA-AAAAA');
+    await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
+    await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    expect(await screen.findByText(/^The temporary password or recovery code is not correct\. Enter the one you signed in with just now/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Temporary password or recovery code')).toHaveValue('');
+  });
+});
 
 describe('administrator-set password: change before two-step verification', () => {
   async function signInAsNewStarter() {
@@ -155,7 +287,7 @@ describe('administrator-set password: change before two-step verification', () =
     const { user, server } = await signInAsNewStarter();
     const csrfBefore = server.csrfToken;
 
-    const current = screen.getByLabelText('Password you were given');
+    const current = screen.getByLabelText('Temporary password or recovery code');
     const next = screen.getByLabelText('New password');
     expect(current).toHaveAttribute('autocomplete', 'current-password');
     expect(next).toHaveAttribute('autocomplete', 'new-password');
@@ -189,7 +321,7 @@ describe('administrator-set password: change before two-step verification', () =
     await user.click(screen.getByRole('button', { name: 'Verify and sign in' }));
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Choose a new password' })).toBeInTheDocument();
-    await user.type(screen.getByLabelText('Password you were given'), MOCK_PASSWORD);
+    await user.type(screen.getByLabelText('Temporary password or recovery code'), MOCK_PASSWORD);
     await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
     await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
     await user.click(screen.getByRole('button', { name: 'Save and continue' }));
@@ -226,7 +358,7 @@ describe('administrator-set password: change before two-step verification', () =
 
   it('validates the new password against the policy before sending it, and clears secrets after a failure', async () => {
     const { user } = await signInAsNewStarter();
-    await user.type(screen.getByLabelText('Password you were given'), MOCK_PASSWORD);
+    await user.type(screen.getByLabelText('Temporary password or recovery code'), MOCK_PASSWORD);
     await user.type(screen.getByLabelText('New password'), 'short');
     await user.type(screen.getByLabelText('Confirm new password'), 'different');
     await user.click(screen.getByRole('button', { name: 'Save and continue' }));
@@ -245,20 +377,53 @@ describe('administrator-set password: change before two-step verification', () =
     expect(await screen.findByRole('link', { name: /Do not include your username/ })).toBeInTheDocument();
 
     // A wrong current password is rejected by the server; every secret field is emptied.
-    await user.clear(screen.getByLabelText('Password you were given'));
-    await user.type(screen.getByLabelText('Password you were given'), 'not-the-one-i-was-given');
+    await user.clear(screen.getByLabelText('Temporary password or recovery code'));
+    await user.type(screen.getByLabelText('Temporary password or recovery code'), 'not-the-one-i-was-given');
     await user.clear(screen.getByLabelText('New password'));
     await user.type(screen.getByLabelText('New password'), NEW_PASSWORD);
     await user.clear(screen.getByLabelText('Confirm new password'));
     await user.type(screen.getByLabelText('Confirm new password'), NEW_PASSWORD);
     await user.click(screen.getByRole('button', { name: 'Save and continue' }));
-    expect(await screen.findByText('The current password is not correct.')).toBeInTheDocument();
-    for (const label of ['Password you were given', 'New password', 'Confirm new password']) {
+    expect(await screen.findByText(/^The temporary password or recovery code is not correct\./)).toBeInTheDocument();
+    for (const label of ['Temporary password or recovery code', 'New password', 'Confirm new password']) {
       expect(screen.getByLabelText(label)).toHaveValue('');
     }
     await waitFor(() => {
-      expect(screen.getByLabelText('Password you were given')).toHaveFocus();
+      expect(screen.getByLabelText('Temporary password or recovery code')).toHaveFocus();
     });
+  });
+
+  it('refuses a new password shaped like a recovery code before sending, and shows a server policy refusal on the new-password field', async () => {
+    const { user, server } = await signInAsNewStarter();
+    const next = screen.getByLabelText('New password');
+    expect(next).toHaveAccessibleDescription(/do not use something shaped like a recovery code \(four groups of five letters and digits\)/);
+    const submit = async (password: string) => {
+      await user.type(screen.getByLabelText('Temporary password or recovery code'), MOCK_PASSWORD);
+      await user.type(screen.getByLabelText('New password'), password);
+      await user.type(screen.getByLabelText('Confirm new password'), password);
+      await user.click(screen.getByRole('button', { name: 'Save and continue' }));
+    };
+
+    // Four groups of five letters and digits: refused here, as the server would (400), so nothing is sent.
+    await submit('harbr-light-coppr-ketls');
+    const local = await screen.findByRole('link', { name: /^Do not use four groups of five letters and digits: that is the form of a recovery code/ });
+    expect(local).toHaveAttribute('href', '#first-password-new');
+    expect(screen.getByText(/Password strength:/).closest('p')).toHaveTextContent('Looks like a recovery code');
+    expect(server.db.audit.some((event) => event.action === 'auth.password.change_failed')).toBe(false);
+
+    // A password only the server can refuse (its breached-password list): the policy's sentence goes on the field.
+    for (const label of ['Temporary password or recovery code', 'New password', 'Confirm new password']) await user.clear(screen.getByLabelText(label));
+    await submit('correct horse battery staple');
+    const refused = await screen.findByRole('link', { name: 'The password is too common or appears in lists of breached passwords.' });
+    expect(refused).toHaveAttribute('href', '#first-password-new');
+    const field = screen.getByLabelText('New password');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription(/The password is too common or appears in lists of breached passwords\./);
+    expect(screen.queryByText('The password was not changed')).not.toBeInTheDocument();
+    for (const label of ['Temporary password or recovery code', 'New password', 'Confirm new password']) {
+      expect(screen.getByLabelText(label)).toHaveValue('');
+    }
+    expect(server.db.users.find((u) => u.username === 'new.starter')?.password).toBe(MOCK_PASSWORD);
   });
 
   it('allows signing out from the password step', async () => {

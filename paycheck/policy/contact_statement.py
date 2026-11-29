@@ -1,14 +1,18 @@
 """Independently verified call-back numbers: the contact-verification statement and its re-verification (security
-review round 2, N3 "ghost supplier"; threats T02, T03, T07, T41; migration 0014).
+review round 2, N3 "ghost supplier", and round 3, R3-1 "lone verifier"; threats T45 and T58, with T03, T07, T41;
+migrations 0014 and 0016).
 
 A call-back is only as independent as the number it dials. A number typed in by one person - the clerk who onboards
 a supplier, or adds a "new accounts line" - may ring a phone that person controls, and every honest colleague who
 then makes the call-back reaches the fraudster. So a number is **proposed** (``PENDING_VERIFICATION``, with its
 proposer, time, stated :data:`~paycheck.api.schemas.ContactSource` and an encrypted note of where it was found) and
-can be dialled only once it is **verified**: a FINANCE_APPROVER other than the proposer looks it up in an independent
-source of their own and, after step-up, signs this statement with their own certified key under the domain
-``b"PAYCHECK-CONTACT-VERIFICATION-V1"``. Numbers of the owner-run ledger import are attested with the key ring's
-``ledger-import-signing`` key instead (:func:`import_contact`, owner role only, as for imported mandates).
+can be dialled only once it is **verified** - since round 3 (R3-1) by **two** people: ``verifications_required``
+(``Settings.callback_number_verifiers_required``, default 2, production >= 2) distinct FINANCE_APPROVERs other than
+the proposer each look it up in an independent source of their own and, after step-up, each sign this statement with
+their own certified key under the domain ``b"PAYCHECK-CONTACT-VERIFICATION-V1"``; the number becomes VERIFIED with the
+last of them (one approver alone - who could also retire the genuine number - was enough for a mule payment).
+Numbers of the owner-run ledger import are attested with the key ring's ``ledger-import-signing`` key instead
+(:func:`import_contact`, owner role only, as for imported mandates).
 
 The statement is canonical JSON (:func:`paycheck.canonical.canonical_json`):
 
@@ -25,16 +29,18 @@ The statement is canonical JSON (:func:`paycheck.canonical.canonical_json`):
 ``verified_source``        the verifier's own source (``HISTORICAL_IMPORT`` for the import)
 ``verified_note_sha256``   hex SHA-256 of the verifier's encrypted note; ``null`` for the import
 ``verifier``               verifier public id, or ``"ledger-import"``
-``verified_at``            ISO-8601 UTC with microseconds (identical to ``supplier_contact.verified_at``)
+``verified_at``            ISO-8601 UTC with microseconds: when this verification was signed (the last one's
+                           equals ``supplier_contact.verified_at``)
 ``nonce``                  128 random bits
 =========================  ===========================================================================================
 
-:func:`contact_problems` re-verifies a number the way :mod:`paycheck.policy.activation` re-verifies a mandate: the
-record exists and matches the number's ``verified_at``/``verified_by``, the stored hash, the statement **rebuilt from
-the current rows** (only the nonce is taken from the stored bytes) and byte-compared in constant time, the signature
-(the verifier's certified key, valid at ``verified_at``; or the import key), the rules (verifier is not the proposer;
-an import attests only an imported number) and, finally, that the stored ciphertext still decrypts to the number its
-blind index names. A row planted with the application's database credentials - a contact, its verification record
+:func:`contact_problems` re-verifies a number the way :mod:`paycheck.policy.activation` re-verifies a mandate, for
+**every** verification record: the stored hash, the statement **rebuilt from the current rows** (only the nonce is
+taken from the stored bytes) and byte-compared in constant time, the signature (the verifier's certified key, valid
+at that verification's ``verified_at``; or the import key) and the rules (verifier is not the proposer; an import
+attests only an imported number); then that there are enough distinct verifiers, that the number's
+``verified_at``/``verified_by`` are its last verification's, and that the stored ciphertext still decrypts to the
+number its blind index names. A row planted with the application's database credentials - a contact, its verification record
 and ``verified_at`` - therefore never verifies: the database cannot check an Ed25519 signature, the workflow does, on
 every call-back, every view and every reveal.
 """
@@ -55,7 +61,7 @@ from paycheck.canonical import canonical_json
 from paycheck.crypto import signing as crypto_signing
 from paycheck.crypto.blind_index import phone_index
 from paycheck.crypto.keys import Keyring
-from paycheck.db.repositories import execute, fetch_one
+from paycheck.db.repositories import execute, fetch_all, fetch_one
 from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.ledger import repository as repo
 from paycheck.policy.signatures import user_signature_valid
@@ -91,6 +97,7 @@ class ContactTerms:
 
 @dataclass(frozen=True)
 class ContactVerificationRow:
+    verification_id: int
     contact_id: int
     verifier_id: int | None
     signing_key_id: int | None
@@ -150,32 +157,44 @@ def parse_contact_statement(statement: bytes) -> dict[str, Any] | None:
     return body
 
 
-def get_contact_verification(conn: psycopg.Connection[Any], contact_id: int) -> ContactVerificationRow | None:
-    row = fetch_one(conn, "SELECT contact_id, verifier_id, signing_key_id, import_key_id, source, source_note_ct, "
-                          "statement, statement_sha256, signature, verified_at FROM contact_verification "
-                          "WHERE contact_id = %s", (contact_id,))
-    if row is None:
-        return None
-    return ContactVerificationRow(
-        contact_id=int(row["contact_id"]), verifier_id=row["verifier_id"], signing_key_id=row["signing_key_id"],
-        import_key_id=row["import_key_id"], source=str(row["source"]),
+def get_contact_verifications(conn: psycopg.Connection[Any], contact_id: int) -> list[ContactVerificationRow]:
+    """Every verification record of the number, oldest first."""
+    rows = fetch_all(conn, "SELECT verification_id, contact_id, verifier_id, signing_key_id, import_key_id, source, "
+                           "source_note_ct, statement, statement_sha256, signature, verified_at FROM contact_verification "
+                           "WHERE contact_id = %s ORDER BY verified_at, verification_id", (contact_id,))
+    return [ContactVerificationRow(
+        verification_id=int(row["verification_id"]), contact_id=int(row["contact_id"]), verifier_id=row["verifier_id"],
+        signing_key_id=row["signing_key_id"], import_key_id=row["import_key_id"], source=str(row["source"]),
         source_note_ct=bytes(row["source_note_ct"]) if row["source_note_ct"] is not None else None,
         statement=bytes(row["statement"]), statement_sha256=bytes(row["statement_sha256"]),
-        signature=bytes(row["signature"]), verified_at=row["verified_at"])
+        signature=bytes(row["signature"]), verified_at=row["verified_at"]) for row in rows]
 
 
-def insert_contact_verification(conn: psycopg.Connection[Any], *, contact: repo.ContactRow, verifier_id: int | None,
+def record_contact_verification(conn: psycopg.Connection[Any], *, contact: repo.ContactRow, verifier_id: int | None,
                                 signing_key_id: int | None, import_key_id: str | None, source: str,
                                 source_note_ct: bytes | None, statement: bytes, signature: bytes,
                                 verified_at: datetime) -> None:
-    """Store the attestation, then mark the number verified (migration 0014 checks both against each other)."""
+    """Store one verification (migration 0016 checks it against the number and the other verifications)."""
     execute(conn, "INSERT INTO contact_verification (contact_id, verifier_id, signing_key_id, import_key_id, source, "
                   "source_note_ct, statement, statement_sha256, signature, verified_at) "
                   "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (contact.contact_id, verifier_id, signing_key_id, import_key_id, source, source_note_ct, statement,
              hashlib.sha256(statement).digest(), signature, verified_at))
-    if not repo.mark_contact_verified(conn, contact.contact_id, verified_by=verifier_id, verified_at=verified_at):
+
+
+def complete_contact_verification(conn: psycopg.Connection[Any], contact: repo.ContactRow, *, verified_by: int | None,
+                                  verified_at: datetime) -> None:
+    """Mark the number VERIFIED with its last required verification (``supplier_contact_guard`` re-checks)."""
+    if not repo.mark_contact_verified(conn, contact.contact_id, verified_by=verified_by, verified_at=verified_at):
         raise IntegrityFailure(detail="contact changed concurrently while being verified")
+
+
+def required_verifiers(context: WorkflowContext, contact: repo.ContactRow) -> int:
+    """Distinct approver verifications the number needs (0 for a ledger import): the configured minimum, or more if
+    its proposal said so."""
+    if contact.source == repo.IMPORT_SOURCE:
+        return 0
+    return max(context.settings.callback_number_verifiers_required, contact.verifications_required)
 
 
 def _public_id(conn: psycopg.Connection[Any], user_id: int | None) -> str | None:
@@ -222,9 +241,10 @@ def import_contact(owner_conn: psycopg.Connection[Any], keyring: Keyring, *, sup
     if not crypto_signing.verify(crypto_signing.public_key_bytes(key), CONTACT_VERIFICATION_DOMAIN, statement,
                                  signature):  # pragma: no cover
         raise IntegrityFailure(detail="import contact attestation failed self-verification")
-    insert_contact_verification(owner_conn, contact=contact, verifier_id=None, signing_key_id=None,
+    record_contact_verification(owner_conn, contact=contact, verifier_id=None, signing_key_id=None,
                                 import_key_id=keyring.active_key_id, source=repo.IMPORT_SOURCE, source_note_ct=None,
                                 statement=statement, signature=signature, verified_at=imported_at)
+    complete_contact_verification(owner_conn, contact, verified_by=None, verified_at=imported_at)
     verified = repo.contact_by_id(owner_conn, contact.contact_id)
     if verified is None:  # pragma: no cover
         raise IntegrityFailure(detail="imported contact vanished")
@@ -248,15 +268,9 @@ def _phone_consistent(keyring: Keyring, contact: repo.ContactRow) -> bool:
     return bidx is not None and hmac.compare_digest(bidx, contact.phone_bidx)
 
 
-def contact_problems(conn: psycopg.Connection[Any], context: WorkflowContext, contact: repo.ContactRow) -> list[str]:
-    """Why ``contact``'s verification does not verify; empty list = an authentic, independently verified number
-    (retirement is a separate question: see :attr:`paycheck.ledger.repository.ContactRow.status`).
-
-    Problem codes (PII-free): ``contact_unverified`` (pending, or no record), ``contact_hash``, ``contact_malformed``,
-    ``contact_signature``, ``contact_mismatch``, ``contact_rules``, ``contact_phone``."""
-    record = get_contact_verification(conn, contact.contact_id)
-    if record is None or contact.verified_at is None:
-        return ["contact_unverified"]
+def verification_problems(conn: psycopg.Connection[Any], context: WorkflowContext, contact: repo.ContactRow,
+                          record: ContactVerificationRow) -> list[str]:
+    """Why one verification record does not verify (hash, form, signature, rebuilt statement, rules); empty = it does."""
     if not hmac.compare_digest(hashlib.sha256(record.statement).digest(), record.statement_sha256):
         return ["contact_hash"]
     body = parse_contact_statement(record.statement)
@@ -277,8 +291,7 @@ def contact_problems(conn: psycopg.Connection[Any], context: WorkflowContext, co
                                            signature=record.signature, signed_at=record.verified_at,
                                            domain=CONTACT_VERIFICATION_DOMAIN))
         if (contact.source == repo.IMPORT_SOURCE or record.source == repo.IMPORT_SOURCE
-                or record.verifier_id is None or record.verifier_id == contact.proposed_by
-                or contact.verified_by != record.verifier_id):
+                or record.verifier_id is None or record.verifier_id == contact.proposed_by):
             problems.append("contact_rules")
     if not signed:
         problems.append("contact_signature")
@@ -288,8 +301,38 @@ def contact_problems(conn: psycopg.Connection[Any], context: WorkflowContext, co
             verified_at=record.verified_at, nonce=str(body["nonce"])))
     except (ValueError, TypeError):  # CanonicalEncodingError is a TypeError
         expected = b""
-    if record.verified_at != contact.verified_at or not hmac.compare_digest(expected, record.statement):
+    if not hmac.compare_digest(expected, record.statement):
         problems.append("contact_mismatch")
+    return problems
+
+
+def contact_problems(conn: psycopg.Connection[Any], context: WorkflowContext, contact: repo.ContactRow) -> list[str]:
+    """Why ``contact``'s verification does not verify; empty list = an authentic, completely and independently verified
+    number (retirement is a separate question: see :attr:`paycheck.ledger.repository.ContactRow.status`).
+
+    Problem codes (PII-free): ``contact_unverified`` (pending - possibly with some verifications - or no record),
+    ``contact_verifications_missing`` (fewer distinct verifiers than required), ``contact_hash``, ``contact_malformed``,
+    ``contact_signature``, ``contact_mismatch``, ``contact_rules``, ``contact_phone``."""
+    records = get_contact_verifications(conn, contact.contact_id)
+    if not records or contact.verified_at is None:
+        return ["contact_unverified"]
+    problems: list[str] = []
+    for record in records:
+        problems += verification_problems(conn, context, contact, record)
+    imports = [r for r in records if r.import_key_id is not None]
+    users = [r for r in records if r.import_key_id is None]
+    if contact.source == repo.IMPORT_SOURCE:
+        if len(imports) != 1 or users:
+            problems.append("contact_rules")
+    else:
+        distinct = {r.verifier_id for r in users if r.verifier_id is not None and r.verifier_id != contact.proposed_by}
+        if imports or len(distinct) != len(users):
+            problems.append("contact_rules")
+        if len(distinct) < required_verifiers(context, contact):
+            problems.append("contact_verifications_missing")
+    last = max(records, key=lambda r: (r.verified_at, r.verification_id))
+    if contact.verified_at != last.verified_at or contact.verified_by != last.verifier_id:
+        problems.append("contact_mismatch")  # VERIFIED with its last verification, by its signer
     if not _phone_consistent(context.keyring, contact):
         problems.append("contact_phone")
     return sorted(set(problems))

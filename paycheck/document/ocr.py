@@ -282,7 +282,7 @@ SHEET_PAD: Final = 24  # white margin around a stacked region sheet, px
 SHEET_GAP: Final = 48  # white gap between stacked regions, px (words are assigned to a region by their centre)
 
 
-def ocr_regions(crops: Sequence[Image.Image], *, deadline: float) -> list[list[Word]]:
+def ocr_regions(crops: Sequence[Image.Image], *, deadline: float, level: bool = False) -> list[list[Word]]:
     """OCR rendered page regions exactly like OCR'd pages; the words of each crop in that crop's own pixel frame.
 
     Each crop has its background lifted to white (:func:`flatten_background`: a pasted panel is often tinted) and is
@@ -291,13 +291,15 @@ def ocr_regions(crops: Sequence[Image.Image], *, deadline: float) -> list[list[W
     with the page configuration (``--psm 3``): one tesseract start per sheet, where a page-sized canvas per region
     costs about twice as much (measured: 0.34 s vs 0.17 s for one bank-details image). A word belongs to the crop its
     centre lies in (crops are separated by :data:`SHEET_GAP`); boxes are rotated back out of the deskewed frame
+    (``level=True`` skips the deskew for crops known to be level, such as text-layer lines)
     (:func:`~paycheck.document.layout.unskew_box`: the box always contains the rotated original) and clamped to it.
     """
     from PIL import Image as PILImage
 
     prepared: list[tuple[Image.Image, float]] = []
     for crop in crops:
-        gray, angle = deskew(flatten_background(crop.convert("L")))
+        flat = flatten_background(crop.convert("L"))
+        gray, angle = (flat, 0.0) if level else deskew(flat)
         prepared.append((denoise(gray), angle))
     def size(members: Sequence[int]) -> tuple[int, int]:
         return (max(prepared[k][0].width for k in members) + 2 * SHEET_PAD,

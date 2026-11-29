@@ -104,6 +104,19 @@ export function describeDuration(totalSeconds: number): string {
   return parts.join(' ');
 }
 
+/**
+ * How long to wait, for messages built from Retry-After: "30 seconds", "about 15 minutes", "about 2 hours".
+ * Seconds and minutes are rounded up, so a user who waits as long as it says is not refused again for the
+ * same block; hours (from 90 minutes) are rounded to the nearest, as the wording says "about".
+ */
+export function describeWait(totalSeconds: number): string {
+  const seconds = Math.max(1, Math.ceil(totalSeconds));
+  if (seconds < 60) return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 90) return `about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  return `about ${Math.round(seconds / 3600)} hours`;
+}
+
 /** "3f2a9c1d…7b10" - long hashes are shortened for display; the full value stays available. */
 export function shortHash(hash: string, keep = 10): string {
   return hash.length <= keep * 2 + 1 ? hash : `${hash.slice(0, keep)}…${hash.slice(-4)}`;

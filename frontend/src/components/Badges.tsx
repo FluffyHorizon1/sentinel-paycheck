@@ -3,7 +3,8 @@
  * depends on colour alone (WCAG 1.4.1) and survives forced-colours mode and greyscale printing.
  */
 import type { AuthResult, InvoiceState, RiskBand, Severity } from '../api/contracts';
-import { AUTH_RESULT_LABELS, BAND_LABELS, lookup, SEVERITY_LABELS, STATE_LABELS } from '../lib/labels';
+import type { ContactStatus } from '../api/types';
+import { AUTH_RESULT_LABELS, BAND_LABELS, CONTACT_STATUS_LABELS, lookup, SEVERITY_LABELS, STATE_LABELS } from '../lib/labels';
 import { Icon } from './Icon';
 import type { IconName } from './Icon';
 
@@ -129,6 +130,23 @@ export function SignatureBadge({ valid, invalidated = false }: { valid: boolean;
     <span className="badge badge--danger">
       <Icon name="octagon" />
       <span>Signature INVALID</span>
+    </span>
+  );
+}
+
+const CONTACT_STATUS_STYLE: Readonly<Record<ContactStatus, readonly [IconName, string]>> = {
+  PENDING_VERIFICATION: ['clock', 'warning'],
+  VERIFIED: ['shield-check', 'success'],
+  RETIRED: ['minus', 'neutral'],
+};
+
+/** Status of a supplier call-back number; unknown values are shown verbatim. */
+export function ContactStatusBadge({ status }: { status: ContactStatus }) {
+  const [icon, tone] = lookup(CONTACT_STATUS_STYLE, status) ?? ['circle', 'neutral'];
+  return (
+    <span className={`badge badge--${tone}`}>
+      <Icon name={icon} />
+      <span>{lookup(CONTACT_STATUS_LABELS, status) ?? status}</span>
     </span>
   );
 }

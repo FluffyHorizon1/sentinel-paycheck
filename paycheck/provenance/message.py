@@ -403,7 +403,7 @@ def stdlib_addresses(value: str) -> tuple[set[str], bool]:
     try:
         header = email.policy.default.header_factory("from", value)
         keys = set()
-        for addr in header.addresses:  # type: ignore[attr-defined]
+        for addr in header.addresses:
             if not addr.username or not addr.domain:
                 continue
             domain = normalise_domain(addr.domain)

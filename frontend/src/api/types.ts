@@ -245,11 +245,46 @@ export interface RiskView {
   assessed_at: ISODateTime;
 }
 
+/**
+ * Where a call-back number was found (API.md "Call-back and call-back number models"). It must be independent
+ * of the invoice or e-mail being verified - never a number printed there.
+ */
+export const CONTACT_SOURCES = ['SIGNED_CONTRACT', 'OFFICIAL_WEBSITE', 'PUBLIC_DIRECTORY', 'PRIOR_VERIFIED_CORRESPONDENCE', 'OTHER'] as const;
+export type ContactSource = (typeof CONTACT_SOURCES)[number];
+/** A number from the historical ledger import shows this source (and `proposed_by: null`). */
+export type ContactViewSource = ContactSource | 'HISTORICAL_IMPORT';
+
+export const CONTACT_STATUSES = ['PENDING_VERIFICATION', 'VERIFIED', 'RETIRED'] as const;
+export type ContactStatus = (typeof CONTACT_STATUSES)[number];
+
+/**
+ * A supplier's call-back number. Only a `VERIFIED` number whose verification attestations verify
+ * (`signature_valid`) may be dialled; a retired number never again. Since review round 3 (R3-1) a number
+ * becomes `VERIFIED` only when `verifications_required` distinct finance approvers - none of them its
+ * proposer - have each signed a verification; until then it stays `PENDING_VERIFICATION`.
+ */
 export interface CallbackContactView {
   id: UUID;
   label: string;
   phone_masked: string;
-  verified_at: ISODateTime;
+  status: ContactStatus;
+  source: ContactViewSource;
+  /** `null` for a historical import. */
+  proposed_by: UserRef | null;
+  proposed_at: ISODateTime;
+  /** The verifier whose signature completed the verification; `null` until then and for an import. */
+  verified_by: UserRef | null;
+  /** When it became `VERIFIED`; `null` until then. */
+  verified_at: ISODateTime | null;
+  /** The verification attestations - all of them - re-verified server-side (`false` while pending). */
+  signature_valid: boolean;
+  /**
+   * Every approver who has signed a verification of this number, oldest first (empty for an import). None of
+   * them may verify it again or confirm a call-back made through it.
+   */
+  verifiers: UserRef[];
+  /** How many distinct approver verifications the number needs (2 by default; 0 for a historical import). */
+  verifications_required: number;
 }
 
 export interface CallbackView {
@@ -260,6 +295,12 @@ export interface CallbackView {
   contact: CallbackContactView;
   checks: Record<string, boolean>;
   invalidated: boolean;
+  /**
+   * The performer's signed call-back statement, re-verified server-side on every read. A call-back with
+   * `signature_valid: false` is never counted.
+   */
+  signature_valid: boolean;
+  key_fingerprint: string;
 }
 
 export type ApprovalStage = 1 | 2;
@@ -316,7 +357,10 @@ export interface InvoiceDetail extends InvoiceSummary {
   email: EmailAuthView;
   risk: RiskView | null;
   mandate_diff: MandateDiffView;
-  /** Numbers ON FILE - the only numbers that may be called. */
+  /**
+   * The supplier's call-back numbers ON FILE. Only those that are VERIFIED with a valid verification
+   * signature may be called (the console filters, whatever the server includes).
+   */
   callback_contacts: CallbackContactView[];
   callbacks: CallbackView[];
   approvals: ApprovalView[];
@@ -328,7 +372,7 @@ export interface InvoiceDetail extends InvoiceSummary {
    * confirmer. 0 when no call-back is required.
    */
   callbacks_required: number;
-  /** How many of those independent call-backs are recorded. */
+  /** How many of those independent call-backs are recorded - only call-backs whose signature verifies count. */
   callbacks_confirmed: number;
   /** The stage-2 approver must tick each of these. */
   required_acknowledgements: ReasonCode[];
@@ -377,13 +421,19 @@ export interface CallbackChecklist {
   confirmed_amount: boolean;
 }
 
+/** Every outcome is signed by the performer (`PAYCHECK-CALLBACK-V1`), so every outcome needs step-up. */
 export interface CallbackRequest {
+  /** Must be a VERIFIED number on file for the invoice's supplier. */
   contact_id: UUID;
   outcome: CallbackOutcome;
   spoke_to: string;
   checklist: CallbackChecklist;
   notes?: string | null;
   state_version: number;
+  /** Step-up: unwraps the performer's signing key. */
+  password: string;
+  /** Step-up: fresh, replay-protected TOTP. */
+  totp_code: string;
 }
 
 export interface ApprovalRequest {
@@ -443,6 +493,7 @@ export interface SupplierDetail extends SupplierSummary {
   mandate_history: MandateHistoryEntry[];
 }
 
+/** The first call-back number is created PENDING_VERIFICATION; other users (approvers) must verify it before use. */
 export interface SupplierCreateRequest {
   legal_name: string;
   trading_name?: string | null;
@@ -452,6 +503,36 @@ export interface SupplierCreateRequest {
   domains?: string[];
   callback_label: string;
   callback_phone: string;
+  callback_source: ContactSource;
+  /** 1..500 characters; encrypted at rest, never audited. */
+  callback_source_note: string;
+}
+
+/** `POST /api/suppliers/{id}/contacts`: an additional or replacement number (PENDING_VERIFICATION). */
+export interface ContactProposalRequest {
+  label: string;
+  phone: string;
+  source: ContactSource;
+  /** 1..500 characters; encrypted at rest. */
+  source_note: string;
+}
+
+/**
+ * `POST /api/suppliers/{id}/contacts/{contact_id}/verify` (finance approver, not the proposer): the verifier's
+ * own independent source, and step-up to sign `PAYCHECK-CONTACT-VERIFICATION-V1`.
+ */
+export interface ContactVerificationRequest {
+  source: ContactSource;
+  /** 1..500 characters; encrypted at rest. */
+  source_note: string;
+  password: string;
+  totp_code: string;
+}
+
+/** `POST /api/suppliers/{id}/contacts/{contact_id}/retire`. */
+export interface ContactRetireRequest {
+  /** 3..500 characters; encrypted at rest, never audited. */
+  reason: string;
 }
 
 export interface MandateProposalRequest {
@@ -527,11 +608,27 @@ export type ChainProblemKind =
   /** The event's MAC does not verify: it was not written by the application (tampering). */
   | 'mac_invalid';
 
+/**
+ * `structural`: the hash chain itself was altered (needs triggers disabled); checkpointing refuses and a restore
+ * is needed. `authenticity`: an event or checkpoint row written without the key ring (the application role's
+ * credentials suffice); checkpointing continues and a version-2 checkpoint records forged events.
+ */
+export type ChainProblemCategory = 'structural' | 'authenticity';
+
 export interface ChainProblem {
   seq: number | null;
   kind: ChainProblemKind;
   message: string;
+  category: ChainProblemCategory;
+  /** Seq of the authentic checkpoint that recorded this event anomaly when it was signed; null if none did (new). */
+  recorded_by: number | null;
 }
+
+/**
+ * `intact`: no problem. `known_anomalies`: only event anomalies that authentic checkpoints already recorded (and
+ * alerted on) - forged events exist in the chain. `integrity_problem`: any structural or any unrecorded problem.
+ */
+export type ChainVerificationStatus = 'intact' | 'known_anomalies' | 'integrity_problem';
 
 export interface ChainVerificationView {
   ok: boolean;
@@ -540,8 +637,23 @@ export interface ChainVerificationView {
   head_hash: string;
   checkpoints_checked: number;
   last_checkpoint_seq: number | null;
+  /** Capped per category, structural problems first; the totals count everything found. */
   problems: ChainProblem[];
   verified_at: ISODateTime;
+  status: ChainVerificationStatus;
+  problems_total: number;
+  structural_total: number;
+  /** Problems no authentic checkpoint recorded (every structural problem counts here). */
+  unrecorded_total: number;
+}
+
+export type CheckpointAnomalyKind = 'mac_invalid' | 'hash_mismatch' | 'mixed';
+
+/** A run of forged or altered events, signed into a version-2 checkpoint. */
+export interface CheckpointAnomaly {
+  first_seq: number;
+  last_seq: number;
+  kind: CheckpointAnomalyKind;
 }
 
 export interface CheckpointView {
@@ -550,6 +662,12 @@ export interface CheckpointView {
   created_at: ISODateTime;
   key_fingerprint: string;
   signature_valid: boolean;
+  /** Checkpoint format: 1 (legacy) or 2 (records the anomalies of its segment). */
+  version: number;
+  /** v2: events since+1..seq were re-verified before signing; null for v1 and for rows whose signature fails. */
+  since: number | null;
+  /** v2: the signed record of forged or altered events in that segment; empty unless `signature_valid`. */
+  anomalies: CheckpointAnomaly[];
 }
 
 export interface AnalyticsSummary {
@@ -616,8 +734,42 @@ export interface AdminUserView {
   roles: Role[];
   is_active: boolean;
   mfa_enrolled: boolean;
+  /**
+   * The later of the in-session block (MFA, step-up and password-change failures) and any sign-in block of
+   * the account, including blocks caused by anonymous failed sign-ins; `POST .../unlock` clears both.
+   */
   locked_until: ISODateTime | null;
   created_at: ISODateTime;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Authentication round 2 (paycheck/api/schemas_auth.py)
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * `POST /api/admin/users/{id}/reset-mfa` (200): every {@link AdminUserView} field plus the one-time recovery
+ * code that replaced the user's password. Shown once for out-of-band hand-over and never kept: the console
+ * strips the two recovery fields before the user view is stored anywhere (see AdminUsersPage).
+ */
+export interface AdminRecoveryView extends AdminUserView {
+  /** "XXXXX-XXXXX-XXXXX-XXXXX" (Crockford base32; case and separators are ignored when it is typed in). */
+  recovery_code: string;
+  recovery_code_expires_at: ISODateTime;
+}
+
+/** One security-relevant event about the caller's own account (an audit action, e.g. `admin.mfa.reset`). */
+export interface SecurityNoticeView {
+  action: string;
+  occurred_at: ISODateTime;
+  /** The /24 (IPv4) or /48 (IPv6) network the event came from, when it recorded one. */
+  client_net: string | null;
+}
+
+/** `GET /api/auth/notices`: the caller's account, last 30 days, newest first (at most 20). */
+export interface SecurityNoticesView {
+  notices: SecurityNoticeView[];
+  /** The completed sign-in before this session; notices after it are new. */
+  previous_sign_in_at: ISODateTime | null;
 }
 
 export interface HealthResponse {

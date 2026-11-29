@@ -1,12 +1,18 @@
 /**
  * User administration. Separation of duties is checked here for fast feedback (toxic role pairs, at
  * most two roles, no changing your own roles); the API and a database trigger enforce the same rules.
+ *
+ * Resetting an authenticator replaces the user's password with a one-time recovery code that the server
+ * returns once: it is shown in RecoveryCodeDialog and nowhere else - the list stores the user view only
+ * after withoutRecoveryCode(). `locked_until` covers every sign-in block of the account, including blocks
+ * caused by failed sign-ins from anyone, so it is labelled as a sign-in block, not as the person's lockout.
  */
 import { useCallback, useState } from 'react';
 import type { SubmitEvent } from 'react';
+import { isApiError } from '../../api/client';
 import { ROLES, TOXIC_ROLE_PAIRS } from '../../api/contracts';
 import type { Role } from '../../api/contracts';
-import { api } from '../../api/endpoints';
+import { api, withoutRecoveryCode } from '../../api/endpoints';
 import type { AdminUserView } from '../../api/types';
 import { useSession } from '../../auth/session';
 import { useAnnounce } from '../../components/Announcer';
@@ -20,6 +26,9 @@ import { PageHeader, Section, TableRegion } from '../../components/Misc';
 import { formatDateTime } from '../../lib/format';
 import { useApi, usePageTitle } from '../../lib/hooks';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '../../lib/labels';
+import { hasRecoveryCodeForm, RECOVERY_CODE_FORM_ADVICE } from '../../lib/passwordStrength';
+import { RecoveryCodeDialog } from './RecoveryCodeDialog';
+import type { IssuedRecoveryCode } from './RecoveryCodeDialog';
 
 export function roleProblem(roles: readonly Role[]): string | null {
   if (roles.length === 0) return 'Choose at least one role';
@@ -32,18 +41,33 @@ export function roleProblem(roles: readonly Role[]): string | null {
   return null;
 }
 
-/** 20 characters from a 56-symbol alphabet (~116 bits) using the CSPRNG; ambiguous glyphs removed. */
-export function generatePassword(length = 20): string {
+/**
+ * 24 characters from a 56-symbol alphabet (~139 bits) using the CSPRNG; ambiguous glyphs removed. Not 20: a
+ * password of exactly 20 letters and digits can have the form of a recovery code, which the server refuses
+ * (review round 3) - about half of all 20-character results would have been turned down. The loop is a
+ * guard for callers that ask for another length.
+ */
+export function generatePassword(length = 24): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-  const out: string[] = [];
   const buffer = new Uint8Array(1);
-  while (out.length < length) {
-    crypto.getRandomValues(buffer);
-    const byte = buffer[0] ?? 255;
-    // Rejection sampling avoids modulo bias.
-    if (byte < Math.floor(256 / alphabet.length) * alphabet.length) out.push(alphabet[byte % alphabet.length] ?? '');
+  for (;;) {
+    const out: string[] = [];
+    while (out.length < length) {
+      crypto.getRandomValues(buffer);
+      const byte = buffer[0] ?? 255;
+      // Rejection sampling avoids modulo bias.
+      if (byte < Math.floor(256 / alphabet.length) * alphabet.length) out.push(alphabet[byte % alphabet.length] ?? '');
+    }
+    const password = out.join('');
+    if (!hasRecoveryCodeForm(password)) return password;
   }
-  return out.join('');
+}
+
+/** A `400` whose sentence is the password policy's (they all begin "The password"): it belongs to that field. */
+function passwordPolicyRefusal(reason: unknown): string | null {
+  return isApiError(reason) && reason.status === 400 && reason.code === 'VALIDATION_ERROR' && /^The (?:new )?password\b/.test(reason.message)
+    ? reason.message
+    : null;
 }
 
 function RoleChoices({ idPrefix, value, onChange, error }: { idPrefix: string; value: readonly Role[]; onChange: (roles: Role[]) => void; error?: string | undefined }) {
@@ -95,6 +119,7 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(name)) next.username = 'Use 3 to 64 lower-case letters, digits, dots, dashes or underscores';
     if (displayName.trim().length < 1 || displayName.trim().length > 200) next.displayName = 'Enter the person’s name';
     if (password.length < 12) next.password = 'Use at least 12 characters, or generate a password';
+    else if (hasRecoveryCodeForm(password)) next.password = `${RECOVERY_CODE_FORM_ADVICE} Or generate a password.`;
     const problem = roleProblem(roles);
     if (problem) next.roles = problem;
     setErrors(next);
@@ -108,7 +133,10 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
       setRoles([]);
       onCreated(created);
     } catch (reason) {
-      setFailure(reason);
+      const refused = passwordPolicyRefusal(reason);
+      // The policy's sentence (e.g. "too common", from the breached-password list) is shown on the field.
+      if (refused !== null) setErrors({ password: refused });
+      else setFailure(reason);
     } finally {
       setBusy(false);
     }
@@ -129,7 +157,7 @@ function CreateUserForm({ onCreated }: { onCreated: (user: AdminUserView) => voi
       <PasswordField
         id="new-user-password"
         label="Initial password"
-        hint="Give it to the person through a separate channel. At first sign-in they must replace it with a password of their own, then set up their authenticator."
+        hint="Give it to the person through a separate channel. At first sign-in they must replace it with a password of their own, then set up their authenticator. It stops working after a limited time (24 hours by default); after that, use Reset authenticator to issue a one-time recovery code instead."
         autoComplete="new-password"
         value={password}
         error={errors.password}
@@ -199,46 +227,86 @@ function RolesDialog({ user, onDone, onClose }: { user: AdminUserView; onDone: (
 
 type UserAction = 'deactivate' | 'reset-mfa' | 'unlock';
 
-const ACTION_COPY: Readonly<Record<UserAction, { title: string; body: string; button: string; done: string }>> = {
+const ACTION_COPY: Readonly<Record<UserAction, { title: string; body: (user: AdminUserView) => string; button: string; done: (user: AdminUserView) => string }>> = {
   deactivate: {
     title: 'Deactivate',
-    body: 'They are signed out everywhere and can no longer sign in. Their signatures and audit history are kept.',
+    body: () => 'They are signed out everywhere and can no longer sign in. Their signatures and audit history are kept.',
     button: 'Deactivate user',
-    done: 'User deactivated.',
+    done: (user) => `${user.display_name} deactivated.`,
   },
   'reset-mfa': {
     title: 'Reset the authenticator of',
-    body: 'They are signed out everywhere and must set up a new authenticator at their next sign-in. Do this only after confirming their identity.',
-    button: 'Reset authenticator',
-    done: 'Authenticator reset.',
+    body: () =>
+      'Their authenticator is removed and their password is replaced by a one-time recovery code, which you will see once, on the next ' +
+      'screen, and must hand over in person or by phone. They are signed out everywhere and their old password stops working. Do this only ' +
+      'after confirming their identity.',
+    button: 'Reset and show the recovery code',
+    done: (user) => `Authenticator reset for ${user.display_name}. The recovery code is no longer shown anywhere.`,
   },
   unlock: {
     title: 'Unlock',
-    body: 'Clears the lockout caused by repeated failed sign-ins.',
-    button: 'Unlock account',
-    done: 'Account unlocked.',
+    body: (user) =>
+      `Lifts the block on signing in to this account now${user.locked_until ? `, instead of at ${formatDateTime(user.locked_until)}` : ''}. ` +
+      'The block follows repeated failed attempts, which may have come from someone else trying their password: check with them first.',
+    button: 'Lift the sign-in block',
+    done: (user) => `Sign-in block lifted for ${user.display_name}.`,
   },
 };
 
-function ConfirmUserAction({ user, action, onDone, onClose }: { user: AdminUserView; action: UserAction; onDone: (user: AdminUserView, message: string) => void; onClose: () => void }) {
+function ConfirmUserAction({
+  user,
+  action,
+  onUpdated,
+  onDone,
+  onClose,
+}: {
+  user: AdminUserView;
+  action: UserAction;
+  /** The changed user view, before the dialog closes (never with a recovery code). */
+  onUpdated: (user: AdminUserView) => void;
+  onDone: (user: AdminUserView, message: string) => void;
+  onClose: () => void;
+}) {
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  // The one-time recovery code, held only while its dialog is open (see RecoveryCodeDialog).
+  const [issued, setIssued] = useState<{ user: AdminUserView; code: IssuedRecoveryCode } | null>(null);
   const copy = ACTION_COPY[action];
   const run = async () => {
     setBusy(true);
     setFailure(null);
     try {
-      const call = action === 'deactivate' ? api.deactivateUser : action === 'reset-mfa' ? api.resetMfa : api.unlockUser;
-      onDone(await call(user.id), copy.done);
+      if (action === 'reset-mfa') {
+        const response = await api.resetMfa(user.id);
+        const updated = withoutRecoveryCode(response);
+        onUpdated(updated);
+        setIssued({ user: updated, code: { code: response.recovery_code, expiresAt: response.recovery_code_expires_at } });
+        return;
+      }
+      const updated = await (action === 'deactivate' ? api.deactivateUser : api.unlockUser)(user.id);
+      onDone(updated, copy.done(updated));
     } catch (reason) {
       setFailure(reason);
     } finally {
       setBusy(false);
     }
   };
+  if (issued) {
+    return (
+      <RecoveryCodeDialog
+        user={issued.user}
+        issued={issued.code}
+        onClose={() => {
+          const updated = issued.user;
+          setIssued(null);
+          onDone(updated, copy.done(updated));
+        }}
+      />
+    );
+  }
   return (
     <Dialog title={`${copy.title} ${user.display_name}?`} onClose={onClose} dismissible={!busy} size="small">
-      <p>{copy.body}</p>
+      <p>{copy.body(user)}</p>
       {failure ? <ErrorAlert error={failure} title="Nothing was changed" /> : null}
       <div className="button-row">
         <button type="button" className={action === 'unlock' ? 'button button--primary' : 'button button--danger'} disabled={busy} onClick={() => void run()}>
@@ -262,8 +330,11 @@ export function AdminUsersPage() {
   const [confirming, setConfirming] = useState<{ user: AdminUserView; action: UserAction } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const replace = (updated: AdminUserView, message: string) => {
+  const update = (updated: AdminUserView) => {
     users.setData((users.data ?? []).map((u) => (u.id === updated.id ? updated : u)));
+  };
+  const replace = (updated: AdminUserView, message: string) => {
+    update(updated);
     setNotice(message);
     announce(message);
   };
@@ -304,8 +375,11 @@ export function AdminUsersPage() {
                       <td>
                         <div className="flag-list">
                           {user.is_active ? <FlagBadge icon="check" label="Active" tone="success" /> : <FlagBadge icon="minus" label="Deactivated" tone="neutral" />}
-                          {locked && user.locked_until ? <FlagBadge icon="lock" label={`Locked until ${formatDateTime(user.locked_until)}`} tone="warning" /> : null}
+                          {locked && user.locked_until ? (
+                            <FlagBadge icon="lock" label={`Sign-in blocked until ${formatDateTime(user.locked_until)}`} tone="warning" />
+                          ) : null}
                         </div>
+                        {locked ? <span className="cell-sub">After repeated failed attempts, perhaps by someone else</span> : null}
                       </td>
                       <td>{user.mfa_enrolled ? 'Set up' : <FlagBadge icon="warning" label="Not set up" tone="warning" />}</td>
                       <td>{formatDateTime(user.created_at)}</td>
@@ -339,7 +413,7 @@ export function AdminUsersPage() {
                                 setConfirming({ user, action: 'unlock' });
                               }}
                             >
-                              Unlock{' '}<span className="visually-hidden">{user.display_name}</span>
+                              Unlock sign-in{' '}<span className="visually-hidden">for {user.display_name}</span>
                             </button>
                           ) : null}
                           <button
@@ -391,6 +465,7 @@ export function AdminUsersPage() {
           onClose={() => {
             setConfirming(null);
           }}
+          onUpdated={update}
           onDone={(updated, message) => {
             setConfirming(null);
             replace(updated, message);

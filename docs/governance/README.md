@@ -3,7 +3,7 @@
 This folder is Team Sentinel's governance pack for **PayCheck**. It covers CITY2162 *Ethics, Legal and Management* and the governance deliverables of CITY2165 *Team Project*.
 
 **Ground rules for every document:**
-- Grounded in the code as of 25 November 2026. Every control claim names the file, migration or test that implements it. Anything not implemented is labelled **Recommendation**.
+- Grounded in the code as of 26 November 2026 (branch `round3-hardening`), after the fixes F1–F9 of the first security review (commit `fb6a7a9`), the round-2 and stream-B fixes of the second and the fixes of the third round (`../SECURITY_REVIEWS.md`, which also states the limits of that assurance: AI reviewers, no production deployment tested). Every control claim names the file, migration or test that implements it. Anything not implemented is labelled **Recommendation**.
 - Every legal statement cites its source, checked on that date.
 - Written in British English, with a Harvard reference list at the end of each document.
 - Owner (per the proposal's role table): Security Lead, governance (Cameron). Reviewers: Finnian and Dawid.
@@ -15,8 +15,8 @@ This folder is Team Sentinel's governance pack for **PayCheck**. It covers CITY2
 | [`LEGAL_OBLIGATIONS_REGISTER.md`](LEGAL_OBLIGATIONS_REGISTER.md) | Obligations register per law. Covers: UK GDPR / DPA 2018 / DUAA 2025, PECR, Computer Misuse Act, Fraud Act, NIS and the Cyber Security and Resilience Bill, CDPA and licences, Equality Act, DSE Regulations, MLR 2017, VAT record keeping, and payment-scam rules. For each: how PayCheck complies, regulator, maximum penalty, verified enforcement examples, implications for Harbourside, and a check of the proposal's legal claims | **C1** (LO1, LO2): core | 3 (legal requirements); 2 (input to the risk register) |
 | [`DPIA.md`](DPIA.md) | Data Protection Impact Assessment following the ICO template's Steps 1–7. Includes: lawful basis (Art. 6(1)(f) with LIA, and why not the new (ea)); Art. 10; Art. 22 analysis; minimisation; retention; Art. 32 mapping; rights, including erasure versus the immutable audit chain; risks; measures; and the decision on DPO and prior consultation | **C1** (UK GDPR compliance); also C2 (privacy risk) | 3, 4 (security and privacy evidence) |
 | [`ROPA.md`](ROPA.md) | Art. 30 record of processing activities (PA1–PA9) | **C1** | 3 |
-| [`RETENTION_SCHEDULE.md`](RETENTION_SCHEDULE.md) | Retention rules R-1 to R-5, matching the `retention_rule` seed and `paycheck/retention/service.py`, each with its justification and source. Also R-6 to R-13: data classes not yet covered | **C1** (storage limitation, HMRC) | 3, 4 |
-| [`RISK_ASSESSMENT_ISO27005.md`](RISK_ASSESSMENT_ISO27005.md) | ISO/IEC 27005:2022 risk assessment of PayCheck. Method justification; context and risk criteria on NIST SP 800-30 Rev. 1 scales; 23 risk scenarios traced to threat IDs; analysis; evaluation and heat map; treatment plan with owners; ISO/IEC 27001:2022 Annex A and Cyber Essentials v3.3 mapping; residual-risk acceptance sign-off; key risk indicators | **C2** ("design and implement a cyber risk assessment… risk register, heat map, treatment plan and evidence") | **2** (ISO 27005 risk register) |
+| [`RETENTION_SCHEDULE.md`](RETENTION_SCHEDULE.md) | Retention rules R-1 to R-5 and R-8, matching the `retention_rule` seed and `paycheck/retention/service.py`, each with its justification and source. Also R-6, R-7 and R-9 to R-13: data classes not yet (fully) covered | **C1** (storage limitation, HMRC) | 3, 4 |
+| [`RISK_ASSESSMENT_ISO27005.md`](RISK_ASSESSMENT_ISO27005.md) | ISO/IEC 27005:2022 risk assessment of PayCheck. Method justification; context and risk criteria on NIST SP 800-30 Rev. 1 scales; 25 risk scenarios traced to threat IDs; analysis; evaluation and heat map; treatment plan with owners; ISO/IEC 27001:2022 Annex A and Cyber Essentials v3.3 mapping; residual-risk acceptance sign-off; key risk indicators | **C2** ("design and implement a cyber risk assessment… risk register, heat map, treatment plan and evidence") | **2** (ISO 27005 risk register) |
 | [`risk_register.csv`](risk_register.csv) | Machine-readable risk register: the single source of truth for the risk assessment | **C2** | 2 |
 | [`scripts/heatmap.py`](scripts/heatmap.py) → [`figures/risk_heatmap.png`](figures/risk_heatmap.png) | Generates the before/after heat map. Recomputes NIST Table I-2 levels and **fails if the CSV disagrees** | **C2** (implemented assessment) | 2 |
 | [`ETHICS_ANALYSIS.md`](ETHICS_ANALYSIS.md) | Verified industry case studies with costs (Peebles Media, the hotel mandate fraud, Facebook/Google, Capita, DPP Law, UK Finance and IC3 aggregates). Ethical analysis using the BCS and ACM codes with principlism and Value Sensitive Design: false-positive harm, a fairness measurement protocol, explainability, human oversight, staff-monitoring proportionality, synthetic data, dual use | **C2** (LO3, LO4): core | 3; 7 (reflection material) |
@@ -34,7 +34,7 @@ Source: the proposal, §2.
 ## 2. How the documents connect
 
 ```
-THREAT_MODEL.md (T01–T43, C01–C57, DB-1..DB-10)
+THREAT_MODEL.md (T01–T65, C01–C90, DB-1..DB-12)
         │ threat IDs                         │ controls / tests
         ▼                                    ▼
 risk_register.csv ──► RISK_ASSESSMENT_ISO27005.md ──► heatmap.py ──► figures/risk_heatmap.png
@@ -60,17 +60,19 @@ python docs/governance/scripts/heatmap.py   # matplotlib (Agg); prints counts be
    - The regulator became the **Information Commission** on **30 September 2026** (SI 2026/1015).
    - The Cyber Security and Resilience Bill had **no Royal Assent** on the official record at 25 November 2026.
 2. **Art. 22.** PayCheck holds; it does not decide. Every payment decision is taken by two people. We nevertheless rely on Art. 6(1)(f), not the new recognised legitimate interests (ea), because Art. 22B(4) would make any future automated rejection unlawful under (ea).
-3. **Gaps found in the code, recorded as recommendations, not fixed here:**
-   - no backups (R19);
-   - no retention for invoice rows, extracted fields, ledger, staff accounts, **plaintext export files** or proxy logs (`RETENTION_SCHEDULE.md` R-7 to R-12);
+3. **Gaps found in the code, recorded as recommendations:**
+   - backups: the tooling now exists (`scripts/backup.sh`, `scripts/restore-test.sh`), but no restore has been demonstrated on a deployment and the off-site copy is a schedule outside the code (R19);
+   - no retention for invoice rows, extracted fields, ledger, staff accounts or proxy logs (`RETENTION_SCHEDULE.md` R-7, R-9 to R-12). Payment export files are now purged after 90 days and stored encrypted (R-8, closed);
+   - **open action:** supplier contact data cannot be purged by any role — `supplier_contact` rows are immutable and undeletable even for the owner (migrations 0014, 0016) — so R-12 cannot be executed for it today; the owner-run purge of retired numbers is designed (`RETENTION_SCHEDULE.md` R-12) but not built;
    - no SAR export or staff-anonymisation command;
-   - Pillow is imported by the API-side redaction but is **missing from `requirements/api.txt`** (`REUSE_DECLARATION.md` §4);
    - a PECR storage notice for UI preferences.
-4. **Measurable goals.**
-   - < 3 s: **met** under normal load.
-   - ≥ 95 % detection: **supported but not yet demonstrated** on the corpus.
-   - < 5 % false-positive holds: **not met** on synthetic data (9.1 %). Before the corpus evaluation, the team must decide with the client whether a mandatory call-back for a genuine bank change counts as a false positive.
-5. **Eleven Moderate residual risks need signatures** from Harbourside's risk owners (`RISK_ASSESSMENT_ISO27005.md` §8). No High or Very High risk remains.
+
+   Closed since the first draft: the API-side Pillow import (redaction now runs inside the document sandbox; `REUSE_DECLARATION.md` §4).
+4. **Measurable goals** (figures from `../../README.md` §Evaluation; synthetic corpora only).
+   - < 3 s: **met**: median 0.63 s, p95 1.35 s; worst case 2.38 s (final code). These corpus figures exclude the round-3 glyph check, which the standard-font corpus never triggers; invoices that embed their fonts pay about 0.5 s more per page read (`../REQUIREMENTS.md` NFR-03).
+   - ≥ 95 % detection: **met**: 100 % (120/120) on corpus B, 95 % CI [96.9 %, 100 %] (Clopper-Pearson lower bound 97.0 %); 100 % (42/42) on the corpus-A test block.
+   - < 5 % false-positive holds: **met**: 4.9 % (42/850) on corpus B, of which 29 are mandatory verification holds; discretionary false alarms 1.5 %; 2.4 % on the corpus-A test block. The team must still decide with the client whether a mandatory call-back for a genuine bank change counts as a false positive before any real-data evaluation (R21).
+5. **Twelve Moderate residual risks need signatures** from Harbourside's risk owners (`RISK_ASSESSMENT_ISO27005.md` §8), among them R25: a fully fabricated supplier whose "independent" sources the fraudster controls, or a supplier phone line taken over, which only Confirmation of Payee and supplier due diligence address. No High or Very High risk remains; forgery with the application's database credentials alone (R24) is Low since the reviews.
 
 ## 4. Items that could not be verified (stated, not assumed)
 
@@ -78,7 +80,10 @@ python docs/governance/scripts/heatmap.py   # matplotlib (Agg); prints counts be
 - The maximum PECR penalty after the DUAA amendments.
 - The maximum penalty under POCA 2002 s.334.
 - The licences of the upstream ShellCheck and hadolint binaries, and of face and peewee in the Semgrep lock.
-- The Unicode licence text, and the exact source lists of the password blocklist.
+- The wording of the Unicode licence for the vendored `confusables.txt` 13.0.0 (`../REUSE_DECLARATION.md` §1.5: to be confirmed by the module team), and the exact source lists of the password blocklist.
+- The Unicode 16.0/17.0 confusable mappings behind 68 `DOMAIN_PROTOTYPES` keys (round 3, B3-8) were checked against the official Unicode 17.0.0 file at integration (`../REUSE_DECLARATION.md` §1.5); not verified: keys that changed between two non-ASCII prototypes, which are not carried over.
+- The edge configuration (`deploy/nginx/nginx.conf`) and the container stack: never parsed by nginx or started under Docker in the project's environment.
+- The security reviews were carried out by AI agents directed by the integrator, not by accredited human testers (`../SECURITY_REVIEWS.md`, "Limits of this assurance").
 - Proposal figures not repeated anywhere in the pack: "£2.3 billion" annual cyber-crime losses, "over £170 million" phishing/smishing, "87 % financially motivated".
 - No published NIS penalty notice and no DSE-specific prosecution were found in our searches.
 

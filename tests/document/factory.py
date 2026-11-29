@@ -745,6 +745,109 @@ def searchable_scan(pdf: bytes, *, dpi: int = 200) -> bytes:
     return out.getvalue()
 
 
+DIGIT_GLYPHS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_REGISTERED: set[str] = set()
+
+
+def lying_font(name: str, mapping: dict[str, str] | None = None) -> str:
+    """Register (once) with reportlab an embedded TrueType font ``name``: reportlab's bundled Vera, whose cmap sends
+    each character of ``mapping`` to another glyph (glyph names; default: no change - an honest embedded font).
+
+    The text layer then reports the characters typed while the page shows the glyphs mapped (review finding R3-2).
+    Every font gets its own internal name: reportlab reuses an embedding by internal name, which made the reviewer's
+    second variant embed the first font.
+    """
+    import os
+    import tempfile
+
+    import reportlab
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    if name in _REGISTERED:
+        return name
+    from fontTools.ttLib import TTFont as FontFile
+
+    font = FontFile(os.path.join(os.path.dirname(reportlab.__file__), "fonts", "Vera.ttf"))
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            for char, glyph in (mapping or {}).items():
+                table.cmap[ord(char)] = glyph
+    for record in font["name"].names:
+        if record.nameID in (1, 3, 4, 6):
+            record.string = f"Test{name}"
+    path = os.path.join(tempfile.mkdtemp(prefix="font-"), f"{name}.ttf")
+    font.save(path)
+    pdfmetrics.registerFont(TTFont(name, path))
+    _REGISTERED.add(name)
+    return name
+
+
+def font_invoice(font: str, rows: tuple[tuple[str, str], ...], *, header: tuple[str, ...] = INVOICE_TEXT[:6]) -> bytes:
+    """The reviewer's layout: header lines and labels in Helvetica, each row's value in ``font``."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    y = 800.0
+    for line in header:
+        c.setFont("Helvetica", 12)
+        c.drawString(50, y, line)
+        y -= 18
+    for label, value in rows:
+        c.setFont("Helvetica", 12)
+        c.drawString(50, y, label)
+        c.setFont(font, 12)
+        c.drawString(160, y, value)
+        y -= 18
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def embedded_invoice(spec: InvoiceSpec, font: str = "Embedded") -> bytes:
+    """``render_invoice(spec)`` with every font replaced by an honest embedded one: how real invoices are made
+    (word processors and invoicing services embed their fonts), so every line's glyphs must be read back."""
+    from reportlab.pdfgen import canvas
+
+    name = lying_font(font)
+    original = canvas.Canvas.setFont
+
+    def set_font(self, _psfontname, size, leading=None):  # type: ignore[no-untyped-def]
+        return original(self, name, size, leading)
+
+    canvas.Canvas.setFont = set_font  # type: ignore[method-assign]
+    try:
+        return render_invoice(spec)
+    finally:
+        canvas.Canvas.setFont = original  # type: ignore[method-assign]
+
+
+def tounicode_lie_pdf(value: bytes = b"40-44-55   11223344") -> bytes:
+    """A page in the standard Helvetica (not embedded: PDFium draws its own glyphs) whose second font resource - also
+    Helvetica - carries a ``/ToUnicode`` map claiming the digits are the letters A..J. The page shows ``value``; the
+    text layer reads letters there ("EA-EE-FF   BBCCDDEE")."""
+    bfchar = b"".join(b"<%02X> <%04X>\n" % (0x30 + k, 0x41 + k) for k in range(10))
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+            b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
+            b"/CMapName /Lie def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n"
+            b"10 beginbfchar\n" + bfchar + b"endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end")
+    header = b"".join(b"(" + line.encode("latin-1") + b") Tj 0 -18 Td\n" for line in INVOICE_TEXT[:6])
+    content = (b"BT /F1 12 Tf 50 800 Td\n" + header + b"(Payment details:) Tj ET\n"
+               b"BT /F2 12 Tf 160 692 Td (" + value + b") Tj ET")
+    return raw_pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >>"
+        b" /Contents 4 0 R >>",
+        stream_obj(b"", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>",
+        stream_obj(b"", cmap),
+    ])
+
+
 def ocr_text(png: bytes) -> str:
     """What tesseract reads on a preview, upscaled 2x (an independent reader: not the parser's OCR wrapper)."""
     import pytesseract

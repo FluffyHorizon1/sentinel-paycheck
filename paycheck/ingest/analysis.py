@@ -35,6 +35,29 @@ transaction, with the invoice row locked):
    role could write. That catches supplier-page (manual/onboarding) activations and ghost suppliers at their first
    payment. P-1 and P-2 holds need two independent, signed call-backs (findings F4/N1, :mod:`paycheck.policy.records`).
 
+   Policy floor R3-1 (round 3, the e-mail compromise sequence "call our new number", then new bank details): an
+   invoice held by P-1 or P-2 whose supplier's call-back numbers changed - any number proposed, verified or retired -
+   within ``callback_number_change_window_days`` (default 30, 0 disables) before the upload also carries
+   ``CALLBACK_NUMBER_RECENTLY_CHANGED`` (critical), which the checker must acknowledge. A policy floor, not a model
+   feature (the feature schema is unchanged); stage 2 and export re-derive it, so a number changed after the analysis
+   is caught too (:mod:`paycheck.policy.acknowledgements`).
+
+   Policy floor "DMARC temperror" (round 3, stream B): an invoice whose e-mail names a known supplier as its sender
+   (the provenance match, R3's ``sender_domain_known``) while DMARC could not be evaluated - the ``_dmarc`` lookup
+   failed temporarily, ``DMARC_TEMPERROR`` - is held for a call-back; no acknowledgement. The feature vector cannot
+   tell a temporary error from "no record" (``dmarc_fail = 0`` for both), so R3 never fired for a spoof sent from a
+   supplier (sub)domain whose policy lookup fails. Again a floor, not a feature. The price is availability: while
+   the resolver is failing, every e-mailed invoice from a known sender waits for a call-back (uploads without an
+   e-mail and senders that match no supplier are unaffected).
+
+   Policy floor "DMARC permerror" (round 3, integration review): DMARC ends in a permanent error when the From
+   header cannot be evaluated - several mailboxes in one From (RFC 7489 section 6.6.1), no usable From domain, or
+   the analyser's fail-closed fallback. Provenance reports that as ``DMARC_FAIL``, but the frozen feature
+   ``dmarc_fail`` means "result == fail", so adding a second mailbox to a spoofed From stepped around R3. Such an
+   invoice is now held and the checker must acknowledge ``DMARC_FAIL`` (as under R3), whichever mailbox the
+   analyser took as the sender. A From with several mailboxes is legal but practically unused for invoices, and
+   neither synthetic corpus contains one, so the floor costs no genuine traffic there.
+
    Mandates proposed while an operator corrects fields are attributed to that operator (``proposer_id``, F5).
 4. An e-mail vouches only for its own attachments (finding F9): when the provenance report lists attachment
    digests and the document is not among them, the e-mail is ignored for matching and features (``provenance``
@@ -52,7 +75,7 @@ omits the sender's address and display name (kept, purgeably, in ``email_message
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 import psycopg
@@ -338,10 +361,38 @@ def assess_invoice(
         policy_reasons.insert(0, ReasonDetail(code=ReasonCode.UNPROVEN_MANDATE, contribution=1.0, source="rule",
                                               detail="policy P-2: no payment has been made to this mandate"))
         acknowledgements.add(ReasonCode.UNPROVEN_MANDATE)
+    window = context.settings.callback_number_change_window_days
+    if (payee.requires_callback and supplier_id is not None and window > 0
+            and repo.callback_numbers_changed(conn, supplier_id, since=invoice.submitted_at - timedelta(days=window),
+                                              until=invoice.submitted_at)):
+        # R3-1: a payee change shortly after the supplier's call-back numbers changed - "call our new number" first.
+        policy_reasons.insert(0, ReasonDetail(code=ReasonCode.CALLBACK_NUMBER_RECENTLY_CHANGED, contribution=1.0,
+                                              source="rule", detail="policy: call-back numbers changed recently"))
+        acknowledgements.add(ReasonCode.CALLBACK_NUMBER_RECENTLY_CHANGED)
+    hold_floor = False
+    if (provenance is not None and supplier_id is not None and provenance.matched_supplier_id == supplier_id
+            and (provenance.dmarc.result is AuthResult.TEMPERROR
+                 or ReasonCode.DMARC_TEMPERROR in provenance.reason_codes)):
+        # Stream B, round 3: the From domain is a known supplier's, but its DMARC policy could not be fetched - the
+        # message is unauthenticated and R3 (DMARC fail + known sender) cannot fire. Held for a call-back.
+        policy_reasons.append(ReasonDetail(code=ReasonCode.DMARC_TEMPERROR, contribution=0.0, source="rule",
+                                           detail="policy: known sender not authenticated (DMARC lookup failed)"))
+        hold_floor = True
+    if provenance is not None and provenance.dmarc.result is AuthResult.PERMERROR:
+        # The From header could not be evaluated (several mailboxes, no usable domain, or the fail-closed fallback):
+        # provenance calls it DMARC_FAIL, the frozen feature dmarc_fail does not, so R3 cannot fire. Same outcome as
+        # R3: held, and the checker acknowledges the failure.
+        if all(reason.code is not ReasonCode.DMARC_FAIL for reason in assessment.reasons):
+            policy_reasons.append(ReasonDetail(code=ReasonCode.DMARC_FAIL, contribution=0.0, source="rule",
+                                               detail="policy: the From header could not be authenticated "
+                                                      "(DMARC permanent error)"))
+        acknowledgements.add(ReasonCode.DMARC_FAIL)
+        hold_floor = True
     if policy_reasons:
         assessment = assessment.model_copy(update={
             "reasons": (*policy_reasons, *assessment.reasons),
             "acknowledgements_required": tuple(sorted(acknowledgements, key=lambda code: code.value)),
+            "hold_required": assessment.hold_required or hold_floor,
         })
     supersede_assessment(conn, invoice.current_assessment_id, at=at)
     assessment_id = persist_assessment(conn, invoice_id=invoice.invoice_id, features=features, assessment=assessment,

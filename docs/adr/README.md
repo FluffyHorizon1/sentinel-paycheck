@@ -17,7 +17,7 @@ Threat (T), control (C) and invariant (DB) identifiers refer to [`THREAT_MODEL.m
 | [ADR-008](ADR-008-hybrid-risk-engine.md) | Hybrid risk engine: monotone rule floors plus a calibrated model | Accepted, amended | T01–T03, T09, T40, T42 |
 | [ADR-009](ADR-009-mandatory-callback.md) | Mandatory out-of-band call-back to the number on file for every payee change | Accepted | T03, T07, T41 |
 | [ADR-010](ADR-010-independent-email-authentication-arc.md) | Independent SPF/DKIM/DMARC evaluation with ARC-based trust modes | Accepted, amended | T01, T04, T31, T43 |
-| [ADR-011](ADR-011-signed-callbacks-and-verified-numbers.md) | Call-backs are signed attestations through independently verified numbers; sign-offs commit to them; only provable payments count | Accepted | T02, T03, T07, T08, T09, T17, T41 |
+| [ADR-011](ADR-011-signed-callbacks-and-verified-numbers.md) | Call-backs are signed attestations through numbers verified by two independent approvers; sign-offs commit to them; only provable payments count | Accepted, amended | T03, T07, T08, T09, T17, T41, T45, T58, T59 |
 
 How the decisions fit together: ADR-004 keeps hostile content away from the keys of ADR-003 and ADR-005; ADR-002 and
 ADR-005 give prevention in the database and detection at payment; ADR-008 and ADR-009 make sure that no payment

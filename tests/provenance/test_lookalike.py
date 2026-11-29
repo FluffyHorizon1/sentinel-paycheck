@@ -20,6 +20,7 @@ from paycheck.provenance.lookalike import (
     DOMAIN_PROTOTYPES,
     HOLD_THRESHOLD,
     REPORT_THRESHOLD,
+    V1_PROTOTYPE_KEYS,
     classify_single_edit,
     find_lookalike,
     osa_distance,
@@ -336,14 +337,15 @@ def test_ascii_keys_are_exactly_version_1(label: str) -> None:
 
 
 def test_domain_prototypes_extend_to_their_whole_confusable_class() -> None:
-    """Every character UTS #39 maps to one of the fifteen extension prototypes folds to the same ASCII letter."""
+    """Every character UTS #39 maps to one of the extension prototypes folds to the same ASCII letter."""
     checked = 0
     for source, proto in confusables_data.PROTOTYPES.items():
         if len(proto) == 1 and ord(proto) in DOMAIN_PROTOTYPES:
             char = chr(source)
             if unicodedata.normalize("NFKC", char).casefold() != unicodedata.normalize("NFKC", char):
                 continue  # a capital: lower-case forms of it are what occurs in domain names
-            assert skeleton(char) == DOMAIN_PROTOTYPES[ord(proto)], (hex(source), unicodedata.name(char, "?"))
+            expected = DOMAIN_PROTOTYPES[ord(proto)].translate(_V1_CLASSES)  # "i" entries end up in the i/l class
+            assert skeleton(char) == expected, (hex(source), unicodedata.name(char, "?"))
             checked += 1
     assert checked >= 60
     assert skeleton("\u025b") == "e" == skeleton("\u03b5")  # LATIN OPEN E shares GREEK EPSILON's class
@@ -391,3 +393,74 @@ def test_non_ascii_candidate_against_a_large_directory_is_fast() -> None:
     started = time.perf_counter()
     find_lookalike(B10_DOMAINS[3], directory)
     assert time.perf_counter() - started < 1.0  # ~40 ms measured
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Review round 3, finding B3-8: letters that Unicode 16.0/17.0 made confusable with ASCII (not in the 13.0.0 data)
+# ---------------------------------------------------------------------------------------------------------------------
+
+THORN, WYNN, SHO, YIWN = chr(0x00FE), chr(0x01BF), chr(0x03F8), chr(0x0582)
+B3_8_DOMAINS = [
+    f"acme-su{WYNN}{WYNN}lies.co.uk",  # PoC: LATIN LETTER WYNN for p (was 0.66, not held)
+    f"acme-su{THORN}{THORN}lies.com",  # PoC: LATIN SMALL LETTER THORN for p, other TLD (was not held)
+    f"acme-su{SHO}{SHO}lies.co.uk",  # PoC: GREEK SMALL LETTER SHO for p (was 0.69, not held)
+    f"acme-suppl{YIWN}es.co.uk",  # ARMENIAN SMALL LETTER YIWN for i
+    f"acme-su{THORN}{WYNN}l{YIWN}es.co.uk",  # all three techniques at once
+]
+
+
+@pytest.mark.parametrize("candidate", B3_8_DOMAINS)
+def test_b3_8_unicode_17_confusables_are_held(candidate: str) -> None:
+    match = find_lookalike(candidate, SUPPLIERS)
+    assert match is not None and match.score >= HOLD_THRESHOLD and match.skeleton_match, (candidate, match)
+    assert {"homoglyph", "idn"} <= set(match.techniques)
+    raw = deliver(build_message(from_=f"Acme <accounts@{_a_label(candidate)}>"), mail_from=f"accounts@{_a_label(candidate)}")
+    assert ReasonCode.LOOKALIKE_DOMAIN in analyse(raw, resolver(acme_zone(None))).reason_codes
+
+
+# code point -> ASCII key that the Unicode 17.0.0 data yields for it (the 22 round-3 entries of DOMAIN_PROTOTYPES,
+# plus class members that reach them through the pinned 13.0.0 data: wynn and Greek sho, Gujarati digit three)
+UNICODE_17_KEYS = {
+    0x00FE: "p", 0x01BF: "p", 0x03F8: "p", 0x014B: "n", 0x045F: "u", 0x0572: "n", 0x0582: "l", 0x03ED: "o",
+    0x2C83: "b", 0x2C8F: "h", 0x2C91: "o", 0x2C93: "l", 0x2C99: "m", 0x2CA1: "n", 0x2CA7: "t", 0x2CA9: "y",
+    0x2CCB: "9", 0x2CCF: "p", 0x2CD3: "6", 0x0969: "3", 0x0AE9: "3", 0x0D1F: "s", 0x1004: "c", 0x105A: "c",
+    0x17E0: "o",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("code", sorted(UNICODE_17_KEYS))
+def test_unicode_17_prototype_keys(code: int) -> None:
+    assert skeleton(chr(code)) == UNICODE_17_KEYS[code], (hex(code), unicodedata.name(chr(code)))
+
+
+def test_domain_prototypes_never_touch_ascii() -> None:
+    # 15 version-1 keys + 22 from review round 3 + 46 completed from the official Unicode 17.0.0 file
+    assert len(DOMAIN_PROTOTYPES) == 83 and all(code >= 0x80 for code in DOMAIN_PROTOTYPES)
+    assert len(V1_PROTOTYPE_KEYS) == 15 and set(DOMAIN_PROTOTYPES) >= V1_PROTOTYPE_KEYS
+    assert all(value.isascii() and len(value) == 1 and (value.isalnum() or value == "-")
+               for value in DOMAIN_PROTOTYPES.values())
+    assert [code for code, value in DOMAIN_PROTOTYPES.items() if value == "-"] == [0x2CB3, 0x2CBB]
+
+
+# Code points whose official Unicode 17.0.0 key is plain ASCII and that the pinned 13.0.0 data does not map there
+# (the third group of DOMAIN_PROTOTYPES; the complete list is re-derived by `confusables_build compare`).
+OFFICIAL_17_KEYS = {
+    0x2CB2: "-", 0x2CB3: "-", 0x2CBA: "-", 0x2CBB: "-",  # Coptic dialect-P alef and ni (capital and small)
+    0x11DDA: "l", 0x11DE0: "o", 0x11DE1: "l",  # Tolong Siki sign hecaka, digits zero and one
+    0x16EA6: "n", 0x16EAA: "l", 0x16EB6: "b", 0x16EC1: "n", 0x16ED1: "b",  # Beria Erfe
+    0x1CCD6: "a", 0x1CCDE: "l", 0x1CCE1: "l", 0x1CCEF: "z",  # outlined Latin capitals A, I, L, Z
+    0x1CCF0: "o", 0x1CCF1: "l", 0x1CCF5: "s", 0x1CCF9: "9",  # outlined digits 0, 1, 5 (the 5/s class), 9
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("code", sorted(OFFICIAL_17_KEYS))
+def test_official_unicode_17_keys(code: int) -> None:
+    assert skeleton(chr(code)) == OFFICIAL_17_KEYS[code], hex(code)
+
+
+@pytest.mark.parametrize("domain", ["acme\u2cbbsupplies.co.uk", "acme\u2cb3supplies.com",
+                                    "acme-supp\U0001ccdeies.co.uk"])
+def test_look_alikes_known_only_to_unicode_17_are_held(domain: str) -> None:
+    match = find_lookalike(domain, SUPPLIERS)
+    assert match is not None and match.score >= HOLD_THRESHOLD, domain
+    assert find_lookalike("acme-supplies.co.uk", SUPPLIERS) is None  # the genuine domain is no look-alike of itself

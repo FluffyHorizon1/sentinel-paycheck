@@ -13,7 +13,9 @@ Commands
                                   printed once on stdout (never logged, never audited) for out-of-band delivery. It
                                   opens one sign-in, expires after ``temporary_credential_ttl_hours`` and must be
                                   replaced by the user's own password (TOTP first: the authenticator is kept);
-                                  sessions, failure budgets and the approval signing key are revoked/cleared
+                                  sessions, failure budgets and the approval signing key are revoked/cleared, and
+                                  what that key signed on unpaid invoices is invalidated in the same transaction
+                                  (``CliContext.workflow``)
 ``audit verify``                  full chain/checkpoint/witness verification: exit status 0 intact, 4 when the only
                                   problems are forged/altered events already recorded by signed checkpoints (known
                                   anomalies), 3 for any chain-structural problem or any problem not yet recorded
@@ -47,6 +49,10 @@ Other components register commands without editing this module's internals: add 
             return 0
 
 The same pattern serves ``seed`` (``registry.command("seed", help=...)``) and ``replay``.
+
+A command that can revoke an approval signing key (password or MFA reset, deactivation, a re-key) calls
+``ctx.workflow()`` before it does: that registers the workflow's revocation listener for the database, which
+invalidates what the key signed on unpaid invoices in the revoking transaction (:meth:`CliContext.workflow`).
 """
 
 from __future__ import annotations
@@ -89,6 +95,7 @@ class CliContext:
     stderr: TextIO = field(default_factory=lambda: sys.stderr)
     _settings: Settings | None = None
     _core: Any = None
+    _workflow: Any = None
 
     def settings(self) -> Settings:
         if self._settings is None:
@@ -105,7 +112,23 @@ class CliContext:
             self._core = SecurityCore.build(settings, Database(settings.database_url, min_size=1, max_size=2))
         return self._core
 
+    def workflow(self) -> Any:
+        """The :class:`~paycheck.policy.context.WorkflowContext` over :meth:`core` - built without loading the model.
+
+        **Every command that can revoke an approval signing key calls this before it revokes** (``user
+        reset-password``; residual R26). Building the context registers the workflow's revocation listener for this
+        database (:mod:`paycheck.policy.revocation`), so the sign-offs of the revoked key on unpaid invoices are
+        invalidated, and those invoices restated, inside the revoking transaction - as in the API process - instead
+        of only being refused, with an alert, at stage 2 or export. The registry holds the context weakly: it is kept
+        here until :meth:`close`. A context that cannot be built fails the command before anything is revoked."""
+        if self._workflow is None:
+            from paycheck.policy.context import WorkflowContext
+
+            self._workflow = WorkflowContext.from_core(self.core(), load_model=False)
+        return self._workflow
+
     def close(self) -> None:
+        self._workflow = None
         if self._core is not None:
             self._core.database.close()
             self._core = None
@@ -287,6 +310,7 @@ def register_core_commands(registry: CommandRegistry) -> None:
         from paycheck.db.repositories import users as users_repo
 
         core = ctx.core()
+        ctx.workflow()  # R26: the reset revokes the signing key - the workflow's listener must be registered first
         prepared = core.users.prepare_recovery_code()
         with core.database.transaction() as conn:
             target = users_repo.get_by_username(conn, args.username.strip().lower())

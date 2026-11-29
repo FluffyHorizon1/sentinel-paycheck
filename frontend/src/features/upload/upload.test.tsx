@@ -1,7 +1,11 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../../api/client';
+import { errorMessage } from '../../lib/errors';
+import { createMockServer } from '../../mocks/server';
 import { IDS, renderApp } from '../../test/render';
 import { sniffDocument, validateFiles } from './UploadPage';
+import { uploadErrors } from './uploadErrors';
 
 const pdfBytes = () => new File(['%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF'], 'acme-invoice.pdf', { type: 'application/pdf' });
 
@@ -50,6 +54,40 @@ describe('upload', () => {
     expect(errors.document).toMatch(/does not look like a real PDF/);
     expect(errors.email).toMatch(/\.eml/);
     expect((await validateFiles(null, null)).document).toMatch(/Choose the invoice document/);
+  });
+
+  it('a second upload while another of yours is still in flight is refused with a plain explanation (429)', async () => {
+    const server = createMockServer();
+    server.setUploadInFlight('clerk.amy'); // e.g. an upload started in another tab
+    const { user } = renderApp('/upload', { as: 'clerk.amy', server });
+    await user.upload(await screen.findByLabelText('Invoice document'), pdfBytes());
+    await user.click(screen.getByRole('button', { name: 'Upload and analyse' }));
+    const alert = (await screen.findByText('The invoice was not uploaded')).closest('.alert');
+    expect(alert).toHaveTextContent(
+      'Another upload of yours is still in progress - wait for it to finish, then upload this invoice again. Nothing from this attempt was saved.',
+    );
+    // Still on the upload page, with the chosen file kept, so the user can simply try again.
+    expect(screen.getByText('acme-invoice.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload and analyse' })).toBeEnabled();
+
+    server.setUploadInFlight(null);
+    await user.click(screen.getByRole('button', { name: 'Upload and analyse' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Review the extracted fields' })).toBeInTheDocument();
+  });
+
+  it('words the other refusals of an upload: rate limits, the file type, no permission', () => {
+    // An edge rate limit is not "another upload": it keeps the general wording, with the wait.
+    const edge = new ApiError(429, 'RATE_LIMITED', 'Too many requests. Please wait and try again.', null, 20);
+    expect(errorMessage(edge, uploadErrors(edge))).toBe('Too many requests. Please wait 20 seconds and try again.');
+    const type = new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'The uploaded file type is not supported.', null);
+    expect(errorMessage(type, uploadErrors(type))).toMatch(/^This file type is not supported\. Upload a PDF, PNG or JPEG document/);
+    // Without the upload permission the server answers 403 before reading the body.
+    const forbidden = new ApiError(403, 'FORBIDDEN', 'You do not have permission to perform this action.', null);
+    expect(errorMessage(forbidden, uploadErrors(forbidden))).toBe('You do not have permission to do this.');
+    // A 415 anywhere else (multipart on a route that takes none) is worded generically, never as a file problem.
+    expect(errorMessage(new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'The content type is not supported.', null))).toMatch(
+      /^PayCheck does not accept this kind of content here, so nothing was saved\./,
+    );
   });
 
   it('only clerks can upload', async () => {

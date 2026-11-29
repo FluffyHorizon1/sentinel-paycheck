@@ -50,8 +50,8 @@ from paycheck.auth.signing import APPROVAL_DOMAIN
 from paycheck.contracts import InvoiceState
 from paycheck.db.repositories import fetch_one
 from paycheck.ledger import repository as repo
+from paycheck.policy.acknowledgements import stage2_acknowledgements
 from paycheck.policy.activation import activation_problems
-from paycheck.policy.assessment import required_acknowledgements
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import InvoiceRow
 from paycheck.policy.records import (
@@ -250,7 +250,8 @@ def payment_problems(conn: psycopg.Connection[Any], context: WorkflowContext, in
             problems.append("checker_role")
         if stage2.approver_id in term_correctors(conn, invoice.invoice_id):
             problems.append("corrector_is_checker")
-        required_acks = {code.value for code in required_acknowledgements(conn, stage2.assessment_id)}
+        # As the checker had to acknowledge them when signing (R3-1: re-derived as of the stage-2 signature).
+        required_acks = {code.value for code in stage2_acknowledgements(conn, context, invoice, until=stage2.signed_at)}
         if not required_acks <= set(stage2.acknowledged):
             problems.append("acknowledgement_missing")
     # Separation of duties looks at every live CONFIRMED row, authentic or not (as approval_sod_guard does).

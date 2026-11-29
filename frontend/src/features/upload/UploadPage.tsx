@@ -18,6 +18,7 @@ import { Icon } from '../../components/Icon';
 import { PageHeader } from '../../components/Misc';
 import { formatBytes } from '../../lib/format';
 import { usePageTitle } from '../../lib/hooks';
+import { uploadErrors } from './uploadErrors';
 
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_EMAIL_BYTES = 2 * 1024 * 1024;
@@ -179,7 +180,7 @@ export function UploadPage() {
         lede="The document is stored in quarantine and analysed in an isolated sandbox. Include the original email if the invoice arrived by email - it is the best evidence of who really sent it."
       />
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The invoice was not uploaded" /> : null}
+      {failure ? <ErrorAlert error={failure} title="The invoice was not uploaded" overrides={uploadErrors(failure)} /> : null}
       <form noValidate className="form upload-form" onSubmit={(event) => void submit(event)}>
         {/* Drag-and-drop is a pointer convenience only; the labelled file inputs below are the
             keyboard and assistive-technology path (WCAG 2.1.1), so the zone needs no role. */}

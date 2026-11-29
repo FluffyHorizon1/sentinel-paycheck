@@ -1,20 +1,45 @@
 import { useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router';
+import { isApiError } from '../../api/client';
 import { homePathFor, safeReturnPath } from '../../app/access';
 import { useSession } from '../../auth/session';
 import { Alert, ErrorAlert } from '../../components/Feedback';
 import { ErrorSummary, PasswordField, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
+import { describeWait } from '../../lib/format';
 import { usePageTitle } from '../../lib/hooks';
 
-const LOGIN_ERRORS: Readonly<Record<string, string>> = {
-  // One message for unknown user and wrong password: no account-enumeration oracle.
-  INVALID_CREDENTIALS: 'The username or password is not correct.',
-  UNAUTHENTICATED: 'The username or password is not correct.',
-  // The server answers 423 for unknown usernames too, so the wording must not confirm the account exists.
-  ACCOUNT_LOCKED: 'Sign-in is temporarily blocked after repeated failed attempts. Wait 15 minutes and try again, or contact your administrator.',
-};
+// One message for an unknown user, a wrong password and a used-up or expired recovery code (all a plain 401):
+// no account-enumeration oracle, and nothing that says which of them it was.
+const BAD_CREDENTIALS =
+  'The username or password is not correct. A one-time recovery code works for one sign-in only, until it expires: ' +
+  'if yours was used already or has expired, ask your administrator for a new one.';
+
+/**
+ * The server answers 423 for unknown usernames too, so the wording must not confirm that the account exists.
+ * The block applies to this browser (or, for a browser that has never completed a sign-in, the account) for
+ * the Retry-After seconds, which double with every new block - so the wait comes from the response, never a
+ * fixed figure.
+ */
+export function loginErrors(
+  failure: unknown,
+): Readonly<Record<'INVALID_CREDENTIALS' | 'UNAUTHENTICATED' | 'ACCOUNT_LOCKED' | 'SERVICE_BUSY', string>> {
+  const wait = isApiError(failure) && failure.retryAfterSeconds !== null && failure.retryAfterSeconds > 0 ? failure.retryAfterSeconds : null;
+  return {
+    INVALID_CREDENTIALS: BAD_CREDENTIALS,
+    UNAUTHENTICATED: BAD_CREDENTIALS,
+    ACCOUNT_LOCKED:
+      wait !== null
+        ? `Sign-in is temporarily blocked after repeated failed attempts. Try again later - in ${describeWait(wait)} - or ask your administrator to lift the block.`
+        : 'Sign-in is temporarily blocked after repeated failed attempts. Try again later, or ask your administrator to lift the block.',
+    // 503: the server is checking as many passwords as it has memory for (during a flood of sign-ins a browser
+    // that has not signed in here before waits first). The attempt was not checked and counts against nothing.
+    SERVICE_BUSY: `PayCheck is busy with other sign-ins right now, so yours was not checked and does not count as a failed attempt. Try again shortly${
+      wait !== null ? ` - in ${describeWait(wait)}` : ''
+    }.`,
+  };
+}
 
 function returnPathFrom(state: unknown): string | null {
   if (typeof state !== 'object' || state === null || !('from' in state)) return null;
@@ -84,7 +109,7 @@ export function LoginPage() {
         </Alert>
       ) : null}
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="You could not be signed in" overrides={LOGIN_ERRORS} /> : null}
+      {failure ? <ErrorAlert error={failure} title="You could not be signed in" overrides={loginErrors(failure)} /> : null}
       <form className="form" noValidate onSubmit={(event) => void onSubmit(event)} aria-label="Sign in">
         <TextField
           id="login-username"
@@ -105,6 +130,7 @@ export function LoginPage() {
           id="login-password"
           label="Password"
           name="password"
+          hint="If your administrator gave you a one-time recovery code, enter it here. Capitals do not matter, and the dashes between its four groups can be left out or typed as spaces."
           autoComplete="current-password"
           value={password}
           error={errors.password}
@@ -117,8 +143,8 @@ export function LoginPage() {
         </button>
       </form>
       <p className="auth-card__footnote">
-        Password managers and pasting are supported. After 5 failed attempts the account is locked for a while to stop
-        password guessing.
+        Password managers and pasting are supported. Repeated failed attempts block sign-in for a while, to stop password
+        guessing.
       </p>
     </div>
   );

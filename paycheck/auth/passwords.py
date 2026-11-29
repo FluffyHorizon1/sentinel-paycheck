@@ -34,6 +34,10 @@ Policy (NIST SP 800-63B rev. 4)
   context words - the service name, the organisation and the user's own username and display name (ASVS 2.1.7).
 * Trivially predictable structure: a single repeated unit ("abcabcabcabc"), fewer than four distinct
   characters, or a run of a keyboard / alphabet / digit sequence.
+* Not of the **form of a recovery code** (:func:`has_recovery_code_form`; review round 3, B3-3): sign-in attempts
+  of that form bypass the account-wide failure counter so that a recovery code can always be redeemed, and no
+  password a user or administrator chooses may be guessable through that path. Not a composition rule: it excludes
+  one exact shape (20 letters/digits without "U", unseparated or in groups of five), nothing else.
 
 Control characters are rejected because they cannot be typed reliably and are a common source of truncation
 bugs in downstream systems; this is an input-validity rule, not a composition rule.
@@ -53,6 +57,7 @@ from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 from paycheck.auth.argon2gate import Argon2Gate, process_gate, within_ceiling
+from paycheck.auth.recovery import canonical_code
 from paycheck.config import Argon2Params
 from paycheck.errors import ConfigurationError, ValidationFailed
 
@@ -82,6 +87,19 @@ _SEQUENCES = (
 def normalise_password(password: str) -> str:
     """NFKC normalisation applied to every password before hashing, verification or key wrapping."""
     return unicodedata.normalize("NFKC", password)
+
+
+def has_recovery_code_form(password: str) -> bool:
+    """Whether ``password`` - as it is hashed, i.e. NFKC-normalised - has the form of a recovery code
+    (:func:`paycheck.auth.recovery.canonical_code`: four groups of five Crockford symbols, any case, separators
+    only between the groups).
+
+    One definition for two rules that must agree (review round 3, B3-3): sign-in attempts of this form are kept
+    out of the account-wide failure counter, and the policy refuses new passwords of this form. A text verifies
+    against a password exactly when both normalise to the same string, and the form is a property of that string -
+    so nothing of this form verifies against a password chosen under the policy, and the exempt path can only ever
+    hit a genuine recovery code (100 random bits)."""
+    return canonical_code(normalise_password(password)) is not None
 
 
 @lru_cache(maxsize=4)
@@ -164,6 +182,12 @@ class PasswordPolicy:
             )
         if any(unicodedata.category(ch) == "Cc" for ch in normalised):
             raise PasswordPolicyViolation("control_character", "The password must not contain control characters.")
+        if has_recovery_code_form(normalised):
+            raise PasswordPolicyViolation(
+                "recovery_code_form",
+                "The password must not have the form of a recovery code (four groups of five letters and digits). "
+                "Make it longer or shorter, or use other characters.",
+            )
         folded = normalised.casefold()
         if len(set(folded)) < 4 or _REPEATED_UNIT.fullmatch(folded) or _is_sequence(folded):
             raise PasswordPolicyViolation(

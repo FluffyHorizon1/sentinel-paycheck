@@ -8,8 +8,12 @@ import type { FieldName, InvoiceState, ReasonCode, Role } from '../api/contracts
 import type {
   ApprovalView,
   AuditEventView,
+  CallbackContactView,
   CallbackView,
   CheckpointView,
+  ContactSource,
+  ContactStatus,
+  ContactViewSource,
   DocumentView,
   EmailAuthView,
   ExportView,
@@ -24,7 +28,7 @@ import type {
 } from '../api/types';
 import { bboxFor } from './pageImage';
 import type { FullBank } from './util';
-import { dateDaysAgo, gbIban, hexFrom, isoDaysAgo, isoMinutesAgo, prng, uuidFrom } from './util';
+import { dateDaysAgo, gbIban, hexFrom, isoDaysAgo, isoMinutesAgo, maskPhone, prng, uuidFrom } from './util';
 
 export const MOCK_PASSWORD = 'paycheck-demo';
 export const MODEL_ID = 'gb-20261125-1a2b3c';
@@ -44,13 +48,40 @@ export interface MockUser {
   created_at: string;
   key_fingerprint: string;
   failed_logins: number;
+  /**
+   * After an authenticator reset: the one-time recovery code that replaced the password (canonical form),
+   * its expiry and, once redeemed by a sign-in, that session's creation instant (the only session that may
+   * then complete the password change). Never part of any view.
+   */
+  recovery?: { code: string; expiresAt: number; redeemedBy: number | null } | null;
 }
 
+/**
+ * A call-back number. The source notes and retirement reason are write-only (encrypted at rest on the
+ * server) and never appear in a view.
+ */
 export interface MockContact {
   id: string;
   label: string;
   phone: string;
-  verified_at: string;
+  status: ContactStatus;
+  source: ContactViewSource;
+  source_note: string;
+  proposed_by_id: string | null;
+  proposed_at: string;
+  /** The verifier whose signature completed the verification (null until then, and for an import). */
+  verified_by_id: string | null;
+  verified_at: string | null;
+  /** Every approver who has signed a verification, oldest first (empty for an import). */
+  verifier_ids: string[];
+  /** Distinct approver verifications the number needs: 2 by default, 0 for a historical import. */
+  verifications_required: number;
+  verification_source: ContactSource | null;
+  verification_note: string | null;
+  /** Whether the verification attestations re-verify (false while pending, or after tampering). */
+  signature_valid: boolean;
+  retired_at: string | null;
+  retire_reason: string | null;
 }
 
 export type MandateStatus = 'PROPOSED' | 'ACTIVE' | 'SUPERSEDED' | 'REJECTED';
@@ -79,6 +110,8 @@ export interface MockSupplier {
   companies_house_number: string | null;
   is_sole_trader: boolean;
   status: 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
+  /** The supplier's creator may not confirm its call-backs (null for the historical ledger import). */
+  created_by_id: string | null;
   contacts: MockContact[];
   mandates: MockMandate[];
 }
@@ -120,6 +153,8 @@ export interface MockInvoice {
   file_name: string | null;
   /** Independent CONFIRMED call-backs required: 2 for a payee change or a first payment to a mandate. */
   callbacks_required: number;
+  /** Who proposed the payee mandate, where known (a corrector of the bank details becomes its proposer). */
+  payee_proposed_by_id?: string | null;
 }
 
 export interface MockExport extends ExportView {
@@ -412,13 +447,48 @@ function approval(random: () => number, stage: 1 | 2, by: MockUser, at: string, 
   };
 }
 
-function callback(random: () => number, outcome: CallbackView['outcome'], by: MockUser, at: string, contact: MockContact, allChecked: boolean): CallbackView {
+/** As paycheck/policy/views.py contact_view: masked number, proposer and verifier as user references. */
+export function contactViewOf(contact: MockContact, users: readonly MockUser[]): CallbackContactView {
+  const person = (id: string | null) => {
+    const found = id ? users.find((u) => u.id === id) : undefined;
+    return found ? ref(found) : null;
+  };
+  return {
+    id: contact.id,
+    label: contact.label,
+    phone_masked: maskPhone(contact.phone),
+    status: contact.status,
+    source: contact.source,
+    proposed_by: person(contact.proposed_by_id),
+    proposed_at: contact.proposed_at,
+    verified_by: person(contact.verified_by_id),
+    verified_at: contact.verified_at,
+    signature_valid: contact.signature_valid,
+    verifiers: contact.verifier_ids.map(person).filter((found) => found !== null),
+    verifications_required: contact.verifications_required,
+  };
+}
+
+/**
+ * A recorded call-back. `signatureValid: false` stands for a record whose signed statement no longer
+ * verifies (for example an outcome edited in the database after it was signed): it is never counted.
+ */
+function callback(
+  random: () => number,
+  outcome: CallbackView['outcome'],
+  by: MockUser,
+  at: string,
+  contact: MockContact,
+  allChecked: boolean,
+  users: readonly MockUser[],
+  signatureValid = true,
+): CallbackView {
   return {
     id: uuidFrom(random),
     outcome,
     performed_by: ref(by),
     performed_at: at,
-    contact: { id: contact.id, label: contact.label, phone_masked: contact.phone.slice(0, 3) + '*'.repeat(contact.phone.length - 6) + contact.phone.slice(-3), verified_at: contact.verified_at },
+    contact: contactViewOf(contact, users),
     checks: {
       used_number_on_file: true,
       ignored_invoice_contact_details: true,
@@ -428,6 +498,8 @@ function callback(random: () => number, outcome: CallbackView['outcome'], by: Mo
       confirmed_amount: allChecked,
     },
     invalidated: false,
+    signature_valid: signatureValid,
+    key_fingerprint: by.key_fingerprint,
   };
 }
 
@@ -500,34 +572,96 @@ export function createDatabase(now = Date.now()): MockDatabase {
     activated_at: activatedDaysAgo === null ? null : isoDaysAgo(now, activatedDaysAgo),
     bank: b,
   });
-  const contact = (label: string, phone: string, verifiedDaysAgo: number): MockContact => ({ id: uuidFrom(random), label, phone, verified_at: isoDaysAgo(now, verifiedDaysAgo) });
+  /**
+   * Call-back numbers. A number is PENDING until two approvers other than its proposer have each verified it
+   * (review round 3, R3-1), RETIRED once retired; `tampered` stands for verification attestations that no
+   * longer verify. Who proposed and who verified each number is chosen so that the seeded call-backs respect
+   * separation of duties: the approver named as `verifier` completed the verification, and Rita - who takes
+   * no part in any seeded call-back - gave the other one.
+   */
+  interface NumberSpec {
+    source: ContactViewSource;
+    proposer: MockUser | null;
+    proposedDaysAgo: number;
+    /** The approver who completed the verification, or 'import' for a historical-import number (no verifiers). */
+    verifier?: MockUser | 'import';
+    verifiedDaysAgo?: number;
+    /** A number still pending: the approvers who have verified it so far (fewer than it needs). */
+    verifiedSoFar?: readonly MockUser[];
+    tampered?: boolean;
+    retiredDaysAgo?: number;
+  }
+  const rita = byId(U.rita);
+  const callbackNumber = (id: string, label: string, phone: string, spec: NumberSpec): MockContact => {
+    const verified = spec.verifier !== undefined;
+    const retired = spec.retiredDaysAgo !== undefined;
+    const imported = spec.source === 'HISTORICAL_IMPORT';
+    const verifierIds =
+      spec.verifier === undefined ? (spec.verifiedSoFar ?? []).map((u) => u.id) : spec.verifier === 'import' ? [] : [rita.id, spec.verifier.id];
+    return {
+      id, label, phone,
+      status: retired ? 'RETIRED' : verified ? 'VERIFIED' : 'PENDING_VERIFICATION',
+      source: spec.source, source_note: 'Seed data',
+      proposed_by_id: spec.proposer?.id ?? null, proposed_at: isoDaysAgo(now, spec.proposedDaysAgo),
+      verified_by_id: spec.verifier === undefined || spec.verifier === 'import' ? null : spec.verifier.id,
+      verifier_ids: verifierIds, verifications_required: imported ? 0 : 2,
+      verified_at: verified ? isoDaysAgo(now, spec.verifiedDaysAgo ?? spec.proposedDaysAgo) : null,
+      verification_source: verified ? 'SIGNED_CONTRACT' : null, verification_note: verified ? 'Seed data' : null,
+      signature_valid: verified && spec.tampered !== true,
+      retired_at: retired ? isoDaysAgo(now, spec.retiredDaysAgo ?? 0) : null, retire_reason: retired ? 'Line closed' : null,
+    };
+  };
+  // The original numbers draw their ids from `random` as before; numbers added later use their own generator,
+  // so every other generated value (ids, hashes) stays the same.
+  const extra = prng(31337);
+  const contact = (label: string, phone: string, spec: NumberSpec) => callbackNumber(uuidFrom(random), label, phone, spec);
+  const added = (label: string, phone: string, spec: NumberSpec) => callbackNumber(uuidFrom(extra), label, phone, spec);
 
   const suppliers: MockSupplier[] = [
     {
       id: S.acme, legal_name: 'Acme Office Supplies Ltd', trading_name: 'Acme Supplies', domains: ['acme-supplies.co.uk'], vat_number: 'GB980780684',
-      companies_house_number: '08123456', is_sole_trader: false, status: 'ACTIVE',
-      contacts: [contact('Accounts office', '+441174960101', 610), contact('Finance director (direct line)', '+441174960177', 220)],
+      companies_house_number: '08123456', is_sole_trader: false, status: 'ACTIVE', created_by_id: null,
+      contacts: [
+        contact('Accounts office', '+441174960101', { source: 'HISTORICAL_IMPORT', proposer: null, proposedDaysAgo: 610, verifier: 'import', verifiedDaysAgo: 610 }),
+        contact('Finance director (direct line)', '+441174960177', { source: 'OFFICIAL_WEBSITE', proposer: amy, proposedDaysAgo: 221, verifier: cara, verifiedDaysAgo: 220 }),
+        added('Accounts (new direct line)', '+441174960188', { source: 'PRIOR_VERIFIED_CORRESPONDENCE', proposer: dan, proposedDaysAgo: 1 }),
+        added('Switchboard (closed)', '+441174960100', { source: 'HISTORICAL_IMPORT', proposer: null, proposedDaysAgo: 1400, verifier: 'import', verifiedDaysAgo: 1400, retiredDaysAgo: 300 }),
+      ],
       mandates: [mandate(uuidFrom(random), 1, 'ACTIVE', 'HISTORICAL_IMPORT', acmeBank, 1395)],
     },
     {
+      // Created by Ben, whose own first number was later retired: he may not confirm Northwind call-backs.
       id: S.northwind, legal_name: 'Northwind Logistics Ltd', trading_name: null, domains: ['northwind-logistics.co.uk'], vat_number: 'GB314159260',
-      companies_house_number: '09876543', is_sole_trader: false, status: 'ACTIVE',
-      contacts: [contact('Credit control', '+441184960402', 400)],
+      companies_house_number: '09876543', is_sole_trader: false, status: 'ACTIVE', created_by_id: ben.id,
+      contacts: [
+        contact('Credit control', '+441184960402', { source: 'SIGNED_CONTRACT', proposer: amy, proposedDaysAgo: 401, verifier: cara, verifiedDaysAgo: 400 }),
+        added('Accounts payable', '+441184960455', { source: 'OFFICIAL_WEBSITE', proposer: dan, proposedDaysAgo: 60, verifier: ben, verifiedDaysAgo: 59 }),
+        added('Credit control (old number)', '+441184960401', { source: 'SIGNED_CONTRACT', proposer: ben, proposedDaysAgo: 801, verifier: cara, verifiedDaysAgo: 800, retiredDaysAgo: 401 }),
+      ],
       mandates: [mandate(uuidFrom(random), 1, 'ACTIVE', 'ONBOARDING', northwindBank, 800, cara)],
     },
     {
       id: S.brightwater, legal_name: 'Jamie Rivers', trading_name: 'Brightwater Cleaning Services', domains: ['brightwater-clean.co.uk'], vat_number: null,
-      companies_house_number: null, is_sole_trader: true, status: 'ACTIVE',
-      contacts: [contact('Jamie Rivers (owner, mobile)', '+447700900123', 500)],
+      companies_house_number: null, is_sole_trader: true, status: 'ACTIVE', created_by_id: amy.id,
+      contacts: [contact('Jamie Rivers (owner, mobile)', '+447700900123', { source: 'SIGNED_CONTRACT', proposer: amy, proposedDaysAgo: 701, verifier: ben, verifiedDaysAgo: 700 })],
       mandates: [
         mandate(uuidFrom(random), 1, 'SUPERSEDED', 'ONBOARDING', brightOld, 700, amy),
         mandate(uuidFrom(random), 2, 'ACTIVE', 'INVOICE', brightNew, 40, dan),
       ],
     },
     {
+      // Every state of a call-back number: verified, pending (one proposed by Amy with 1 of 2 verifications, one
+      // by Ben with none), retired, and a verified number whose verification signatures no longer verify.
       id: S.kestrel, legal_name: 'Kestrel IT Consulting Ltd', trading_name: 'Kestrel IT', domains: ['kestrel-it.co.uk'], vat_number: 'GB271828182',
-      companies_house_number: 'SC612345', is_sole_trader: false, status: 'ACTIVE',
-      contacts: [contact('Service desk', '+441632960555', 300)],
+      companies_house_number: 'SC612345', is_sole_trader: false, status: 'ACTIVE', created_by_id: ben.id,
+      contacts: [
+        contact('Service desk', '+441632960555', { source: 'SIGNED_CONTRACT', proposer: ben, proposedDaysAgo: 521, verifier: cara, verifiedDaysAgo: 520 }),
+        // One of its two verifications is recorded (Cara's): Ben can complete it, Cara cannot verify it again.
+        added('Accounts receivable', '+441632960577', { source: 'OFFICIAL_WEBSITE', proposer: amy, proposedDaysAgo: 2, verifiedSoFar: [cara] }),
+        added('Billing manager (mobile)', '+447700900588', { source: 'PRIOR_VERIFIED_CORRESPONDENCE', proposer: ben, proposedDaysAgo: 1 }),
+        added('Old service desk', '+441632960500', { source: 'SIGNED_CONTRACT', proposer: ben, proposedDaysAgo: 900, verifier: cara, verifiedDaysAgo: 899, retiredDaysAgo: 521 }),
+        added('Out-of-hours line', '+441632960599', { source: 'OTHER', proposer: dan, proposedDaysAgo: 30, verifier: cara, verifiedDaysAgo: 29, tampered: true }),
+      ],
       mandates: [
         mandate(uuidFrom(random), 1, 'ACTIVE', 'ONBOARDING', kestrelBank, 520, ben),
         mandate(IDS.kestrelProposal, 2, 'PROPOSED', 'MANUAL', kestrelProposed, null, amy, 1),
@@ -535,13 +669,13 @@ export function createDatabase(now = Date.now()): MockDatabase {
     },
     {
       id: S.harbour, legal_name: 'Harbour Catering Co Ltd', trading_name: 'Harbour Catering', domains: ['harbour-catering.co.uk'], vat_number: 'GB161803398',
-      companies_house_number: '07654321', is_sole_trader: false, status: 'ACTIVE',
-      contacts: [contact('Office manager', '+442079460303', 365)],
+      companies_house_number: '07654321', is_sole_trader: false, status: 'ACTIVE', created_by_id: dan.id,
+      contacts: [contact('Office manager', '+442079460303', { source: 'SIGNED_CONTRACT', proposer: dan, proposedDaysAgo: 901, verifier: cara, verifiedDaysAgo: 900 })],
       mandates: [mandate(uuidFrom(random), 1, 'ACTIVE', 'ONBOARDING', harbourOld, 900, cara)],
     },
     {
       id: S.moorland, legal_name: 'Moorland Print & Design Ltd', trading_name: null, domains: ['moorland-print.co.uk'], vat_number: null,
-      companies_house_number: '12345678', is_sole_trader: false, status: 'SUSPENDED', contacts: [], mandates: [],
+      companies_house_number: '12345678', is_sole_trader: false, status: 'SUSPENDED', created_by_id: null, contacts: [], mandates: [],
     },
   ];
 
@@ -571,7 +705,9 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reason('LOOKALIKE_DOMAIN', 'rule', 0.9, 'acrne-supplies.co.uk imitates acme-supplies.co.uk.'),
       reason('NEW_DOMAIN', 'model', 0.41, 'Registered 9 days before the email arrived.'),
       reason('REPLY_TO_MISMATCH', 'model', 0.22, 'Replies go to acme-supplies-billing.com.'),
-      reason('PHONE_MISMATCH', 'rule', 0.2, 'The invoice prints a phone number that is not on file.'),
+      // PHONE_MISMATCH is never a rule hit: only a model explanation (paycheck/ml/explain.py model_reasons), whose
+      // detail names the feature, its value and its contribution - never the number itself.
+      reason('PHONE_MISMATCH', 'model', 0.2, 'phone_mismatch=1 (+0.2)'),
       reason('PDF_PRODUCER_CHANGED', 'model', 0.12, 'Previous invoices from this supplier were produced by Xero.'),
       reason('BANK_CHANGE_LANGUAGE', 'model', 0.09),
       reason('URGENCY_LANGUAGE', 'model', 0.05),
@@ -580,8 +716,8 @@ export function createDatabase(now = Date.now()): MockDatabase {
       ml_probability: 0.958, anomaly_score: 0.712, anomaly_flag: true, rule_floor: 85,
       contributions: contributions([
         ['lookalike_score', 0.94, 1.82], ['bank_details_changed', 1, 1.41], ['domain_age_log', 2.303, 0.97], ['reply_to_mismatch', 1, 0.55],
-        ['pdf_producer_changed', 1, 0.38], ['sender_domain_known', 0, 0.33], ['urgency_score', 0.62, 0.21], ['amount_robust_z', 3.1, 0.18],
-        ['history_count_log', 3.55, -0.42], ['dmarc_pass', 1, -0.27], ['spf_pass', 1, -0.15], ['hour_cos', 0.5, -0.04],
+        ['pdf_producer_changed', 1, 0.38], ['sender_domain_known', 0, 0.33], ['urgency_score', 0.62, 0.21], ['phone_mismatch', 1, 0.2],
+        ['amount_robust_z', 3.1, 0.18], ['history_count_log', 3.55, -0.42], ['dmarc_pass', 1, -0.27], ['spf_pass', 1, -0.15], ['hour_cos', 0.5, -0.04],
       ]),
     }),
     document: pdf(random, 'Microsoft: Print To PDF'),
@@ -605,8 +741,11 @@ export function createDatabase(now = Date.now()): MockDatabase {
     ],
   });
 
-  // 2. Exact-domain spoof failing SPF/DKIM/DMARC (F2) - HELD, no answer on first callback.
+  // 2. Exact-domain spoof failing SPF/DKIM/DMARC (F2) - HELD, no answer on first callback. A later record says
+  // Cara confirmed through "Accounts payable", but its signed statement no longer verifies (the row was edited
+  // after signing), so it is never counted and the invoice stays held.
   const northwindContact = suppliers[1]?.contacts[0];
+  const northwindPayables = suppliers[1]?.contacts[1];
   add({
     id: I.spoof, supplierId: S.northwind, invoice_number: 'NWL-2291', invoice_date: dateDaysAgo(now, 1), amount_pence: 321_540,
     state: 'HELD', state_version: 3, hold_required: true, uploaded_by: ref(dan), submitted_at: isoMinutesAgo(now, 190),
@@ -616,7 +755,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reason('DKIM_MISSING', 'model', 0.2),
       reason('RETURN_PATH_MISMATCH', 'model', 0.14, 'Envelope sender: bulk-mailer-77.example.'),
       reason('HEADER_ANOMALY', 'model', 0.1, 'Message-ID domain does not match the sender.'),
-      reason('DMARC_WEAK_POLICY', 'rule', 0.05),
+      reason('DMARC_WEAK_POLICY', 'model', 0.05, 'dmarc_policy_strength=0 (+0.05)'),
     ], {
       contributions: contributions([
         ['dmarc_fail', 1, 1.12], ['spf_fail', 1, 0.74], ['dkim_present', 0, 0.52], ['return_path_mismatch', 1, 0.31], ['header_anomaly_count', 2, 0.24],
@@ -632,7 +771,10 @@ export function createDatabase(now = Date.now()): MockDatabase {
     },
     fields: buildFields({ supplierName: 'Northwind Logistics Ltd', number: 'NWL-2291', date: dateDaysAgo(now, 1), due: dateDaysAgo(now, -29), amount: 321_540, vat: 'GB314159260', bank: northwindBank, phone: '+441184960402', company: '09876543' }),
     incoming: northwindBank,
-    callbacks: northwindContact ? [callback(random, 'NO_ANSWER', amy, isoMinutesAgo(now, 70), northwindContact, false)] : [],
+    callbacks: [
+      ...(northwindContact ? [callback(random, 'NO_ANSWER', amy, isoMinutesAgo(now, 70), northwindContact, false, users)] : []),
+      ...(northwindPayables ? [callback(extra, 'CONFIRMED', cara, isoMinutesAgo(now, 40), northwindPayables, true, users, false)] : []),
+    ],
     approvals: [], required_acknowledgements: ['DMARC_FAIL'],
   });
 
@@ -647,7 +789,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
       reason('IBAN_INCONSISTENT', 'rule', 0.9, 'The IBAN embeds a different sort code from the one printed.'),
       reason('MULE_ACCOUNT_REUSE', 'rule', 0.9, 'The printed account is already linked to another supplier.'),
       reason('BANK_DETAILS_CHANGED', 'rule', 0.85),
-      reason('PDF_INCREMENTAL_UPDATE', 'rule', 0.6, 'Two revisions after the original.'),
+      reason('PDF_INCREMENTAL_UPDATE', 'model', 0.6, 'pdf_incremental_updates=2 (+0.6)'),
       reason('PDF_PRODUCER_CHANGED', 'model', 0.2, 'Previously produced by Wave; this file by iLovePDF.'),
       reason('RECENT_MANDATE_CHANGE', 'model', 0.1),
     ], {
@@ -716,7 +858,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     email: genuineEmail('office@harbour-catering.co.uk', 'Harbour Catering'),
     fields: buildFields({ supplierName: 'Harbour Catering Co Ltd', number: 'HCC-554', date: dateDaysAgo(now, 2), due: dateDaysAgo(now, -28), amount: 276_000, vat: 'GB161803398', bank: harbourNew, phone: '+442079460303', company: '07654321' }),
     incoming: harbourNew,
-    callbacks: harbourContact ? [callback(random, 'CONFIRMED', amy, isoMinutesAgo(now, 30), harbourContact, true)] : [],
+    callbacks: harbourContact ? [callback(random, 'CONFIRMED', amy, isoMinutesAgo(now, 30), harbourContact, true, users)] : [],
     approvals: [], required_acknowledgements: ['BANK_DETAILS_CHANGED'],
   });
 
@@ -738,7 +880,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     state: 'STAGE1_APPROVED', state_version: 4, hold_required: true, uploaded_by: ref(amy), submitted_at: isoDaysAgo(now, 8),
     risk: riskView(now, 62, [
       reason('UNPROVEN_MANDATE', 'rule', 0.6, 'Nothing has been paid to this mandate since it was activated 40 days ago.'),
-      reason('RECENT_MANDATE_CHANGE', 'rule', 0.3, 'The mandate changed 40 days ago.'),
+      reason('RECENT_MANDATE_CHANGE', 'model', 0.3, 'days_since_mandate_change_log=3.71 (+0.3)'),
       reason('ML_HIGH_RISK', 'model', 0.25),
       reason('NEW_SUPPLIER', 'model', 0.05),
     ], {
@@ -749,7 +891,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     fields: buildFields({ supplierName: 'Brightwater Cleaning Services', number: 'BWC-0309', date: dateDaysAgo(now, 9), due: dateDaysAgo(now, -5), amount: 64_000, bank: brightNew }),
     incoming: brightNew,
     callbacks: brightContact
-      ? [callback(random, 'CONFIRMED', dan, isoDaysAgo(now, 7), brightContact, true), callback(random, 'CONFIRMED', cara, isoDaysAgo(now, 7), brightContact, true)]
+      ? [callback(random, 'CONFIRMED', dan, isoDaysAgo(now, 7), brightContact, true, users), callback(random, 'CONFIRMED', cara, isoDaysAgo(now, 7), brightContact, true, users)]
       : [],
     callbacks_required: 2,
     approvals: [approval(random, 1, amy, isoDaysAgo(now, 6))],
@@ -794,7 +936,7 @@ export function createDatabase(now = Date.now()): MockDatabase {
     },
     fields: buildFields({ supplierName: 'Northwind Logistics Ltd', number: 'NWL-2290', date: dateDaysAgo(now, 8), due: dateDaysAgo(now, -1), amount: 840_000, bank: deniedBank }),
     incoming: deniedBank,
-    callbacks: northwindContact ? [callback(random, 'DENIED', ben, isoDaysAgo(now, 6), northwindContact, true)] : [],
+    callbacks: northwindContact ? [callback(random, 'DENIED', ben, isoDaysAgo(now, 6), northwindContact, true, users)] : [],
     callbacks_required: 2,
     approvals: [], required_acknowledgements: ['BANK_DETAILS_CHANGED'],
   });
@@ -884,6 +1026,9 @@ export function createDatabase(now = Date.now()): MockDatabase {
   }
   timeline.push({ occurred_at: isoMinutesAgo(now, 410), actor: null, action: 'auth.login.failed', object_type: 'session', object_id: null, details: { reason: 'invalid_credentials', count: 5 } });
   timeline.push({ occurred_at: isoMinutesAgo(now, 409), actor: null, action: 'auth.lockout', object_type: 'user', object_id: U.lee, details: { minutes: 30 } });
+  // Rita's break-glass password reset (authenticator kept): the security notices she sees after her next sign-in.
+  timeline.push({ occurred_at: isoMinutesAgo(now, 95), actor: ref(byId(U.eve)), action: 'admin.password.reset', object_type: 'user', object_id: U.rita, details: { method: 'temporary_password', client_net: '198.51.100.0/24' } });
+  timeline.push({ occurred_at: isoMinutesAgo(now, 95), actor: null, action: 'auth.signing_key.revoked', object_type: 'user', object_id: U.rita, details: { reason: 'password_reset' } });
   timeline.push({ occurred_at: isoDaysAgo(now, 2), actor: ref(amy), action: 'mandate.proposed', object_type: 'mandate', object_id: IDS.kestrelProposal, details: { version: 2, source: 'MANUAL' } });
   timeline.push({ occurred_at: isoDaysAgo(now, 12), actor: ref(cara), action: 'export.created', object_type: 'export', object_id: exports[0]?.id ?? null, details: { item_count: 1 } });
   timeline.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at));
@@ -891,7 +1036,14 @@ export function createDatabase(now = Date.now()): MockDatabase {
     appendAudit(db, event);
     if (db.audit.length % 20 === 0) {
       const head = db.audit[db.audit.length - 1];
-      if (head) db.checkpoints.push({ seq: head.seq, head_hash: head.hash, created_at: head.occurred_at, key_fingerprint: `SHA256:${hexFrom(random, 64)}`, signature_valid: true });
+      // The first checkpoint predates format 2 (legacy, records no anomalies); later ones re-verify their segment.
+      const previous = db.checkpoints[db.checkpoints.length - 1];
+      if (head) {
+        db.checkpoints.push({
+          seq: head.seq, head_hash: head.hash, created_at: head.occurred_at, key_fingerprint: `SHA256:${hexFrom(random, 64)}`, signature_valid: true,
+          version: previous ? 2 : 1, since: previous ? previous.seq : null, anomalies: [],
+        });
+      }
     }
   }
   return db;

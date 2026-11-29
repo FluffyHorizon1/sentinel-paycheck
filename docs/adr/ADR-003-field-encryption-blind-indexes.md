@@ -1,6 +1,6 @@
 # ADR-003: Field-level AES-256-GCM with context-bound AAD, and keyed blind indexes
 
-* **Status:** Accepted
+* **Status:** Accepted (amended 2026-11-25 after the first and the second security review; see the amendments at the end)
 * **Date recorded:** 2026-11-25
 * **Deciders:** Team Sentinel (CITY2165)
 * **Related:** ADR-002, ADR-005; threats T11, T20, T24; controls C21, C31, C35; [`SECURITY.md`](../SECURITY.md) §2
@@ -62,3 +62,33 @@ number on file?".
 | Deterministic encryption (e.g. AES-SIV) for searchable columns | gives equality search but leaks equality for every encrypted column under one key; HMAC indexes leak the same for the two columns that need it while the values themselves stay randomised |
 | Encrypt whole rows or documents (JSON blobs) | coarser access, and every read decrypts everything; field level lets views show masked values without touching unrelated secrets |
 | Cloud KMS / HSM envelope encryption | the right production design (per-purpose KMS keys, audited unwrap); out of scope for an academic deployment without a cloud account, and compatible with this format (the ring becomes data keys wrapped by the KMS) |
+
+## Amendment 2026-11-25: security review F1–F9 (commit `fb6a7a9`)
+
+* **Payment files are now encrypted with the same format** (C68): `paycheck/export/service.py` seals each CSV with
+  AES-256-GCM under `FieldContext("payment_batch", "file", <batch public id>)`, stores it under the SHA-256 of the
+  ciphertext and decrypts it only for an authorised download; the signed manifest binds the plaintext's digest. Of
+  the three file stores named under Consequences, only the originals and the previews remain plaintext (encrypted
+  volumes recommended).
+* **The ring now authenticates as well as encrypts.** New HKDF purposes in `paycheck/crypto/keys.py:PURPOSES`:
+  `signing-key-certification` and `ledger-import-signing` (Ed25519 keys; F2, F1), `audit-event-mac` (F6) and
+  `session-token-mac` (session and CSRF tokens stored only as keyed HMACs, C12). They share the ring's rotation rules,
+  which makes the retirement problem sharper: removing a key id also invalidates key certificates, import activations
+  and audit MACs made under it ([`OPERATIONS.md`](../OPERATIONS.md) §3.3), and switching the active id ends every
+  session. Whoever holds the ring *and* write access to the database can now forge more than before
+  ([`SECURITY.md`](../SECURITY.md) §14, R16) — a further reason for the KMS/HSM recommendation.
+
+## Amendment 2026-11-25: security review round 2 and stream B
+
+* **New encrypted columns** (0014, N3): where a call-back number was found (`supplier_contact.source_note_ct`,
+  `contact_verification.source_note_ct`) and why it was retired (`supplier_contact.retire_reason_ct`), each bound to
+  the number's public id in the AAD; none of this text is ever audited.
+* **The phone blind index gains two uses**: a number already on file for another supplier is refused (one phone
+  answering for two suppliers is a fraud signal, like a shared account, R7), and the signed call-back and
+  number-verification statements bind the number by its blind index (`contact_phone_mac`), never by the number itself.
+  `contact_problems` also checks that a number's ciphertext still decrypts to the number its blind index names, so a
+  row planted without the key ring is shown as unreadable and never dialled.
+* **Two new HKDF purposes** (stream B, B1): `login-throttle` keys the HMAC of submitted usernames in the anonymous
+  login throttle and `device-cookie` the MAC of device cookies, so neither shares a key with `session-token-mac`
+  (`tests/foundation/test_crypto_canonical.py::test_subkeys_are_separated_by_purpose_and_key_id`). Both use the
+  active key id: switching it voids every device cookie.

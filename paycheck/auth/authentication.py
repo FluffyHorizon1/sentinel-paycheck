@@ -8,12 +8,20 @@ Login (ASVS 2.2.1, 2.4.1, 3.2.1, 7.2.1; review round 2, B1-B3)
 2. The attempt is *reserved* with the anonymous :class:`~paycheck.auth.lockout.LoginThrottle` - keyed by an HMAC of
    the submitted username, so real and unknown usernames take the identical path. A blocked attempt is refused at
    once with ``423 ACCOUNT_LOCKED`` + ``Retry-After`` and **no Argon2 work** (it reveals nothing: the decision does
-   not depend on whether the account exists). Anonymous failures never touch the account's in-session budget,
-   so they can never lock a signed-in user out of the second factor, step-up or a password change.
+   not depend on whether the account exists) - and, since it cost nothing, without an audit event of its own:
+   refusals are counted and reported at most once per account per minute (``refused``; round 3). Anonymous
+   failures never touch the account's in-session budget, so they can never lock a signed-in user out of the
+   second factor, step-up or a password change. A credential of the *form of a recovery code* is counted per
+   client only, never in the account-wide counter (round 3, B3-3: nobody can keep a reset user from redeeming
+   the code; the form is decided on the submitted text alone, identically for every account).
 3. **Exactly one** Argon2id verification on every other path - against the real hash when the account is known
    and active, otherwise against the dummy hash - inside one admission of the process-wide Argon2 gate
    (``503 SERVICE_BUSY`` + ``Retry-After`` when it stays full; the throttle reservation is then released, the
-   attempt did not happen). No database connection is held during the Argon2 work.
+   attempt did not happen). No database connection is held during the Argon2 work. Logins without a valid
+   device cookie run in the gate's **anonymous lane** (round 3, B3-1): a share of the memory budget and a short
+   queue of their own, so a flood of them can neither take the budget reserved for signed-in users' step-up and
+   signing nor pile up in worker threads - once that queue is full the answer is ``503`` before the database is
+   even asked. A browser holding a valid device cookie for the account is admitted with the session-bound work.
 4. Failure: one uniform ``401 INVALID_CREDENTIALS`` (``423`` once the failure starts a block, for real and unknown
    accounts alike) and ``auth.login.failed`` (no username in the immutable log; unknown accounts without an
    object reference); ``auth.lockout`` when a real account's client, device or untrusted budget becomes blocked.
@@ -64,7 +72,7 @@ from typing import Any, NoReturn
 
 import psycopg
 
-from paycheck.auth.argon2gate import Argon2Busy
+from paycheck.auth.argon2gate import LANE_ANONYMOUS, LANE_SESSION, Argon2Busy
 from paycheck.auth.clock import Clock
 from paycheck.auth.devices import DeviceCookie, DeviceTrust
 from paycheck.auth.lockout import (
@@ -77,7 +85,12 @@ from paycheck.auth.lockout import (
     LoginThrottled,
 )
 from paycheck.auth.network import network_label, rate_limit_key
-from paycheck.auth.passwords import PasswordPolicyViolation, PasswordService, normalise_password
+from paycheck.auth.passwords import (
+    PasswordPolicyViolation,
+    PasswordService,
+    has_recovery_code_form,
+    normalise_password,
+)
 from paycheck.auth.recovery import canonical_code, credential_expired, redeemed_secret
 from paycheck.auth.sessions import (
     FULLY_AUTHENTICATED,
@@ -114,6 +127,13 @@ def _with_client(details: dict[str, AuditValue], client_address: str | None) -> 
     label = network_label(client_address)
     if label is not None:
         details["client_net"] = label
+    return details
+
+
+def _with_refusals(details: dict[str, AuditValue], reservation: LoginReservation) -> dict[str, AuditValue]:
+    """Add the refusals for this account that no audit event has covered yet (see ``_login_throttled``)."""
+    if reservation.refused_before:
+        details["refused_before"] = reservation.refused_before
     return details
 
 
@@ -187,6 +207,11 @@ class Authenticator:
         device_cookie: str | None = None,
     ) -> LoginResult:
         now = self._clock.now()
+        gate = self._passwords.gate
+        if device_cookie is None:
+            # No device cookie, so this can only be anonymous-lane work: when that lane's waiting room is full the
+            # answer is known before anything is looked up, counted or audited (round 3, B3-1).
+            gate.refuse_if_saturated(LANE_ANONYMOUS)
         user: UserRecord | None = None
         key_row: SigningKeyRow | None = None
         with self._db.transaction() as conn:
@@ -198,19 +223,23 @@ class Authenticator:
                 key_row = self._signing.active_key(conn, user.user_id)
         live = user if user is not None and user.is_active else None
         device = self._devices.verify(device_cookie, live, now=now)
+        # The submitted text alone decides - never the account - so real, unknown and reset accounts behave alike.
+        code_shaped = has_recovery_code_form(password)
         reservation = self._throttle.reserve(
             self._throttle.account_key(username), source=rate_limit_key(client_address or "unknown"), device=device,
-            now=now,
+            now=now, code_shaped=code_shaped,
         )
         if not reservation.allowed:
             self._login_throttled(user, reservation, client_address)
 
-        # Exactly one Argon2 verification on every path (timing uniformity), inside one gate admission.
+        # Exactly one Argon2 verification on every path (timing uniformity), inside one gate admission - in the
+        # session lane only for a browser that holds a valid device cookie for this account.
         code = canonical_code(password) if live is not None and live.must_change_password else None
         reason: str | None = None
         prepared: _Prepared | None = None
+        lane = LANE_SESSION if device is not None else LANE_ANONYMOUS
         try:
-            with self._passwords.gate.admit(self._login_cost(live)):
+            with gate.admit(self._login_cost(live), lane=lane):
                 if live is not None:
                     password_ok = self._passwords.verify(live.password_hash, code if code is not None else password)
                 else:
@@ -230,7 +259,7 @@ class Authenticator:
             self._throttle.release(reservation)  # the attempt never happened
             raise
         if reason is not None or prepared is None or live is None:
-            self._login_failed(user, reservation, now, client_address, reason or "bad_password")
+            self._login_failed(user, reservation, now, client_address, reason or "bad_password", code_shaped)
 
         issued: IssuedSession | None = None
         with self._db.transaction() as conn:
@@ -254,9 +283,10 @@ class Authenticator:
                     object_type="user",
                     object_id=live.public_id,
                     details=_with_client(
-                        {"stage": stage, "session_id": issued.session_id, "rehashed": prepared.rehash is not None,
-                         "forced_change": live.must_change_password, "method": method,
-                         "trusted_device": reservation.trusted},
+                        _with_refusals(
+                            {"stage": stage, "session_id": issued.session_id, "rehashed": prepared.rehash is not None,
+                             "forced_change": live.must_change_password, "method": method,
+                             "trusted_device": reservation.trusted}, reservation),
                         client_address,
                     ),
                 )
@@ -265,7 +295,7 @@ class Authenticator:
                                        object_type="user", object_id=live.public_id,
                                        details=_with_client({"session_id": issued.session_id}, client_address))
         if issued is None:  # redeemed or replaced concurrently: the credential just verified is no longer current
-            self._login_failed(user, reservation, now, client_address, "credential_superseded")
+            self._login_failed(user, reservation, now, client_address, "credential_superseded", code_shaped)
         self._throttle.succeeded(reservation)
         return LoginResult(issued=issued, user=live)
 
@@ -319,14 +349,19 @@ class Authenticator:
 
     def _login_throttled(self, user: UserRecord | None, reservation: LoginReservation,
                          client_address: str | None) -> NoReturn:
-        details: dict[str, AuditValue] = {"reason": "throttled", "scope": reservation.blocked_scope or SCOPE_SOURCE}
-        with self._db.transaction() as conn:
-            if user is None:
-                self._audit.append(conn, action="auth.login.failed", actor_user_id=None,
-                                   details=_with_client(details, client_address))
-            else:
-                self._audit.append(conn, action="auth.login.failed", actor_user_id=None, object_type="user",
-                                   object_id=user.public_id, details=_with_client(details, client_address))
+        """Refuse a blocked attempt. No Argon2 work was done for it, so it must not buy an audit write either: the
+        throttle asks for an event at most once per account per minute (``report_refused`` = how many refusals
+        it stands for) and for a bounded number per minute overall (round 3; :mod:`paycheck.auth.lockout`)."""
+        if reservation.report_refused:
+            details: dict[str, AuditValue] = {"reason": "throttled", "scope": reservation.blocked_scope or SCOPE_SOURCE,
+                                              "refused": reservation.report_refused}
+            with self._db.transaction() as conn:
+                if user is None:
+                    self._audit.append(conn, action="auth.login.failed", actor_user_id=None,
+                                       details=_with_client(details, client_address))
+                else:
+                    self._audit.append(conn, action="auth.login.failed", actor_user_id=None, object_type="user",
+                                       object_id=user.public_id, details=_with_client(details, client_address))
         raise LoginThrottled(reservation.retry_after_seconds)
 
     def _login_failed(
@@ -336,20 +371,25 @@ class Authenticator:
         now: datetime,
         client_address: str | None,
         reason: str,
+        code_shaped: bool = False,
     ) -> NoReturn:
         block = reservation.block_after_failure()
         scope = SCOPE_DEVICE if reservation.trusted else SCOPE_SOURCE
         with self._db.transaction() as conn:
             if user is None:
                 self._audit.append(conn, action="auth.login.failed", actor_user_id=None,
-                                   details=_with_client({"reason": "unknown_account"}, client_address))
+                                   details=_with_client(_with_refusals({"reason": "unknown_account"}, reservation),
+                                                        client_address))
             else:
                 details: dict[str, AuditValue] = {"reason": reason, "failures": reservation.failures(scope),
                                                   "trusted_device": reservation.trusted}
-                if not reservation.trusted:
+                if not reservation.trusted and not code_shaped:
                     details["untrusted_failures"] = reservation.failures(SCOPE_ACCOUNT)
+                if code_shaped:
+                    details["code_shaped"] = True  # counted per client only (never in the account-wide counter)
                 self._audit.append(conn, action="auth.login.failed", actor_user_id=None, object_type="user",
-                                   object_id=user.public_id, details=_with_client(details, client_address))
+                                   object_id=user.public_id,
+                                   details=_with_client(_with_refusals(details, reservation), client_address))
                 if block is not None:
                     blocked_scope, until = block
                     self._audit.append(

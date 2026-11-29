@@ -8,6 +8,7 @@ import { Link, useParams, useSearchParams } from 'react-router';
 import { isUuid } from '../../api/client';
 import { api } from '../../api/endpoints';
 import type { AllowedAction, InvoiceDetail } from '../../api/types';
+import { ACCESS } from '../../app/access';
 import { useSession } from '../../auth/session';
 import { useAnnounce } from '../../components/Announcer';
 import { BandBadge, FlagBadge, StateBadge } from '../../components/Badges';
@@ -32,7 +33,16 @@ import { OverviewTab } from './OverviewTab';
 import { RejectDialog } from './RejectDialog';
 import { RevealBanner, RevealDialog } from './RevealControls';
 import { CallbackProgress } from './CallbackProgress';
-import { CALLBACK_BLOCK_MESSAGES, callbackBlocker, STAGE2_BLOCK_MESSAGES, stage2Blocker } from './callbackRules';
+import {
+  approversNeeded,
+  CALLBACK_BLOCK_MESSAGES,
+  callbackBlocker,
+  DEFAULT_VERIFICATIONS_REQUIRED,
+  dialableContacts,
+  STAGE2_BLOCK_MESSAGES,
+  stage2Blocker,
+  verificationProgress,
+} from './callbackRules';
 import { mergeRevealedFields, useReveal } from './useReveal';
 import { contradictsPage } from './VisualCheck';
 
@@ -91,42 +101,74 @@ function ReanalyseDialog({ invoice, onUpdated, onConflict, onClose }: { invoice:
   );
 }
 
+/** Nobody can make the call-back until the supplier has a verified number: say so and point to the record. */
+function NoVerifiedNumberNote({ invoice }: { invoice: InvoiceDetail }) {
+  const awaiting = invoice.callback_contacts.filter((contact) => contact.status === 'PENDING_VERIFICATION');
+  const pending = awaiting.length;
+  // What the pending numbers say they need, else the default (two approvers since review round 3).
+  const required = Math.max(DEFAULT_VERIFICATIONS_REQUIRED, ...awaiting.map((contact) => contact.verifications_required));
+  const only = awaiting.length === 1 ? awaiting[0] : undefined;
+  const progress = only ? verificationProgress(only) : null;
+  return (
+    <div className="action-note action-note--warning" id="action-note-callback">
+      <Icon name="warning" />
+      <span>
+        No verified call-back number is on file{invoice.supplier ? ` for ${invoice.supplier.legal_name}` : ''}, so no callback can be
+        recorded yet. A number from an independent source must first be verified by {approversNeeded(required)} who did not add it.
+        {pending > 0
+          ? ` ${pending === 1 ? `One number is awaiting verification${progress ? ` (${String(progress.recorded)} of ${String(progress.required)} recorded)` : ''}.` : `${String(pending)} numbers are awaiting verification.`}`
+          : ''}{' '}
+        {invoice.supplier ? <Link to={`/suppliers/${invoice.supplier.id}`}>Open the call-back numbers of {invoice.supplier.legal_name}</Link> : null}
+      </span>
+    </div>
+  );
+}
+
 /**
  * The server's `allowed_actions` decide which actions work. Where separation of duties stops this user
  * (call-back by the uploader or by someone who already confirmed; the stage-2 signature by the stage-1
  * maker, the uploader or a call-back confirmer) the action stays visible but `aria-disabled`, with the
- * reason beside it, so the user learns why and who must act instead; the server enforces the same rules.
+ * reason beside it, so the user learns why and who must act instead - also when the server left the action
+ * out for that reason; the server enforces the same rules. A call-back is likewise unavailable, with a link
+ * to the supplier record, while the supplier has no verified number.
  */
 function ActionBar({
   invoice,
   userId,
   isApprover,
+  mayRecordCallbacks,
   onAction,
 }: {
   invoice: InvoiceDetail;
   userId: string | null;
   isApprover: boolean;
+  mayRecordCallbacks: boolean;
   onAction: (modal: ModalKey) => void;
 }) {
   const allowed = new Set<AllowedAction>(invoice.allowed_actions);
   const signsStage2 = allowed.has('approve_stage2');
   const signLabel = signsStage2 ? ACTION_LABELS.approve_stage2 : ACTION_LABELS.approve_stage1;
-  const callbackBlock = allowed.has('record_callback') ? callbackBlocker(invoice, userId) : null;
+  const offersCallback = allowed.has('record_callback');
+  // Never stricter than the server: an offered action stays available (the dialog explains what a confirmation
+  // needs); one the server left out for separation of duties is shown greyed out with the reason.
+  const callbackBlock = !offersCallback && mayRecordCallbacks && invoice.state === 'HELD' ? callbackBlocker(invoice, userId) : null;
+  const noVerifiedNumber = offersCallback && !callbackBlock && dialableContacts(invoice.callback_contacts).length === 0;
+  const callbackUnavailable = callbackBlock !== null || noVerifiedNumber;
   const signBlock = isApprover && !signsStage2 ? stage2Blocker(invoice, userId) : null;
-  if (allowed.size === 0 && !signBlock) {
+  if (allowed.size === 0 && !signBlock && !callbackBlock) {
     return <p className="text-muted action-bar__none">No actions are available to you at this stage.</p>;
   }
   return (
     <>
       <div className="action-bar" role="group" aria-label="Invoice actions">
-        {allowed.has('record_callback') ? (
+        {offersCallback || callbackBlock ? (
           <button
             type="button"
             className="button button--primary"
-            aria-disabled={callbackBlock ? true : undefined}
-            aria-describedby={callbackBlock ? 'action-note-callback' : undefined}
+            aria-disabled={callbackUnavailable ? true : undefined}
+            aria-describedby={callbackUnavailable ? 'action-note-callback' : undefined}
             onClick={() => {
-              if (!callbackBlock) onAction('callback');
+              if (!callbackUnavailable) onAction('callback');
             }}
           >
             <Icon name="phone" />
@@ -197,6 +239,8 @@ function ActionBar({
         <p className="action-note" id="action-note-callback">
           <Icon name="info" /> <span>{CALLBACK_BLOCK_MESSAGES[callbackBlock]}</span>
         </p>
+      ) : noVerifiedNumber ? (
+        <NoVerifiedNumberNote invoice={invoice} />
       ) : null}
       {signBlock ? (
         <p className="action-note" id="action-note-sign">
@@ -314,6 +358,7 @@ export function InvoicePage() {
         invoice={invoice}
         userId={user?.id ?? null}
         isApprover={hasAnyRole(['FINANCE_APPROVER'])}
+        mayRecordCallbacks={hasAnyRole(ACCESS.callbackRecord)}
         onAction={(key) => {
           setNotice(null);
           if (key === 'reveal') setParams({ tab: 'mandate' }, { replace: true });

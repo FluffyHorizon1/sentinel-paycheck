@@ -22,8 +22,9 @@ All routes are under `/api`. The React console is served from `/` by the same or
   password of an account created via `POST /admin/users` or `paycheck user create`, and the one-time **recovery
   code** that `POST /admin/users/{id}/reset-mfa` and `paycheck user reset-password` put *in place of* the password -
   after a reset the old password opens nothing. Every such credential expires `temporary_credential_ttl_hours` (24)
-  after it was issued; a recovery code (`XXXXX-XXXXX-XXXXX-XXXXX`, case and separators ignored) also works for **one
-  sign-in only** - the first successful login redeems it, and only that session can then complete the change. An
+  after it was issued; a recovery code (`XXXXX-XXXXX-XXXXX-XXXXX`; case and the separators between the four groups
+  are ignored) also works for **one sign-in only** - the first successful login redeems it, and only that session
+  can then complete the change. An
   expired or reused credential is a plain `401 INVALID_CREDENTIALS`; an administrator must reset again. Where the
   change comes depends on the account's authenticator (every step rotates the session):
   * **confirmed TOTP** (`paycheck user reset-password`): `password_verified` → `mfa/verify` → `password_change_required` →
@@ -48,17 +49,28 @@ All routes are under `/api`. The React console is served from `/` by the same or
   right password. The **device cookie** `__Host-paycheck_device` (`Secure; HttpOnly; SameSite=Strict; Path=/`,
   `Max-Age` 90 days), set whenever a session becomes `mfa_verified`, marks a browser that has completed a sign-in of
   that account: its sign-ins are never blocked by failures from elsewhere. It is not a credential and any password
-  change or administrator reset voids it.
+  change or administrator reset voids it. A sign-in attempt whose password has the **form of a recovery code** is
+  counted per client only, never in the account-wide budget (review round 3): guessing at an account cannot keep a
+  reset user from redeeming the code. In turn no password may have that form - `POST /auth/password`,
+  `POST /admin/users` and the CLI answer `400 VALIDATION_ERROR` ("must not have the form of a recovery code") for a
+  password of exactly four groups of five letters/digits (with or without separators between the groups).
 * **Bodies are authenticated before they are read**: an unsafe request (except login and logout) without a live
   session gets `401 UNAUTHENTICATED` (`403 CSRF_FAILED` when the CSRF header does not match the session's stored MAC)
-  before any byte of its body is read; a `multipart/form-data` body also needs stage `mfa_verified`
-  (`403 MFA_REQUIRED` / `PASSWORD_CHANGE_REQUIRED`) and a free upload slot (`429 RATE_LIMITED` while the user already
-  has 2 uploads in flight, `503 SERVICE_BUSY` while the server has `upload_max_concurrent` (4), both with
-  `Retry-After`). Every body must arrive within `request_body_timeout_seconds` (120) of the request head, otherwise
+  before any byte of its body is read. The upload - `multipart/form-data` on `POST /invoices`, the only route that
+  takes it - is also **authorised before its body** (review round 3): stage `mfa_verified`
+  (`403 MFA_REQUIRED` / `PASSWORD_CHANGE_REQUIRED`), permission `invoice.upload` (`403 FORBIDDEN`, audited as
+  `access.denied`) and a free upload slot (`429 RATE_LIMITED` while the user already has **one** upload in flight,
+  `503 SERVICE_BUSY` while the server has `upload_max_concurrent` (4), both with `Retry-After`).
+  `multipart/form-data` on any other unsafe request - login and logout included - is `415 UNSUPPORTED_MEDIA_TYPE`,
+  unread. Every body must arrive within `request_body_timeout_seconds` (120) of the request head, otherwise
   `408 REQUEST_TIMEOUT`. At the edge proxy uploads are streamed and must declare `Content-Length` (no
   `Transfer-Encoding`; else `411`), and every other body is limited to 128 KiB.
 * **Credential checks are memory-bounded**: when the server's Argon2 budget stays exhausted, login, password change
   and step-up answer `503 SERVICE_BUSY` with `Retry-After` at once; a refused attempt counts against no budget.
+  Sign-ins from a browser without a valid device cookie share at most `argon2_anonymous_share_percent` (50 %) of
+  that budget and a short queue (`argon2_anonymous_max_waiting`, 4): a flood of them gets `503` before any work is
+  done and cannot delay step-up, signing or password changes, which keep the rest (review round 3). A sign-off asks
+  once: when step-up has succeeded (and the TOTP step is spent) the signature that follows is never refused `503`.
 * **Optimistic concurrency**: state-changing invoice requests carry `state_version`; a stale value → `409 STATE_CONFLICT`.
 * **Step-up**: approvals, call-backs, mandate activation, call-back number verification and payment-batch
   creation require `password` + a fresh `totp_code` in the body (a TOTP time-step can be used once only). Each of
@@ -73,9 +85,12 @@ All routes are under `/api`. The React console is served from `/` by the same or
   generated by the server; a value sent by a trusted reverse proxy (`trusted_proxies`) is adopted only if it
   matches `^[A-Za-z0-9-]{8,64}$`. Behind trusted proxies the client address is the rightmost untrusted
   `X-Forwarded-For` hop (rate limits); audit records store only its /24 (IPv4) or /48 (IPv6) network.
-* Request bodies: `multipart/form-data` ≤ max upload + max email + 1 MiB (only for requests authenticated before their
-  body - never login or logout, whatever `Content-Type` they declare), every other type ≤ 1 MiB (`413`); the edge proxy
-  allows 128 KiB for every body except uploads.
+* Request bodies: `multipart/form-data` on `POST /invoices` ≤ max upload + max email + 1 MiB; everything else ≤ 1 MiB
+  (`413`), whatever `Content-Type` it declares; the edge proxy allows 128 KiB for every body except uploads.
+* **Edge limits** (`deploy/nginx/nginx.conf`, all `429 RATE_LIMITED`): per client - one IPv4 address or one IPv6
+  /64 - 6 credential checks/min, 10 step-ups/min on each of the five step-up routes (approvals, call-backs, mandate
+  activation, call-back number verification, exports), 2 concurrent credential checks, 2 concurrent uploads,
+  6 page previews in flight (32 for all clients together).
 
 ## Errors
 
@@ -110,22 +125,22 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | POST | `/api/auth/password` | any; stage `password_change_required` | `PasswordChangeRequest` | 204 | re-wraps (or creates) the signing key; revokes other sessions; rotates this session (fetch `GET /auth/session` for the new CSRF token); from `password_change_required` continues to `mfa_verified` (second factor already passed in this session) or `mfa_enrolment` (no authenticator yet); refused (`403 MFA_REQUIRED`) for an enrolled account whose session has not passed the second factor; after a reset `current_password` is the recovery code; a fresh device cookie when the session continues to `mfa_verified` |
 | GET | `/api/auth/notices` | any | – | `SecurityNoticesView` | security events about the caller's own account, last 30 days, newest first, ≤ 20 - administrator resets, recovery-code redemption, password changes, enrolments, lockouts, signing-key revocations, role changes, unlocks: `{notices: [{action, occurred_at, client_net}], previous_sign_in_at}`; show after sign-in |
 | GET | `/api/invoices` | C A S | query: `state`, `band`, `q` (invoice no./supplier), `held` (bool), `page`, `page_size`≤100, `sort` (`risk`\|`submitted`) | `Page[InvoiceSummary]` | default sort: risk desc |
-| POST | `/api/invoices` | C | multipart: `document` (PDF/PNG/JPEG ≤10 MiB), optional `email` (.eml ≤2 MiB) | `UploadResponse` (201) | synchronous analysis (target < 3 s); magic-byte sniffing, never trusts client MIME/filename |
+| POST | `/api/invoices` | C | multipart: `document` (PDF/PNG/JPEG ≤10 MiB), optional `email` (.eml ≤2 MiB) | `UploadResponse` (201) | synchronous analysis (target < 3 s); magic-byte sniffing, never trusts client MIME/filename; refused before the body is read without `invoice.upload` (`403`) or while another upload of the same user is in flight (`429` + `Retry-After`) |
 | GET | `/api/invoices/{id}` | C A S | – | `InvoiceDetail` | bank details masked, the account name too (first letter of each word); `callbacks_required` (2 for a payee change or the first payment to a mandate, 1 for any other hold, else 0) and `callbacks_confirmed` (independent confirmers so far); `mandate_diff.ledger` shows only a mandate whose signed activation verifies |
 | GET | `/api/invoices/{id}/pages/{n}` | C A S | query: `view` (`redacted` (default)\|`revealed`) | `image/png` | sandbox-rendered preview, 0-based `n`; raw PDF is never served; the redacted rendering unless `view=revealed`; `404` if the document has no redacted preview (see *Page previews and reveals*) |
 | POST | `/api/invoices/{id}/reveal` | C A | `RevealRequest` | `RevealResponse` | audited read (`bank_details.revealed`), rate-limited (`429` + `Retry-After`); `callback_contacts` only for purpose `callback` |
 | POST | `/api/invoices/{id}/fields/{field}` | C | `FieldCorrectionRequest` | `InvoiceDetail` | invalidates approvals/callbacks, re-scores; a mandate proposed by the correction is the corrector's (`proposed_by`, `mandate.proposed` actor); whoever corrected a payee, amount or supplier field cannot give stage 2 |
 | POST | `/api/invoices/{id}/callback` | C A | `CallbackRequest` | `InvoiceDetail` | step-up; the performer signs the call-back statement (`PAYCHECK-CALLBACK-V1`: invoice, call-back id, outcome, supplier, payee mandate and its account MAC, amount, currency, contact id and phone MAC, the six checks, performer, `performed_at`, nonce) - every outcome, not only `CONFIRMED`; only call-backs whose signature and rebuilt statement verify are counted, shown as confirmed or accepted at export; `contact_id` must be a **verified** number on file (its independent verification attestation verifies); `CONFIRMED` needs every checklist item; `CONFIRMED` by the uploader, the supplier's creator, the proposer or verifier of the number dialled, the proposer of the payee mandate, or a second `CONFIRMED` by the same user for the same payee → `403 SEPARATION_OF_DUTIES` (audited `callback.denied`); a payee change or first payment to a mandate needs two `CONFIRMED` by different users - the invoice stays HELD after the first and moves to VERIFIED after the second; any other hold needs one; `DENIED` → REJECTED + security event, and a never-paid payee mandate (PROPOSED, or ACTIVE but unproven) is rejected with it |
-| POST | `/api/invoices/{id}/approvals` | stage 1: C A; stage 2: A | `ApprovalRequest` | `InvoiceDetail` | step-up; Ed25519 signature over the canonical statement (version 2), which also commits to the SHA-256 of every call-back statement the approval relies on; SoD enforced in API and DB (`403 SEPARATION_OF_DUTIES`): the stage-2 approver is not the stage-1 approver, the uploader, a call-back confirmer or a corrector of payee/amount/supplier fields; `409 STATE_CONFLICT` while the required (verified) call-backs are missing; the stage-2 approval of an invoice with a PROPOSED payee also signs that mandate's activation (same step-up) |
+| POST | `/api/invoices/{id}/approvals` | stage 1: C A; stage 2: A | `ApprovalRequest` | `InvoiceDetail` | step-up; Ed25519 signature over the canonical statement (version 2), which also commits to the SHA-256 of every call-back statement the approval relies on; SoD enforced in API and DB (`403 SEPARATION_OF_DUTIES`): the stage-2 approver is not the stage-1 approver, the uploader, a call-back confirmer or a corrector of payee/amount/supplier fields; `409 STATE_CONFLICT` while the required (verified) call-backs are missing; stage 2 must list in `acknowledged_reasons` every code of `InvoiceDetail.required_acknowledgements`, which is re-derived at that moment (round 3: `CALLBACK_NUMBER_RECENTLY_CHANGED` appears there when the supplier's call-back numbers changed up to 30 days before the upload or since - also after the analysis), else `400 VALIDATION_ERROR`; the stage-2 approval of an invoice with a PROPOSED payee also signs that mandate's activation (same step-up) |
 | POST | `/api/invoices/{id}/reject` | C A | `RejectRequest` | `InvoiceDetail` | |
 | POST | `/api/invoices/{id}/reanalyse` | C | `{"state_version": int}` | `InvoiceDetail` | only from ANALYSIS_FAILED |
 | GET | `/api/invoices/{id}/audit` | C A S | – | `list[AuditEventView]` | events for this invoice; permission `invoice.audit.read` |
 | GET | `/api/suppliers` | C A S | query: `q`, `page`, `page_size` | `Page[SupplierSummary]` | |
 | GET | `/api/suppliers/{id}` | C A S | – | `SupplierDetail` | |
-| POST | `/api/suppliers` | C A | `SupplierCreateRequest` | `SupplierDetail` (201) | the first call-back number is created `PENDING_VERIFICATION` with the creator's stated source; no call-back can use it until another user verifies it |
+| POST | `/api/suppliers` | C A | `SupplierCreateRequest` | `SupplierDetail` (201) | the first call-back number is created `PENDING_VERIFICATION` with the creator's stated source; no call-back can use it until two approvers other than the creator have verified it |
 | POST | `/api/suppliers/{id}/contacts` | C A | `ContactProposalRequest` | `SupplierDetail` | proposes an additional or replacement call-back number (`PENDING_VERIFICATION`) |
-| POST | `/api/suppliers/{id}/contacts/{contact_id}/verify` | A | `ContactVerificationRequest` | `SupplierDetail` | step-up; the verifier looked the number up in an independent source and signs the verification statement (`PAYCHECK-CONTACT-VERIFICATION-V1`: supplier, contact id, phone MAC, label, source, proposer, verifier, `verified_at`, nonce); verifier ≠ the number's proposer (`403 SEPARATION_OF_DUTIES`, audited `supplier.contact.verification_denied`) |
-| POST | `/api/suppliers/{id}/contacts/{contact_id}/retire` | C A | `ContactRetireRequest` | `SupplierDetail` | a retired number can no longer be dialled; confirmations already made through it stay valid evidence |
+| POST | `/api/suppliers/{id}/contacts/{contact_id}/verify` | A | `ContactVerificationRequest` | `SupplierDetail` | step-up; the verifier looked the number up in an independent source and signs the verification statement (`PAYCHECK-CONTACT-VERIFICATION-V1`: supplier, contact id, phone MAC, label, source, proposer, verifier, `verified_at`, nonce); verifier ≠ the number's proposer (`403 SEPARATION_OF_DUTIES`, audited `supplier.contact.verification_denied`). **Each call adds one verification** (round 3, R3-1): the number stays `PENDING_VERIFICATION` until `verifications_required` distinct approvers (2 by default) have verified it; a user who already verified it is refused like the proposer (`403`, `reason: repeat_verifier`); already `VERIFIED` or `RETIRED` → `409` |
+| POST | `/api/suppliers/{id}/contacts/{contact_id}/retire` | C A | `ContactRetireRequest` | `SupplierDetail` | a retired number can no longer be dialled; confirmations already made through it stay valid evidence; retiring the supplier's last dialable number is allowed and recorded as `security.callback_number_retired` (critical) |
 | POST | `/api/suppliers/{id}/mandates` | C A | `MandateProposalRequest` | `SupplierDetail` | creates PROPOSED (MANUAL/ONBOARDING) mandate |
 | POST | `/api/suppliers/{id}/mandates/{mandate_id}/activate` | A | `MandateActivationRequest` | `SupplierDetail` | step-up; activator ≠ proposer (DB-8); the activator signs the activation statement (Ed25519, own certified key); the mandate's first invoice is held (`UNPROVEN_MANDATE`) for two independent call-backs |
 | GET | `/api/exports` | A S | – | `list[ExportView]` | |
@@ -180,9 +195,13 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 * `ContactSource` = `SIGNED_CONTRACT` | `OFFICIAL_WEBSITE` | `PUBLIC_DIRECTORY` | `PRIOR_VERIFIED_CORRESPONDENCE` |
   `OTHER` - where the number was found. Never the invoice or the e-mail being verified.
 * `CallbackContactView {id, label, phone_masked, status, source, proposed_by, proposed_at, verified_by?,
-  verified_at?, signature_valid}` with `status` = `PENDING_VERIFICATION` | `VERIFIED` | `RETIRED`;
-  `verified_by`/`verified_at` are `null` until verified; `signature_valid` refers to the verification attestation
-  (`false` while pending). Historical-import numbers show `source: "HISTORICAL_IMPORT"` and `proposed_by: null`.
+  verified_at?, signature_valid, verifiers, verifications_required}` with `status` = `PENDING_VERIFICATION` |
+  `VERIFIED` | `RETIRED`; `verified_by`/`verified_at` are `null` until the last required verification (`verified_by`
+  is the verifier who completed it); `signature_valid` refers to the verification attestations, all of them
+  (`false` while pending). Round 3 (R3-1): `verifiers: list[UserRef]` - every approver who has signed a verification
+  of the number, oldest first (none of them may verify it again or confirm a call-back through it) - and
+  `verifications_required: int` - how many distinct ones it needs (2 by default). Historical-import numbers show
+  `source: "HISTORICAL_IMPORT"`, `proposed_by: null`, `verifiers: []` and `verifications_required: 0`.
 * `SupplierCreateRequest` adds `callback_source: ContactSource` and `callback_source_note` (1..500 chars,
   encrypted at rest, never audited).
 * `ContactProposalRequest {label, phone, source: ContactSource, source_note}` (`source_note` 1..500 chars, encrypted).
@@ -208,7 +227,8 @@ additionally: `invoice.reanalysis_requested`,
 `approval.denied`, `callback.denied`, `export.download_refused`,
 `mandate.activation_denied`, `bank_details.reveal_refused`, `bank_details.page_revealed`,
 `bank_details.page_reveal_refused`, `supplier.created`, `supplier.contact.proposed`, `supplier.contact.verified`,
-`supplier.contact.verification_denied`, `supplier.contact.retired`, `callback.invalidated`, `ledger.seeded`,
+`supplier.contact.verification_denied`, `supplier.contact.retired`, `security.callback_number_retired` (the
+supplier's last dialable call-back number was retired; critical), `callback.invalidated`, `ledger.seeded`,
 `ledger.historical_import`,
 `security.model_rejected`, `security.model_absent` (every start without a model), `security.model_break_glass`
 (every start of a deployment that requires the model - allow-list configured or `env` `prod` - running rules-only
@@ -217,4 +237,8 @@ because `PAYCHECK_MODEL_BREAK_GLASS` is set; without it such a deployment refuse
 `auth.stepup.succeeded`, `auth.stepup.failed`, `auth.mfa.enrolment_started`,
 `auth.password.change_failed`, `auth.signing_key.created`, `auth.signing_key.rewrapped`,
 `auth.signing_key.revoked`. Authentication events carry `client_net` (the client's /24 or /48 network, never the
-address). `paycheck.audit.pii` rejects anything else that looks like personal data (see docs/handoff/security-core.md).
+address). Refused sign-ins (`auth.login.failed`, `reason: throttled`) are **aggregated**: one event when the refusals
+of an account start, then at most one per account per minute carrying `refused` (how many it stands for), and at most
+30 such events a minute overall; refusals not yet reported appear as `refused_before` on the account's next
+`auth.login.failed` / `auth.login.succeeded`. `code_shaped: true` marks a failed attempt of the form of a recovery
+code (counted per client only). `paycheck.audit.pii` rejects anything else that looks like personal data (see docs/handoff/security-core.md).

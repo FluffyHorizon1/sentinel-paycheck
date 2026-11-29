@@ -82,6 +82,10 @@ class Settings(BaseModel):
     # Our hosts that write Received fields *above* the boundary (final delivery, filters, internal relays). The topmost
     # Received field not written by one of these must be by a boundary host, else no boundary is trusted (finding B4).
     internal_mta_hosts: tuple[str, ...] = ()
+    # Client networks from which a boundary MTA takes mail back from its own content filter (finding B3-2). Only then
+    # is the Received field below it trusted; any other internal-looking boundary client (a NAT/load-balancer
+    # address) means no boundary - front-ends must pass the real client (PROXY protocol or XCLIENT).
+    reinjection_clients: tuple[str, ...] = ("127.0.0.0/8", "::1/128")
     # Threat T43: uploaded .eml files could carry a forged boundary Received header. "arc-required" trusts the
     # boundary headers (and therefore SPF) only when an ARC set (RFC 8617) from a trusted sealer verifies;
     # otherwise SPF is reported as unverifiable and DMARC can pass through aligned DKIM alone.
@@ -119,6 +123,10 @@ class Settings(BaseModel):
     argon2_memory_budget_mib: int = Field(default=256, ge=1, le=65536)
     argon2_max_waiting: int = Field(default=16, ge=0, le=1024)
     argon2_wait_seconds: float = Field(default=2.0, gt=0, le=30)
+    # Round 3 (B3-1): logins without a valid device cookie may hold at most this share of the Argon2 budget and
+    # this many waiting places; the rest is reserved for session-bound work (step-up, signing, password change).
+    argon2_anonymous_share_percent: int = Field(default=50, ge=10, le=90)
+    argon2_anonymous_max_waiting: int = Field(default=4, ge=0, le=256)
     # Request bodies (paycheck.api.middleware): multipart bodies in flight per process (each spools up to
     # max_upload_bytes + max_eml_bytes + 1 MiB to the temp directory) and the total time to receive any body.
     upload_max_concurrent: int = Field(default=4, ge=1, le=64)
@@ -135,6 +143,12 @@ class Settings(BaseModel):
     # Workflow round 2 (G): export refuses to pay a never-paid mandate activated less than this many hours ago
     # (first-payment cooling-off; 0 disables - the test suite and the corpus replay).
     new_payee_cooling_off_hours: int = Field(default=24, ge=0, le=720)
+    # Workflow round 3 (R3-1): a call-back number becomes dialable only after this many distinct FINANCE_APPROVERs,
+    # none of them its proposer, have each signed its verification (production refuses fewer than 2).
+    callback_number_verifiers_required: int = Field(default=2, ge=1, le=5)
+    # Workflow round 3 (R3-1): a payee change for a supplier whose call-back numbers changed this many days before the
+    # upload is held with CALLBACK_NUMBER_RECENTLY_CHANGED (the e-mail compromise sequence); 0 disables.
+    callback_number_change_window_days: int = Field(default=30, ge=0, le=365)
     timezone: str = "Europe/London"
     audit_checkpoint_every: int = 100
 
@@ -200,10 +214,18 @@ class Settings(BaseModel):
         largest_kib = max(self.password_hash.memory_cost_kib, self.signing_key_kdf.memory_cost_kib)
         if self.argon2_memory_budget_mib * 1024 < largest_kib:
             problems.append("argon2_memory_budget_mib is smaller than one Argon2id computation (nothing could run)")
+        anonymous_kib = self.argon2_memory_budget_mib * 1024 * self.argon2_anonymous_share_percent // 100
+        if anonymous_kib < largest_kib:
+            problems.append("the anonymous share of the Argon2 budget is smaller than one computation (no login could run)")
+        if self.argon2_memory_budget_mib * 1024 - anonymous_kib < largest_kib:
+            problems.append("the Argon2 budget reserved for session-bound work is smaller than one computation")
         if self.temporary_credential_ttl_hours > 72:
             problems.append("temporary_credential_ttl_hours above 72 h (administrator-issued credentials must be short-lived)")
         if self.login_backoff_cap_minutes < self.lockout_minutes:
             problems.append("login_backoff_cap_minutes is shorter than lockout_minutes")
+        # Workflow round 3 (R3-1): one approver alone must never be able to make a call-back number dialable.
+        if self.callback_number_verifiers_required < 2:
+            problems.append("callback_number_verifiers_required below 2 (one person could vouch for a call-back number)")
         if problems:
             raise ConfigurationError(detail="; ".join(problems))
 
@@ -250,6 +272,9 @@ def settings_from_env() -> Settings:
         # workflow round 2
         "PAYCHECK_MODEL_BREAK_GLASS": "model_break_glass",
         "PAYCHECK_NEW_PAYEE_COOLING_OFF_HOURS": "new_payee_cooling_off_hours",
+        # workflow round 3
+        "PAYCHECK_CALLBACK_NUMBER_VERIFIERS_REQUIRED": "callback_number_verifiers_required",
+        "PAYCHECK_CALLBACK_NUMBER_CHANGE_WINDOW_DAYS": "callback_number_change_window_days",
         # round 2 (docs/handoff/auth-round2.md)
         "PAYCHECK_LOGIN_ACCOUNT_MAX_FAILURES": "login_account_max_failures",
         "PAYCHECK_LOGIN_BACKOFF_CAP_MINUTES": "login_backoff_cap_minutes",
@@ -258,6 +283,8 @@ def settings_from_env() -> Settings:
         "PAYCHECK_ARGON2_MEMORY_BUDGET_MIB": "argon2_memory_budget_mib",
         "PAYCHECK_ARGON2_MAX_WAITING": "argon2_max_waiting",
         "PAYCHECK_ARGON2_WAIT_SECONDS": "argon2_wait_seconds",
+        "PAYCHECK_ARGON2_ANONYMOUS_SHARE_PERCENT": "argon2_anonymous_share_percent",
+        "PAYCHECK_ARGON2_ANONYMOUS_MAX_WAITING": "argon2_anonymous_max_waiting",
         "PAYCHECK_UPLOAD_MAX_CONCURRENT": "upload_max_concurrent",
         "PAYCHECK_REQUEST_BODY_TIMEOUT_SECONDS": "request_body_timeout_seconds",
     }
@@ -276,6 +303,7 @@ def settings_from_env() -> Settings:
     for var, field in (("PAYCHECK_TRUSTED_AUTHSERV_IDS", "trusted_authserv_ids"),
                        ("PAYCHECK_BOUNDARY_MTA_HOSTS", "boundary_mta_hosts"),
                        ("PAYCHECK_INTERNAL_MTA_HOSTS", "internal_mta_hosts"),
+                       ("PAYCHECK_REINJECTION_CLIENTS", "reinjection_clients"),
                        ("PAYCHECK_ALLOWED_ORIGINS", "allowed_origins"),
                        ("PAYCHECK_TRUSTED_PROXIES", "trusted_proxies"),
                        ("PAYCHECK_DNS_NAMESERVERS", "dns_nameservers"),

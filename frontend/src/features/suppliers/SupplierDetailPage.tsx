@@ -1,11 +1,12 @@
 /**
- * Supplier record: masked verified mandate, callback numbers on file, mandate history, and the
- * dual-control mandate workflow (one person proposes, a different finance approver activates with
- * step-up re-authentication - DB-8 in the schema enforces the same rule).
+ * Supplier record: masked verified mandate, call-back numbers (propose, independently verify - by two approvers - with a signed
+ * attestation, retire), mandate history, and the dual-control mandate workflow (one person proposes, a
+ * different finance approver activates with step-up re-authentication - DB-8 in the schema enforces the
+ * same rule).
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useLocation, useParams } from 'react-router';
 import { isUuid } from '../../api/client';
 import { api } from '../../api/endpoints';
 import type { MandateHistoryEntry, SupplierDetail } from '../../api/types';
@@ -15,11 +16,12 @@ import { useAnnounce } from '../../components/Announcer';
 import { FlagBadge } from '../../components/Badges';
 import { Dialog } from '../../components/Dialog';
 import { Alert, ErrorAlert, Loading } from '../../components/Feedback';
+import type { Tone } from '../../components/Feedback';
 import { ErrorSummary, TextArea, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
 import { Icon } from '../../components/Icon';
 import { DefinitionList, PageHeader, Section, TableRegion } from '../../components/Misc';
-import { EMPTY_STEP_UP, StepUpFields, validateStepUp } from '../../components/StepUp';
+import { EMPTY_STEP_UP, STEP_UP_ERRORS, StepUpFields, validateStepUp } from '../../components/StepUp';
 import type { StepUpErrors, StepUpValues } from '../../components/StepUp';
 import { errorCode } from '../../lib/errors';
 import { formatDateTime, formatInteger } from '../../lib/format';
@@ -27,6 +29,30 @@ import { useApi, useFocusRequest, usePageTitle } from '../../lib/hooks';
 import { MANDATE_SOURCE_LABELS, MANDATE_STATUS_LABELS, SUPPLIER_STATUS_LABELS } from '../../lib/labels';
 import { checkBankInput } from './bankInput';
 import type { BankInput } from './bankInput';
+import { CallbackNumbers, CONTACT_CONFLICT_MESSAGE } from './CallbackNumbers';
+
+/** Router state set by SupplierCreatePage (a flag only - never data). */
+export interface SupplierLocationState {
+  supplierCreated?: boolean;
+}
+
+const CREATED_NOTICE = {
+  tone: 'success',
+  title: 'Supplier created',
+  body:
+    'Its call-back number is awaiting verification. Finance approvers who did not add it - two of them, by default - must each find ' +
+    'the number in an independent source and verify it before any call-back can use it.',
+} as const;
+
+interface Notice {
+  tone: Tone;
+  title: string;
+  body?: string;
+}
+
+function wasJustCreated(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && (state as SupplierLocationState).supplierCreated === true;
+}
 
 function text(entry: MandateHistoryEntry, key: string): string | null {
   const value = entry[key];
@@ -79,7 +105,7 @@ function ActivateDialog({ supplier, mandateId, version, onDone, onClose }: {
         </p>
       </Alert>
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The mandate was not activated" /> : null}
+      {failure ? <ErrorAlert error={failure} title="The mandate was not activated" overrides={STEP_UP_ERRORS} /> : null}
       <form noValidate className="form" onSubmit={(event) => void submit(event)}>
         <StepUpFields idPrefix="activate" values={secrets} onChange={setSecrets} errors={errors} passwordRef={passwordRef} disabled={busy} />
         <div className="button-row">
@@ -218,15 +244,21 @@ function ProposeMandateForm({ supplier, onDone, onCancel }: { supplier: Supplier
 
 export function SupplierDetailPage() {
   const { id = '' } = useParams();
+  const location = useLocation();
+  const justCreated = wasJustCreated(location.state);
   const { hasAnyRole, user } = useSession();
   const announce = useAnnounce();
   const load = useCallback((signal: AbortSignal) => api.getSupplier(id, signal), [id]);
   const state = useApi(load);
   const [proposing, setProposing] = useState(false);
   const [activating, setActivating] = useState<{ id: string; version: string | null } | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(() => (justCreated ? CREATED_NOTICE : null));
   const supplier = state.data;
   usePageTitle(supplier ? supplier.legal_name : 'Supplier');
+
+  useEffect(() => {
+    if (justCreated) announce(`${CREATED_NOTICE.title}. ${CREATED_NOTICE.body}`);
+  }, [justCreated, announce]);
 
   if (!isUuid(id) || errorCode(state.error) === 'NOT_FOUND') {
     return (
@@ -263,7 +295,12 @@ export function SupplierDetailPage() {
           </p>
         }
       />
-      {notice ? <Alert tone="success" live="status" title={notice} /> : null}
+      {notice ? (
+        <Alert tone={notice.tone} live={notice.tone === 'warning' ? 'alert' : 'status'} title={notice.title}>
+          {notice.body ? <p>{notice.body}</p> : null}
+        </Alert>
+      ) : null}
+      {state.error ? <ErrorAlert error={state.error} title="The latest version could not be loaded" onRetry={state.reload} /> : null}
       <div className="grid-2">
         <Section title="Verified bank mandate" id="supplier-mandate">
           {mandate ? (
@@ -283,33 +320,32 @@ export function SupplierDetailPage() {
             <Icon name="lock" /> Masked. Full details can be revealed only on an invoice, for a recorded purpose.
           </p>
         </Section>
-        <Section title="Callback numbers on file" id="supplier-contacts">
-          <p className="field__hint">The only numbers that may be used to verify bank-detail changes.</p>
-          {supplier.contacts.length === 0 ? (
-            <Alert tone="warning" title="No callback number on file" />
-          ) : (
-            <ul className="contact-list">
-              {supplier.contacts.map((contact) => (
-                <li key={contact.id}>
-                  <Icon name="phone" />
-                  <span>
-                    <strong>{contact.label}</strong> <span className="mono">{contact.phone_masked}</span>
-                    <span className="cell-sub">Verified {formatDateTime(contact.verified_at)}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
+        <Section title="Details" id="supplier-details">
+          <DefinitionList
+            items={[
+              ['Email domains', <span key="d" className="mono">{supplier.domains.join(', ') || '–'}</span>],
+              ['VAT number', <span key="v" className="mono">{supplier.vat_number ?? '–'}</span>],
+            ]}
+          />
         </Section>
       </div>
-      <Section title="Details" id="supplier-details">
-        <DefinitionList
-          items={[
-            ['Email domains', <span key="d" className="mono">{supplier.domains.join(', ') || '–'}</span>],
-            ['VAT number', <span key="v" className="mono">{supplier.vat_number ?? '–'}</span>],
-          ]}
-        />
-      </Section>
+      <CallbackNumbers
+        supplier={supplier}
+        userId={user?.id ?? null}
+        canPropose={hasAnyRole(ACCESS.contactPropose)}
+        canVerify={hasAnyRole(ACCESS.contactVerify)}
+        canRetire={hasAnyRole(ACCESS.contactRetire)}
+        onUpdated={(updated, message, caution = false) => {
+          state.setData(updated);
+          setNotice({ tone: caution ? 'warning' : 'success', title: message });
+          announce(message);
+        }}
+        onConflict={() => {
+          state.reload();
+          setNotice({ tone: 'warning', title: 'This supplier record changed while you were working on it', body: CONTACT_CONFLICT_MESSAGE });
+          announce(CONTACT_CONFLICT_MESSAGE, 'assertive');
+        }}
+      />
       <Section
         title="Mandate history"
         id="supplier-history"
@@ -337,7 +373,7 @@ export function SupplierDetailPage() {
             onDone={(updated) => {
               state.setData(updated);
               setProposing(false);
-              setNotice('Proposal saved. A different finance approver must now activate it.');
+              setNotice({ tone: 'success', title: 'Proposal saved. A different finance approver must now activate it.' });
               announce('Mandate proposal saved.');
             }}
           />
@@ -425,7 +461,7 @@ export function SupplierDetailPage() {
           onDone={(updated) => {
             state.setData(updated);
             setActivating(null);
-            setNotice('Mandate activated. Future invoices to these details will match the ledger.');
+            setNotice({ tone: 'success', title: 'Mandate activated. Future invoices to these details will match the ledger.' });
             announce('Mandate activated.');
           }}
         />

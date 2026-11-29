@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assessPassword, codePointLength, MIN_PASSWORD_LENGTH } from './passwordStrength';
+import { assessPassword, codePointLength, hasRecoveryCodeForm, MIN_PASSWORD_LENGTH } from './passwordStrength';
 
 describe('advisory password strength (mirrors paycheck/auth/passwords.py structure rules)', () => {
   it('counts code points after NFKC normalisation, as the server does', () => {
@@ -36,5 +36,33 @@ describe('advisory password strength (mirrors paycheck/auth/passwords.py structu
     const result = assessPassword('the quiet river runs under old stone bridges');
     expect(result.level).toBe('very-strong');
     expect(MIN_PASSWORD_LENGTH).toBe(12);
+  });
+
+  it.each([
+    ['7KQ2M-X9TRC-4HWBN-ZD3FP', true],
+    ['7kq2mx9trc4hwbnzd3fp', true], // any case, no separators
+    ['7KQ2M X9TRC 4HWBN ZD3FP', true],
+    ['7KQ2M--X9TRC__4HWBN..ZD3FP', true], // any run of - _ . or space between the groups
+    [' 7KQ2M-X9TRC-4HWBN-ZD3FP ', true],
+    ['ILOILOILOILOILOILOIL', true], // I, L and O are read as 1, 1 and 0
+    ['７ＫＱ２Ｍ-X9TRC-4HWBN-ZD3FP', true], // NFKC first, as every password is before hashing
+    ['7KQ2-MX9TRC-4HWBN-ZD3FP', false], // separators only between the groups of five
+    ['7KQ2M-X9TRC-4HWBN-ZD3FU', false], // never U
+    ['abcdefghijklmnopqrstu', false], // 21 symbols
+    ['abcdefghijklmnopqrs', false], // 19 symbols
+    ['7KQ2M,X9TRC,4HWBN,ZD3FP', false],
+    ['-7KQ2M-X9TRC-4HWBN-ZD3FP', false],
+    ['correct horse battery staple', false],
+  ] as const)('recovery-code form (has_recovery_code_form): %j → %s', (text, expected) => {
+    expect(hasRecoveryCodeForm(text)).toBe(expected);
+  });
+
+  it('refuses a new password that has the form of a recovery code, as the server does (400)', () => {
+    const result = assessPassword('harbr-light-coppr-ketls');
+    expect(result).toMatchObject({ level: 'recovery-code-form', acceptable: false, label: 'Looks like a recovery code' });
+    expect(result.advice).toMatch(/four groups of five letters and digits.*Make it longer or shorter, or use other characters/);
+    // One character more or less, or another character, and the form is gone.
+    expect(assessPassword('harbr-light-coppr-ketlss').acceptable).toBe(true);
+    expect(assessPassword('harbr-light-coppr-ketl!').acceptable).toBe(true);
   });
 });

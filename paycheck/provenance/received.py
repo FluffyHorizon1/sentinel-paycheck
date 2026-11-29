@@ -19,13 +19,23 @@ positively recognised as ours:
    ``by mx...`` field, which then supplies an SPF-authorised client address (review finding B4). **Every MX and
    every internet-facing front-end must therefore be listed in ``boundary_mta_hosts``, and every host that
    writes a field above them in ``internal_mta_hosts``** (a host in both lists counts as a boundary host);
-3. if the boundary field records an *internal* client (loopback / RFC 1918 / link-local / ULA - e.g. a content
-   filter re-injecting the message on 127.0.0.1) the field immediately below it is necessarily ours as well, so
-   the walk continues downwards while every hop is ``by`` a boundary host, up to 5 hops. This is safe because only
-   a client already inside our network can produce an internal address in a field our MTA wrote. Python's
-   ``ipaddress.is_private`` is deliberately *not* used: it is ``True`` for the RFC 5737 / RFC 3849 documentation
-   ranges, which the corpus uses for external senders, and would let the walk descend into attacker-written
-   headers.
+3. re-injection (review finding B3-2). The boundary field's client decides what happens next:
+
+   * a client in ``settings.reinjection_clients`` (default: loopback only) means our MTA took the message back
+     from its own content filter, so the field it wrote at first reception lies below. The walk descends - past
+     fields by ``internal_mta_hosts`` (the filter's own field) - into the next field, which must be ``by`` the
+     **same host**, up to 5 times; otherwise the boundary is absent. Every descent sets :attr:`Boundary.anomaly`
+     (a header anomaly): the lower field is trusted only on the strength of that client address;
+   * any other *internal-looking* client (RFC 1918 / link-local / ULA, or loopback when not configured) means the
+     boundary is **absent**. Such an address is what the MTA records for every sender when it sits behind a
+     source-NAT load balancer or proxy; descending would then land on the attacker's forged ``by mx...`` field
+     and give it an SPF-authorised address. **A front-end must pass the real client address to the MTA (PROXY
+     protocol - Postfix ``smtpd_upstream_proxy_protocol``, Exim ``hosts_proxy`` - or XCLIENT)**; only list an
+     address in ``reinjection_clients`` if nothing but our own re-injection can connect from it;
+   * an external client (or none recorded) makes the field the boundary.
+
+   "Internal-looking" uses explicit network lists; Python's ``ipaddress.is_private`` is deliberately *not* used:
+   it is ``True`` for the RFC 5737 / RFC 3849 documentation ranges, which the corpus uses for external senders.
 
 A message without any ``Received`` field (never delivered by SMTP, or exported without its trace) has no boundary
 but no anomaly either. Only the topmost 25 ``Received`` fields are examined: our infrastructure *prepends* its
@@ -60,6 +70,7 @@ from paycheck.provenance.message import HeaderField, parse_date
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 MAX_INTERNAL_HOPS = 5
+DEFAULT_REINJECTION_CLIENTS = ("127.0.0.0/8", "::1/128")  # settings.reinjection_clients: loopback only
 MAX_RECEIVED_SCANNED = 25  # our fields are prepended, so the boundary is always near the top
 MAX_RECEIVED_CHARS = 4096
 _KEYWORDS = frozenset({"from", "by", "via", "with", "id", "for"})
@@ -104,8 +115,10 @@ class Boundary:
     ``trusted_index`` is the header index of the lowest field written by our infrastructure: fields with
     a *smaller* index were added inside our trust boundary. ``hop`` is that field, describing the
     external SMTP client. Both are ``None`` when no boundary field exists (then nothing is trusted).
-    ``anomaly`` explains an absent boundary although ``Received`` fields exist (fixed text plus the normalised,
-    LDH-only ``by`` host; no message content); ``skipped_internal`` counts the ``internal_mta_hosts`` fields above.
+    ``anomaly`` explains an absent boundary although ``Received`` fields exist, or - with ``hop`` set - that the
+    boundary was reached by descending through ``internal_hops`` re-injection fields (fixed text plus the normalised,
+    LDH-only ``by`` host and a parsed address; no message content). ``skipped_internal`` counts the
+    ``internal_mta_hosts`` fields above.
     """
 
     hop: ReceivedHop | None
@@ -270,8 +283,25 @@ def _host_set(hosts: Iterable[str]) -> frozenset[str]:
     return frozenset(h for h in (normalise_domain(b, require_multi_label=False) for b in hosts) if h)
 
 
+def _reinjection_networks(entries: Iterable[str]) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Networks of ``settings.reinjection_clients``. An entry that does not parse, or that covers every address
+    (prefix length 0), is dropped: fewer descents is the fail-closed direction."""
+    networks = []
+    for entry in entries:
+        try:
+            network = ipaddress.ip_network(str(entry).strip(), strict=False)
+        except ValueError:
+            continue
+        if network.prefixlen > 0:
+            networks.append(network)
+    return tuple(networks)
+
+
 def find_boundary(
-    headers: Sequence[HeaderField], boundary_hosts: Iterable[str], internal_hosts: Iterable[str] = ()
+    headers: Sequence[HeaderField],
+    boundary_hosts: Iterable[str],
+    internal_hosts: Iterable[str] = (),
+    reinjection_clients: Iterable[str] = DEFAULT_REINJECTION_CLIENTS,
 ) -> Boundary:
     """Locate the trusted boundary Received field (see module docstring). Never raises; bounded work."""
     hosts = _host_set(boundary_hosts)
@@ -307,12 +337,51 @@ def find_boundary(
             skipped_internal=scanned,
         )
     skipped = position
-    internal = 0
-    while is_internal(hop.client_ip) and internal < MAX_INTERNAL_HOPS and position + 1 < count:
-        below = parse_received(received[position + 1])
-        if below.by_host is None or below.by_host not in hosts:
-            break
-        hop, position, internal = below, position + 1, internal + 1
+    limit = min(count, MAX_RECEIVED_SCANNED)
+    networks = _reinjection_networks(reinjection_clients)
+    descents = 0
+    first_client: IPAddress | None = None
+
+    def absent(reason: str) -> Boundary:
+        return Boundary(
+            hop=None, trusted_index=None, internal_hops=0, received_count=count, anomaly=reason, skipped_internal=skipped
+        )
+
+    while True:
+        client = hop.client_ip
+        if client is None or not any(client.version == net.version and client in net for net in networks):
+            if is_internal(client):  # e.g. a SNAT/load-balancer address: the real client was never recorded
+                return absent(
+                    f"boundary Received field by {hop.by_host} records the internal client {client}, which is not in"
+                    " reinjection_clients: a front-end must pass the real client address (PROXY protocol or XCLIENT)"
+                )
+            break  # an external client (or none recorded): this field is the boundary
+        if descents >= MAX_INTERNAL_HOPS:
+            return absent(f"more than {MAX_INTERNAL_HOPS} re-injection hops by {hop.by_host}")
+        below: ReceivedHop | None = None
+        below_position = position + 1
+        while below_position < limit:  # our own internal hosts may sit between re-injection and first reception
+            candidate = parse_received(received[below_position])
+            if candidate.by_host is None or candidate.by_host not in internal_set:
+                below = candidate
+                break
+            below_position += 1
+        if below is None or below.by_host != hop.by_host:
+            return absent(
+                f"Received field by {hop.by_host} is a re-injection (client {client}) but the field below is not by"
+                " the same host"
+            )
+        first_client = first_client or client
+        hop, position, descents = below, below_position, descents + 1
     return Boundary(
-        hop=hop, trusted_index=hop.index, internal_hops=internal, received_count=count, skipped_internal=skipped
+        hop=hop,
+        trusted_index=hop.index,
+        internal_hops=descents,
+        received_count=count,
+        anomaly=(
+            f"boundary reached through {descents} re-injection hop(s) by {hop.by_host} (client {first_client})"
+            if descents
+            else None
+        ),
+        skipped_internal=skipped,
     )

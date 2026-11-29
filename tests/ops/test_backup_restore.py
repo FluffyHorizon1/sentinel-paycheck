@@ -10,6 +10,11 @@ These tests drive the real shell scripts against throwaway databases:
   manifest was signed are all REFUSED before anything reaches PostgreSQL;
 * a *validly signed* malicious dump - what a compromised production host (which holds the signing key) could
   produce - still cannot run a program: the restore role is an ephemeral non-superuser.
+
+Round 3 (stream B): the restore role is a member of no role, so such a dump cannot alter other databases either
+(B3-4); a genuine set stays restorable after its signer certificate expires - certificates are judged at the set's
+stamp and retired signer certificates stay in the pinned bundle (B3-5); and every archive the signed manifest names
+must be present (B3-6).
 """
 
 from __future__ import annotations
@@ -124,7 +129,7 @@ def test_genuine_signed_set_restores_and_its_audit_chain_verifies(populated, set
     assert result.returncode == 0, result.stderr.decode()[-2000:]
     out = result.stdout.decode()
     assert '"ok": true' in out and '"checkpoints_checked": 1' in out
-    assert "by a non-superuser role" in out
+    assert "isolated non-superuser role" in out
     assert _leftovers() == (0, 0)
 
 
@@ -173,7 +178,7 @@ def _forged_set(tmp_path: Path, populated, keys, *, inner: str | None, manifest:
 @pytest.mark.parametrize(
     ("inner", "manifest", "expected"),
     [
-        (None, None, "signed manifest"),  # the reviewer's attack: encrypt-only, unsigned manifest
+        (None, None, "signed manifest incomplete"),  # the reviewer's attack: encrypt-only, unsigned manifest
         (None, "sign", "signature does not verify"),  # unsigned inner archive under a genuinely signed manifest
         ("evil", "evil", "manifest signature does not verify"),  # another key with the same certificate subject
     ],
@@ -214,4 +219,114 @@ def test_validly_signed_malicious_dump_cannot_run_programs(populated, settings, 
     assert result.returncode != 0
     assert "permission denied to COPY to or from an external program" in stderr
     assert not marker.exists()
+    assert _leftovers() == (0, 0)
+
+
+# --- round 3 (stream B): B3-4, B3-5, B3-6 -------------------------------------------------------------------------
+
+
+def test_validly_signed_malicious_dump_cannot_alter_other_databases(populated, settings, keys, tmp_path):
+    """B3-4: the restore role used to inherit paycheck_owner, owner of every PayCheck database on the cluster. A CHECK
+    function in a validly signed dump then ran ALTER DATABASE against another one. Now the role is a member of
+    nothing and owns only the scratch database."""
+    victim = populated.name  # another database owned by paycheck_owner on the same cluster
+    with psycopg.connect(populated.admin_dsn, autocommit=True) as conn:
+        conn.execute("SET ROLE paycheck_owner")
+        conn.execute(
+            "CREATE FUNCTION paycheck.meddle() RETURNS boolean LANGUAGE plpgsql SET search_path = paycheck, pg_temp AS $$ "
+            "BEGIN IF current_database() LIKE 'paycheck_restore_%' THEN "
+            f"EXECUTE 'ALTER DATABASE {victim} CONNECTION LIMIT 0'; END IF; RETURN true; END $$"
+        )
+        conn.execute("CREATE TABLE paycheck.meddle_t (x integer CHECK (paycheck.meddle()))")
+        conn.execute("INSERT INTO paycheck.meddle_t VALUES (1)")
+    archive = _backup(populated, settings, keys, tmp_path / "out")
+    result = _restore(settings, keys, archive)
+    assert result.returncode != 0
+    assert "must be owner of database" in result.stderr.decode()
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        limit = conn.execute("SELECT datconnlimit FROM pg_database WHERE datname = %s", (victim,)).fetchone()[0]
+    assert limit == -1
+    assert _leftovers() == (0, 0)
+
+
+def _cert_valid_around(directory: Path, name: str, moment, *, days: int = 1) -> tuple[Path, Path]:
+    """A P-384 key and a self-signed certificate valid only from ``moment - days`` to ``moment + days``."""
+    from datetime import timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP384R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "PayCheck backup signer (retired, test)")])
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(moment - timedelta(days=days)).not_valid_after(moment + timedelta(days=days))
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                                         crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .sign(key, hashes.SHA384()))
+    key_path, cert_path = directory / f"{name}-key.pem", directory / f"{name}-cert.pem"
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    key_path.chmod(0o600)
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return key_path, cert_path
+
+
+def _manual_set(tmp_path: Path, populated, keys: dict[str, Path], *, stamp: str, signer: str,
+                files_listed_but_missing: bool = False, extra_entry: bool = False) -> Path:
+    """A backup set built by hand (backup.sh refuses an expired signing certificate, rightly)."""
+    directory = tmp_path / f"set-{stamp}-{signer}-{files_listed_but_missing}-{extra_entry}"
+    directory.mkdir()
+    archive = directory / f"paycheck-db-{stamp}.dump.cms"
+    _reseal(_plain_dump(populated, tmp_path / f"plain-{stamp}-{signer}.dump"), archive, keys, signer=signer)
+    if files_listed_but_missing:
+        files = directory / f"paycheck-files-{stamp}.tar.cms"
+        files.write_bytes(b"listed in the manifest, then deleted")
+    if extra_entry:
+        (directory / f"paycheck-extra-{stamp}.x.cms").write_bytes(b"not part of a PayCheck set")
+    _sign_manifest(directory, stamp, keys, signer)
+    if files_listed_but_missing:
+        (directory / f"paycheck-files-{stamp}.tar.cms").unlink()
+    return archive
+
+
+def test_set_signed_with_a_since_expired_certificate_still_restores(populated, settings, keys, tmp_path):
+    """B3-5: certificates are judged at the set's stamp (-attime), and retired signer certificates stay in the pinned
+    bundle; a set whose stamp lies outside the retired certificate's validity is still refused."""
+    from datetime import UTC, datetime
+
+    moment = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)  # long before "now" (2026-11-25 in this environment)
+    old_key, old_cert = _cert_valid_around(tmp_path / "keys", "retired", moment)
+    keys = {**keys, "retired_key": old_key, "retired_cert": old_cert}
+    bundle = tmp_path / "keys" / "signer-bundle.pem"
+    bundle.write_bytes(keys["sign_cert"].read_bytes() + old_cert.read_bytes())
+    archive = _manual_set(tmp_path, populated, keys, stamp="20260101T120000Z", signer="retired")
+    env_keys = {**keys, "sign_cert": bundle}
+    result = _restore(settings, env_keys, archive)
+    assert result.returncode == 0, result.stderr.decode()[-2000:]
+    assert _leftovers() == (0, 0)
+    # The same retired certificate does not vouch for a set stamped after it expired.
+    late = _manual_set(tmp_path, populated, keys, stamp="20260601T120000Z", signer="retired")
+    result = _restore(settings, env_keys, late)
+    assert result.returncode == 3 and "manifest signature does not verify" in result.stderr.decode()
+
+
+@pytest.mark.parametrize(("missing_files", "extra", "expected"), [
+    (True, False, "is missing or not a regular file"),  # B3-6: a named archive deleted after signing
+    (False, True, "lists an unexpected file"),
+])
+def test_every_archive_the_signed_manifest_names_is_required(populated, settings, keys, tmp_path, missing_files,
+                                                             extra, expected):
+    from datetime import UTC, datetime, timedelta
+
+    # Within the fixture signer certificate's validity (it was created moments ago): -attime judges it at the stamp.
+    stamp = (datetime.now(UTC) + timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
+    archive = _manual_set(tmp_path, populated, keys, stamp=stamp, signer="sign",
+                          files_listed_but_missing=missing_files, extra_entry=extra)
+    result = _restore(settings, keys, archive)
+    assert result.returncode == 3, result.stderr.decode()[-2000:]
+    assert "REFUSED" in result.stderr.decode() and expected in result.stderr.decode()
     assert _leftovers() == (0, 0)

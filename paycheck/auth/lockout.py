@@ -43,9 +43,38 @@ one per ``cap`` (24 h) after that, per account, however many networks they use; 
 can be, during a distributed attack (administrator unlock: ``POST /api/admin/users/{id}/unlock`` clears the
 account's throttling state in this process).
 
-Memory: at most ``max_accounts`` accounts (LRU), ``max_sources`` clients and ``max_devices`` devices per account;
-eviction prefers entries that are not blocking (a flood of fresh usernames cannot flush a block).
-Multi-instance deployments need a shared store (docs/handoff/auth-round2.md).
+Recovery codes are outside the account-wide counter (review round 3, B3-3)
+--------------------------------------------------------------------------
+An attempt whose credential has the *form of a recovery code* (:func:`paycheck.auth.recovery.canonical_code`) is
+neither refused by nor counted in the account-wide counter - only per client. Otherwise anyone who knows a
+username could keep that counter blocked for the code's whole life (20 wrong guesses from four networks, then one
+per block), and the user an administrator has just reset - who has no trusted device left - could never redeem
+the code. Nothing is given away: a code has 100 bits of entropy (per-client limits are far more than enough), and
+the password policy refuses new passwords of that form, so no other credential can be guessed through this path.
+The decision depends on the *submitted* text alone - never on the account - so it is the same for real, unknown
+and reset accounts (no oracle).
+
+Memory (review round 3)
+-----------------------
+Hard ceilings, none of which an anonymous client can raise: ``max_accounts`` account entries (50,000; least
+recently used first, sparing blocking entries), ``max_sources`` clients (32) and ``max_devices`` devices (16) per
+account, and ``max_source_counters`` client counters over all accounts (65,536) - beyond that a new client gets no
+counter of its own and is counted in the account-wide counter alone (code-shaped attempts: not at all). A
+**refused attempt allocates nothing** - blocks are looked up before any entry is created - and an attempt that
+never ran gives its entries back. With every ceiling reached the throttle holds about 31 MiB (measured in
+tests/security/test_lockout_policy.py; about 45 MiB if every counter also carries a block) - a few per cent of the
+container, where the earlier ceilings allowed about 2.8 GiB. Entries nobody has touched for a whole ``cap`` are
+swept, a few at a time, whenever room is needed. Multi-instance deployments need a shared store
+(docs/handoff/auth-round2.md).
+
+Refusals in the audit trail (review round 3)
+--------------------------------------------
+A refused attempt costs no Argon2 work, so writing an audit event for each would hand anonymous clients a cheap
+write amplifier on the hash-chained log. Refusals are counted per account and :meth:`LoginThrottle.reserve` asks
+for an event (``LoginReservation.report_refused`` > 0) at most once per account per ``report_interval`` (60 s) -
+the first refusal at once, later ones summed into the next event - and at most ``max_reports`` (30) times per
+interval over all accounts. Refusals not yet reported are added to the event of the next attempt that does run
+(``refused_before``), so the totals stay honest.
 """
 
 from __future__ import annotations
@@ -55,7 +84,7 @@ import hmac
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -70,6 +99,7 @@ SCOPE_SOURCE = "source"  # (account, client address or /64)
 SCOPE_ACCOUNT = "account"  # account-wide, untrusted clients
 SCOPE_DEVICE = "device"  # (account, trusted device)
 _EVICTION_SCAN = 64
+_SWEEP_ACCOUNTS = 16
 
 
 class LoginThrottled(AccountLocked, RateLimitExceeded):
@@ -162,7 +192,7 @@ class AccountLockout:
 
 
 # ============================================================================================ anonymous (memory)
-@dataclass
+@dataclass(slots=True)
 class _Counter:
     failures: int = 0
     blocked_until: datetime | None = None
@@ -175,18 +205,34 @@ class _Counter:
         anchors = [moment for moment in (self.touched, self.blocked_until) if moment is not None]
         return bool(anchors) and max(anchors) + cap <= now
 
+    def idle(self) -> bool:
+        return self.failures == 0 and self.blocked_until is None
 
-@dataclass
+    def reset(self) -> None:
+        self.failures, self.blocked_until, self.touched = 0, None, None
+
+
 class _Account:
-    untrusted: _Counter = field(default_factory=_Counter)
-    sources: OrderedDict[str, _Counter] = field(default_factory=OrderedDict)
-    devices: OrderedDict[str, _Counter] = field(default_factory=OrderedDict)
+    """One submitted username: the account-wide counter, its per-client and per-device counters (plain dicts in
+    least-recently-used order) and the refusals not yet written to the audit trail."""
+
+    __slots__ = ("devices", "reported_at", "sources", "unreported", "untrusted")
+
+    def __init__(self) -> None:
+        self.untrusted = _Counter()
+        self.sources: dict[str, _Counter] = {}
+        self.devices: dict[str, _Counter] = {}
+        self.unreported = 0  # refusals since the last audit event about this account
+        self.reported_at: datetime | None = None
 
     def counters(self) -> list[_Counter]:
         return [self.untrusted, *self.sources.values(), *self.devices.values()]
 
     def blocking(self, now: datetime) -> bool:
         return any(counter.blocking(now) for counter in self.counters())
+
+    def empty(self) -> bool:
+        return not self.sources and not self.devices and self.untrusted.idle() and not self.unreported
 
 
 @dataclass(frozen=True)
@@ -206,6 +252,8 @@ class LoginReservation:
     retry_after_seconds: int = 0  # refused: seconds until the earliest moment an attempt is possible again
     blocked_scope: str | None = None  # refused: the scope that blocks
     placed: tuple[_Placed, ...] = ()
+    report_refused: int = 0  # refused: > 0 = write one audit event now, standing for this many refusals
+    refused_before: int = 0  # allowed: earlier refusals for this account that no audit event has covered yet
 
     def failures(self, scope: str) -> int:
         return next((p.failures for p in self.placed if p.scope == scope), 0)
@@ -229,18 +277,30 @@ class LoginThrottle:
         source: BackoffPolicy,
         account: BackoffPolicy,
         max_accounts: int = 50_000,
-        max_sources: int = 256,
-        max_devices: int = 64,
+        max_sources: int = 32,
+        max_devices: int = 16,
+        max_source_counters: int = 65_536,
+        report_interval: timedelta = timedelta(seconds=60),
+        max_reports: int = 30,
     ) -> None:
         if len(key) < 32:
             raise ValueError("the login throttle key must be at least 32 bytes")
+        if min(max_accounts, max_sources, max_devices, max_source_counters, max_reports) < 1 \
+                or report_interval <= timedelta(0):
+            raise ValueError("invalid login throttle limits")
         self._key = key
         self.source_policy = source
         self.account_policy = account
         self.max_accounts = max_accounts
         self.max_sources = max_sources
         self.max_devices = max_devices
+        self.max_source_counters = max_source_counters
+        self.report_interval = report_interval
+        self.max_reports = max_reports
         self._accounts: OrderedDict[str, _Account] = OrderedDict()
+        self._source_counters = 0  # over all accounts
+        self._report_window: datetime | None = None
+        self._reports_in_window = 0
         self._lock = threading.Lock()
 
     def account_key(self, username: str) -> str:
@@ -250,29 +310,48 @@ class LoginThrottle:
         return digest.hexdigest()[:32]
 
     # ------------------------------------------------------------------ reservation
-    def reserve(self, account_key: str, *, source: str, device: str | None, now: datetime) -> LoginReservation:
+    def reserve(self, account_key: str, *, source: str, device: str | None, now: datetime,
+                code_shaped: bool = False) -> LoginReservation:
+        """Reserve one attempt. ``code_shaped``: the submitted credential has the form of a recovery code - the
+        account-wide counter neither refuses nor counts it (module docstring, B3-3).
+
+        A refusal is decided on existing entries only and allocates nothing."""
         trusted = device is not None
         with self._lock:
-            account = self._account(account_key, now)
-            scopes = self._scopes(account, source=source, device=device, now=now)
-            for _, _, policy, counter in scopes:
-                if counter.stale(now, policy.cap):
-                    counter.failures, counter.blocked_until, counter.touched = 0, None, None
-            blocking = [(counter.blocked_until, scope) for scope, _, _, counter in scopes
-                        if counter.blocked_until is not None and counter.blocked_until > now]
-            if blocking:
-                until, scope = max(blocking)
-                seconds = max(1, math.ceil((until - now).total_seconds()))
-                return LoginReservation(False, account_key, trusted, seconds, scope)
-            placed = []
-            for scope, key, policy, counter in scopes:
-                previous = counter.blocked_until
-                counter.failures += 1
-                block = policy.block_for(counter.failures)
-                counter.blocked_until = now + block if block is not None else None
-                counter.touched = now
-                placed.append(_Placed(scope, key, previous, counter.blocked_until, counter.failures))
-            return LoginReservation(True, account_key, trusted, placed=tuple(placed))
+            account = self._accounts.get(account_key)
+            refused_before = 0
+            if account is not None:
+                self._accounts.move_to_end(account_key)
+                self._expire(account, now)
+                blocking: list[tuple[datetime, str]] = []
+                if device is not None:
+                    self._note_block(blocking, account.devices.get(device), SCOPE_DEVICE, now)
+                else:
+                    if not code_shaped:
+                        self._note_block(blocking, account.untrusted, SCOPE_ACCOUNT, now)
+                    self._note_block(blocking, account.sources.get(source), SCOPE_SOURCE, now)
+                if blocking:
+                    until, scope = max(blocking)
+                    seconds = max(1, math.ceil((until - now).total_seconds()))
+                    return LoginReservation(False, account_key, trusted, seconds, scope,
+                                            report_refused=self._count_refusal(account, now))
+                refused_before, account.unreported = account.unreported, 0
+            else:
+                account = self._new_account(account_key, now)
+            placed: list[_Placed] = []
+            if device is not None:
+                counter = self._child(account, account.devices, device, self.max_devices, now, counted=False)
+                if counter is not None:
+                    placed.append(self._count(SCOPE_DEVICE, device, self.source_policy, counter, now))
+            else:
+                counter = self._child(account, account.sources, source, self.max_sources, now, counted=True)
+                if counter is not None:
+                    placed.append(self._count(SCOPE_SOURCE, source, self.source_policy, counter, now))
+                if not code_shaped:
+                    placed.append(self._count(SCOPE_ACCOUNT, "", self.account_policy, account.untrusted, now))
+            if not placed:  # code-shaped, and no room for a client counter: nothing is kept for this attempt
+                self._discard_if_empty(account_key, account)
+            return LoginReservation(True, account_key, trusted, placed=tuple(placed), refused_before=refused_before)
 
     def succeeded(self, reservation: LoginReservation) -> None:
         """The attempt was right: clear its client / device counter; take back only its own reservation from the
@@ -285,24 +364,36 @@ class LoginThrottle:
                 return
             for placed in reservation.placed:
                 if placed.scope == SCOPE_SOURCE:
-                    account.sources.pop(placed.key, None)
+                    self._drop_source(account, placed.key)
                 elif placed.scope == SCOPE_DEVICE:
                     account.devices.pop(placed.key, None)
                 else:
                     self._undo(account.untrusted, placed)
+            self._discard_if_empty(reservation.account_key, account)
 
     def release(self, reservation: LoginReservation) -> None:
-        """Take back a reservation whose attempt never ran (``503`` from the Argon2 gate)."""
+        """Take back a reservation whose attempt never ran (``503`` from the Argon2 gate): its counts, and the
+        entries it leaves empty - an attempt that never happened keeps no memory."""
         if not reservation.allowed:
             return
         with self._lock:
             account = self._accounts.get(reservation.account_key)
             if account is None:
                 return
+            account.unreported += reservation.refused_before  # its audit event will not be written either
             for placed in reservation.placed:
                 counter = self._existing(account, placed)
-                if counter is not None:
-                    self._undo(counter, placed)
+                if counter is None:
+                    continue
+                self._undo(counter, placed)
+                if counter.idle():
+                    if placed.scope == SCOPE_SOURCE:
+                        self._drop_source(account, placed.key)
+                    elif placed.scope == SCOPE_DEVICE:
+                        account.devices.pop(placed.key, None)
+                    else:
+                        counter.reset()
+            self._discard_if_empty(reservation.account_key, account)
 
     # ------------------------------------------------------------------ administration / views
     def blocked_until(self, account_key: str, now: datetime) -> datetime | None:
@@ -318,55 +409,121 @@ class LoginThrottle:
         """Drop every counter of the account (administrator unlock); returns how many counters were dropped."""
         with self._lock:
             account = self._accounts.pop(account_key, None)
-            return 0 if account is None else len(account.counters())
+            if account is None:
+                return 0
+            self._source_counters -= len(account.sources)
+            return len(account.counters())
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._accounts)
 
+    @property
+    def source_counters(self) -> int:
+        """Client counters over all accounts (bounded by ``max_source_counters``)."""
+        with self._lock:
+            return self._source_counters
+
     # ------------------------------------------------------------------ internals (lock held)
-    def _account(self, account_key: str, now: datetime) -> _Account:
-        account = self._accounts.get(account_key)
-        if account is None:
-            account = _Account()
-            self._evict(self._accounts, self.max_accounts - 1, lambda a: a.blocking(now))
-            self._accounts[account_key] = account
-        else:
-            self._accounts.move_to_end(account_key)
-        return account
-
-    def _scopes(
-        self, account: _Account, *, source: str, device: str | None, now: datetime
-    ) -> list[tuple[str, str, BackoffPolicy, _Counter]]:
-        if device is not None:
-            return [(SCOPE_DEVICE, device, self.source_policy, self._child(account.devices, device, self.max_devices, now))]
-        return [
-            (SCOPE_SOURCE, source, self.source_policy, self._child(account.sources, source, self.max_sources, now)),
-            (SCOPE_ACCOUNT, "", self.account_policy, account.untrusted),
-        ]
-
-    def _child(self, table: OrderedDict[str, _Counter], key: str, limit: int, now: datetime) -> _Counter:
-        counter = table.get(key)
-        if counter is None:
-            counter = _Counter()
-            self._evict(table, limit - 1, lambda c: c.blocking(now))
-            table[key] = counter
-        else:
-            table.move_to_end(key)
-        return counter
+    @staticmethod
+    def _note_block(blocking: list[tuple[datetime, str]], counter: _Counter | None, scope: str, now: datetime) -> None:
+        if counter is not None and counter.blocked_until is not None and counter.blocked_until > now:
+            blocking.append((counter.blocked_until, scope))
 
     @staticmethod
-    def _evict(table: OrderedDict[str, Any], keep: int, is_blocking: Any) -> None:
-        """Shrink ``table`` to ``keep`` entries, least recently used first, sparing blocking entries if possible."""
-        while len(table) > max(keep, 0):
+    def _count(scope: str, key: str, policy: BackoffPolicy, counter: _Counter, now: datetime) -> _Placed:
+        """Count the attempt as a failure and place the block that failure would start (provisional)."""
+        previous = counter.blocked_until
+        counter.failures += 1
+        block = policy.block_for(counter.failures)
+        counter.blocked_until = now + block if block is not None else None
+        counter.touched = now
+        return _Placed(scope, key, previous, counter.blocked_until, counter.failures)
+
+    def _count_refusal(self, account: _Account, now: datetime) -> int:
+        """Count a refusal; the number of refusals an audit event should stand for now (0: write nothing)."""
+        account.unreported += 1
+        if account.reported_at is not None and timedelta(0) <= now - account.reported_at < self.report_interval:
+            return 0
+        if (self._report_window is None
+                or not timedelta(0) <= now - self._report_window < self.report_interval):
+            self._report_window, self._reports_in_window = now, 0
+        if self._reports_in_window >= self.max_reports:
+            return 0
+        self._reports_in_window += 1
+        count, account.unreported = account.unreported, 0
+        account.reported_at = now
+        return count
+
+    def _expire(self, account: _Account, now: datetime) -> None:
+        """Forget what has been quiet for a whole ``cap``."""
+        if account.untrusted.stale(now, self.account_policy.cap):
+            account.untrusted.reset()
+        for key in [key for key, counter in account.sources.items() if counter.stale(now, self.source_policy.cap)]:
+            self._drop_source(account, key)
+        for key in [key for key, counter in account.devices.items() if counter.stale(now, self.source_policy.cap)]:
+            del account.devices[key]
+
+    def _new_account(self, account_key: str, now: datetime) -> _Account:
+        self._sweep(now)
+        while len(self._accounts) >= self.max_accounts:
             victim = None
-            for index, (key, value) in enumerate(table.items()):
+            for index, (key, value) in enumerate(self._accounts.items()):
                 if index >= _EVICTION_SCAN:
                     break
-                if not is_blocking(value):
+                if not value.blocking(now):
                     victim = key
                     break
-            table.pop(victim if victim is not None else next(iter(table)))
+            if victim is None:
+                victim = next(iter(self._accounts))
+            self._source_counters -= len(self._accounts.pop(victim).sources)
+        account = _Account()
+        self._accounts[account_key] = account
+        return account
+
+    def _sweep(self, now: datetime, keep: _Account | None = None) -> None:
+        """Drop the least recently used accounts while everything they hold has gone stale (a bounded step that
+        returns the memory of a past flood without a timer). ``keep``: the account being served, never dropped."""
+        for _ in range(_SWEEP_ACCOUNTS):
+            if not self._accounts:
+                return
+            key = next(iter(self._accounts))
+            account = self._accounts[key]
+            if account is keep:
+                return
+            self._expire(account, now)
+            if account.sources or account.devices or not account.untrusted.idle():
+                return
+            del self._accounts[key]
+
+    def _child(self, account: _Account, table: dict[str, _Counter], key: str, limit: int, now: datetime, *,
+               counted: bool) -> _Counter | None:
+        """The counter for ``key``, moved to the most-recently-used end; created if there is room. ``counted``
+        tables (clients) share ``max_source_counters``: at that ceiling no new counter is made (``None``)."""
+        counter = table.pop(key, None)
+        if counter is None:
+            if counted and len(table) < limit and self._source_counters >= self.max_source_counters:
+                self._sweep(now, keep=account)
+                if self._source_counters >= self.max_source_counters:
+                    return None
+            while len(table) >= limit:  # least recently used first, sparing blocking counters if possible
+                victim = next((k for k, c in table.items() if not c.blocking(now)), None)
+                del table[victim if victim is not None else next(iter(table))]
+                if counted:
+                    self._source_counters -= 1
+            counter = _Counter()
+            if counted:
+                self._source_counters += 1
+        table[key] = counter
+        return counter
+
+    def _drop_source(self, account: _Account, key: str) -> None:
+        if account.sources.pop(key, None) is not None:
+            self._source_counters -= 1
+
+    def _discard_if_empty(self, account_key: str, account: _Account) -> None:
+        if account.empty() and self._accounts.get(account_key) is account:
+            del self._accounts[account_key]
 
     @staticmethod
     def _existing(account: _Account, placed: _Placed) -> _Counter | None:

@@ -4,10 +4,11 @@
  * still render verbatim at run time; these tests make sure that is the exception, not the norm.
  */
 import { describe, expect, it } from 'vitest';
-import { AUDIT_ACTION_LABELS, DOCUMENT_FLAG_LABELS, VISUAL_MISMATCH_FLAGS } from '../../src/lib/labels';
+import { AUDIT_ACTION_LABELS, DOCUMENT_FLAG_LABELS, SECURITY_NOTICE_TEXT, VISUAL_MISMATCH_FLAGS } from '../../src/lib/labels';
 import { pythonFiles, readPython } from './python-source';
 
 const contracts = readPython('paycheck/contracts.py');
+const notifications = readPython('paycheck/auth/notifications.py');
 
 function quoted(text: string): string[] {
   return [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? '');
@@ -36,5 +37,17 @@ describe.skipIf(contracts === null)('server vocabularies ↔ src/lib/labels.ts',
     );
     expect(actions.size, 'no audit actions found under paycheck/').toBeGreaterThan(10);
     expect([...actions].filter((action) => !(action in AUDIT_ACTION_LABELS)).sort()).toEqual([]);
+  });
+});
+
+describe.skipIf(notifications === null)('security notices ↔ src/lib/labels.ts', () => {
+  it('every NOTICE_ACTIONS entry has a sentence for the account holder, and no sentence is stale', () => {
+    const block = /^NOTICE_ACTIONS[^=]*= \(([^)]*)\)/m.exec(notifications ?? '')?.[1];
+    expect(block, 'NOTICE_ACTIONS not found in paycheck/auth/notifications.py').toBeDefined();
+    const actions = quoted(block ?? '');
+    expect(actions.length).toBeGreaterThan(5);
+    expect(Object.keys(SECURITY_NOTICE_TEXT).sort()).toEqual([...actions].sort());
+    // Each is also an audit action with a label (the Account page links notices to the audit vocabulary).
+    expect(actions.filter((action) => !(action in AUDIT_ACTION_LABELS))).toEqual([]);
   });
 });

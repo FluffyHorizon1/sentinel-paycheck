@@ -8,6 +8,7 @@ import { usePageTitle } from '../../lib/hooks';
 import { ROLE_LABELS } from '../../lib/labels';
 import type { ThemeChoice } from '../../lib/preferences';
 import { PasswordChangeForm } from './PasswordChangeForm';
+import { SecurityEventsSection } from './SecurityNotices';
 
 function PasswordChange() {
   const [done, setDone] = useState(false);
@@ -70,6 +71,7 @@ export function AccountPage() {
           }}
         />
       </Section>
+      <SecurityEventsSection />
       <Section title="Change password" id="account-password">
         <PasswordChange />
       </Section>

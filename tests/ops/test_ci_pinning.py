@@ -1,0 +1,76 @@
+"""CI supply chain: third-party actions are pinned to commit SHAs and scanner images to digests.
+
+Security review stream B (INFO, rounds 2 and 3): every ``uses:`` referenced a mutable version tag. Whoever controls
+an action's repository can move a tag (tj-actions/changed-files, CVE-2025-30066); a commit SHA cannot be moved.
+These checks are textual on purpose - they must hold for every workflow file, including ones added later.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.security
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+
+USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>\S+)(?:\s+#\s*(?P<comment>.+))?\s*$")
+PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+VERSION_COMMENT = re.compile(r"^v\d+\.\d+\.\d+$")
+DIGEST = re.compile(r"^[a-z0-9./_-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+
+
+def test_there_is_a_workflow_to_check():
+    assert WORKFLOWS, "no workflow files found"
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_every_action_is_pinned_to_a_commit_sha_with_its_version_as_a_comment(workflow: Path):
+    references = []
+    for number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), start=1):
+        if line.lstrip().startswith("#"):
+            continue
+        match = USES.match(line)
+        if match is None:
+            continue
+        ref, comment = match.group("ref"), match.group("comment")
+        if ref.startswith("./"):  # a local action lives in this repository and is reviewed with it
+            continue
+        references.append(ref)
+        assert PINNED.match(ref), f"{workflow.name}:{number}: {ref} is not pinned to a 40-character commit SHA"
+        assert comment and VERSION_COMMENT.match(comment.strip()), (
+            f"{workflow.name}:{number}: keep the release tag as a comment (# vX.Y.Z) so reviewers and Dependabot "
+            f"can see which release the SHA is"
+        )
+    assert references, f"{workflow.name} uses no actions - is the pattern still matching?"
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_scanner_images_are_pinned_by_digest(workflow: Path):
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    images = {key: value for key, value in (document.get("env") or {}).items() if key.endswith("_IMAGE")}
+    for key, value in images.items():
+        assert DIGEST.match(value), f"{workflow.name}: {key}={value} must be <image>:<tag>@sha256:<digest>"
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
+def test_the_workflow_token_is_read_only_and_there_is_no_privileged_trigger(workflow: Path):
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    triggers = document.get("on", document.get(True))  # YAML 1.1 parses the bare key `on` as boolean True
+    assert triggers is not None
+    names = set(triggers) if isinstance(triggers, dict) else set(triggers if isinstance(triggers, list) else [triggers])
+    assert "pull_request_target" not in names and "workflow_run" not in names
+    permissions = document.get("permissions")
+    assert permissions is not None, "declare top-level permissions (default tokens can be read-write)"
+    if isinstance(permissions, dict):
+        assert all(level in {"read", "none"} for level in permissions.values()), permissions
+    else:
+        assert permissions in {"read-all", {}}, permissions
+    for name, job in document["jobs"].items():
+        job_permissions = job.get("permissions")
+        if isinstance(job_permissions, dict):
+            assert all(level in {"read", "none"} for level in job_permissions.values()), (name, job_permissions)

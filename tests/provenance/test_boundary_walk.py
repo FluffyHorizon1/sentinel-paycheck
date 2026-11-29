@@ -109,6 +109,7 @@ class TestWalk:
         boundary = find_boundary(headers, (BOUNDARY,), (MAILSTORE,))
         assert boundary.hop is not None and boundary.hop.client_ip == ipaddress.ip_address("203.0.113.66")
         assert (boundary.trusted_index, boundary.internal_hops, boundary.skipped_internal) == (2, 1, 1)
+        assert boundary.anomaly == f"boundary reached through 1 re-injection hop(s) by {BOUNDARY} (client 127.0.0.1)"
 
     def test_host_lists_are_normalised(self) -> None:
         headers = trace(("10.0.0.2", MAILSTORE), ("203.0.113.66", BOUNDARY))
@@ -121,6 +122,57 @@ class TestWalk:
         assert boundary.hop is None and boundary.anomaly == "no boundary MTA Received field below 25 internal_mta_hosts field(s)"
 
 
+class TestReinjection:
+    """Round 3, finding B3-2: an internal-looking boundary client is not a licence to trust the field below."""
+
+    def test_snat_address_means_no_boundary(self) -> None:
+        # behind a source-NAT load balancer the MX records 10.20.30.40 for every sender; the field below is forged
+        boundary = find_boundary(trace(("10.20.30.40", BOUNDARY), ("192.0.2.10", BOUNDARY)), (BOUNDARY,))
+        assert boundary.hop is None and boundary.trusted_index is None and boundary.internal_hops == 0
+        assert boundary.anomaly is not None and boundary.anomaly.startswith(
+            f"boundary Received field by {BOUNDARY} records the internal client 10.20.30.40, which is not in reinjection_clients"
+        )
+        assert "PROXY protocol or XCLIENT" in boundary.anomaly
+
+    @pytest.mark.parametrize("client", ["10.20.30.40", "172.16.9.9", "192.168.1.7", "169.254.1.1", "fd00::25", "fe80::1"])
+    def test_every_internal_range_is_refused_by_default(self, client: str) -> None:
+        literal = f"IPv6:{client}" if ":" in client else client
+        assert find_boundary(trace((literal, BOUNDARY), ("192.0.2.10", BOUNDARY)), (BOUNDARY,)).hop is None
+
+    def test_loopback_descends_by_default_and_is_flagged(self) -> None:
+        boundary = find_boundary(trace(("127.0.0.1", BOUNDARY), ("203.0.113.66", BOUNDARY)), (BOUNDARY,))
+        assert boundary.hop is not None and boundary.hop.client_ip == ipaddress.ip_address("203.0.113.66")
+        assert boundary.internal_hops == 1 and boundary.anomaly is not None
+
+    def test_empty_setting_refuses_loopback_too(self) -> None:
+        boundary = find_boundary(trace(("127.0.0.1", BOUNDARY), ("203.0.113.66", BOUNDARY)), (BOUNDARY,), (), ())
+        assert boundary.hop is None and boundary.anomaly is not None and "internal client 127.0.0.1" in boundary.anomaly
+
+    def test_configured_client_descends_only_into_the_same_host(self) -> None:
+        clients = ("127.0.0.0/8", "10.20.30.0/24")
+        same = find_boundary(trace(("10.20.30.40", BOUNDARY), ("203.0.113.66", BOUNDARY)), (BOUNDARY, MX2), (), clients)
+        assert same.hop is not None and same.hop.client_ip == ipaddress.ip_address("203.0.113.66")
+        other = find_boundary(trace(("10.20.30.40", BOUNDARY), ("192.0.2.10", MX2)), (BOUNDARY, MX2), (), clients)
+        assert other.hop is None and other.anomaly is not None and "not by the same host" in other.anomaly  # MX2 is listed
+
+    def test_filter_field_between_reinjection_and_reception_is_passed_when_listed(self) -> None:
+        headers = trace(("127.0.0.1", BOUNDARY), ("127.0.0.1", "localhost"), ("203.0.113.66", BOUNDARY))  # amavis-style
+        boundary = find_boundary(headers, (BOUNDARY,), ("localhost",))
+        assert boundary.hop is not None and boundary.hop.client_ip == ipaddress.ip_address("203.0.113.66")
+        assert (boundary.trusted_index, boundary.internal_hops) == (2, 1)
+        assert find_boundary(headers, (BOUNDARY,)).hop is None  # the filter's own field must be listed
+
+    def test_reinjection_without_a_field_below_and_depth_limit(self) -> None:
+        assert find_boundary(trace(("127.0.0.1", BOUNDARY)), (BOUNDARY,)).hop is None
+        deep = find_boundary(trace(*[("127.0.0.1", BOUNDARY)] * 7, ("203.0.113.66", BOUNDARY)), (BOUNDARY,))
+        assert deep.hop is None and deep.anomaly == f"more than 5 re-injection hops by {BOUNDARY}"
+
+    def test_unusable_setting_entries_are_dropped(self) -> None:
+        headers = trace(("10.20.30.40", BOUNDARY), ("192.0.2.10", BOUNDARY))
+        for entries in (("0.0.0.0/0",), ("::/0",), ("not-a-network",), ("10.20.30.40/33",)):
+            assert find_boundary(headers, (BOUNDARY,), (), entries).hop is None, entries
+
+
 # --------------------------------------------------------------------------------------------- end to end
 
 
@@ -128,8 +180,9 @@ def spoof(**deliver_kwargs: object) -> bytes:
     """The reviewer's PoC: unsigned mail claiming the supplier, sent from the attacker's own server, with a forged
     boundary field below whatever our receiving host writes on top."""
     message = build_message(subject="Invoice ACM-1044")
-    return deliver(message, client_ip="203.0.113.66", helo="attacker.example", rdns="unknown",
-                   mail_from="accounts@acme-supplies.co.uk", below=[FORGED], **deliver_kwargs)  # type: ignore[arg-type]  # fmt: skip
+    kwargs: dict[str, object] = {"client_ip": "203.0.113.66", "helo": "attacker.example", "rdns": "unknown",
+                                 "mail_from": "accounts@acme-supplies.co.uk", "below": [FORGED], **deliver_kwargs}  # fmt: skip
+    return deliver(message, **kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("mode", [{}, STRICT], ids=["uploaded-headers", "arc-required"])
@@ -216,3 +269,40 @@ def test_internal_mta_hosts_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings_from_env().internal_mta_hosts == ()
     monkeypatch.setenv("PAYCHECK_INTERNAL_MTA_HOSTS", f" {MAILSTORE}, {FILTER} ,")
     assert settings_from_env().internal_mta_hosts == (MAILSTORE, FILTER)
+
+
+@pytest.mark.parametrize("mode", [{}, STRICT], ids=["uploaded-headers", "arc-required"])
+def test_b3_2_spoof_through_a_snat_front_end_is_not_authenticated(mode: dict) -> None:
+    """The round-3 PoC: the MX sits behind a source-NAT load balancer, so its genuine field records 10.20.30.40; the
+    walk used to descend into the forged field below and SPF and DMARC passed for the supplier."""
+    report = analyse(spoof(client_ip="10.20.30.40"), resolver(acme_zone(None)), **mode)
+    assert report.spf.result is AuthResult.NONE and report.spf.client_ip is None and report.spf.dns_lookups == 0
+    assert "records the internal client 10.20.30.40" in report.spf.explanation
+    assert report.dmarc.result is AuthResult.FAIL and report.headers.boundary_trust == "absent"
+    assert {R.DMARC_FAIL, R.HEADER_ANOMALY} <= set(report.reason_codes)
+
+
+def test_b3_2_configured_reinjection_is_followed_and_flagged() -> None:
+    key = rsa_key(2048)
+    reinjected = (
+        f"Received: from localhost (localhost [127.0.0.1])\r\n\tby {BOUNDARY} (Postfix) with ESMTP id 4XyZ99xyz\r\n"
+        "\tfor <ap@harbourside-accounts.example>; Tue, 01 Apr 2025 09:30:06 +0100"
+    )
+    raw = deliver(sign(build_message(), key=key), above=[reinjected])
+    report = analyse(raw, resolver(acme_zone(rsa_txt(key))))
+    assert (report.spf.result, report.spf.client_ip, report.dmarc.result) == (AuthResult.PASS, "192.0.2.10", AuthResult.PASS)
+    assert report.headers.anomaly_count == 1 and report.reason_codes == (R.HEADER_ANOMALY,)  # every descent is visible
+    assert "boundary reached through 1 re-injection hop(s)" in report.spf.explanation
+    refused = analyse(raw, resolver(acme_zone(rsa_txt(key))), reinjection_clients=())
+    assert refused.spf.result is AuthResult.NONE and refused.headers.boundary_trust == "absent"
+    assert refused.dmarc.result is AuthResult.PASS  # aligned DKIM does not depend on the boundary
+
+
+def test_reinjection_clients_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAYCHECK_ENV", "test")
+    monkeypatch.delenv("PAYCHECK_REINJECTION_CLIENTS", raising=False)
+    assert settings_from_env().reinjection_clients == ("127.0.0.0/8", "::1/128")
+    monkeypatch.setenv("PAYCHECK_REINJECTION_CLIENTS", "127.0.0.0/8, 10.20.30.5")
+    assert settings_from_env().reinjection_clients == ("127.0.0.0/8", "10.20.30.5")
+    monkeypatch.setenv("PAYCHECK_REINJECTION_CLIENTS", "")
+    assert settings_from_env().reinjection_clients == ()

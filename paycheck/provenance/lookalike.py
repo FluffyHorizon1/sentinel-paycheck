@@ -37,7 +37,12 @@ supplier's key. Steps:
    the prototype of Greek beta, and U+A793 C WITH BAR as the prototype of Greek epsilon. They are the version-1
    curated homoglyphs that UTS #39 maps to such a prototype; keying them on the prototype extends each to its whole
    confusable class (U+025B LATIN SMALL LETTER OPEN E shares Greek epsilon's class, so it folds to ``e`` as epsilon
-   did);
+   did). A second group of 22 keys adds what the Unicode 16.0/17.0 data maps and the pinned 13.0.0 file does not
+   (thorn, wynn and Greek sho as ``p``, eng, Cyrillic dzhe, Armenian ghad and yiwn, Coptic small letters, a few
+   digits; review round 3, B3-8), and a third group of 46 completes it from the official 17.0.0 file (two Coptic
+   letters that render as a hyphen, and letters, digits and symbols first encoded in Unicode 16.0/17.0). With
+   them, wherever the official 17.0.0 data gives a code point a plain-ASCII key, the deployed key is the same -
+   checked over every code point by ``python -m paycheck.provenance.confusables_build compare``;
 4. case folding, NFKD with combining marks removed (diacritic folding - stricter than UTS #39, which keeps marks),
    and removal of ASCII punctuation that a prototype can introduce (U+0491 CYRILLIC GHE WITH UPTURN -> ``r'``;
    never present in an LDH label);
@@ -118,7 +123,58 @@ DOMAIN_PROTOTYPES: dict[int, str] = {
     0x0448: "w",  # CYRILLIC SMALL LETTER SHA              [Cyrillic sha] (Unicode 17.0 data maps it to w as well)
     0x03C9: "w",  # GREEK SMALL LETTER OMEGA               [Greek omega]
     0x03C7: "x",  # GREEK SMALL LETTER CHI                 [Greek chi]
+    # Unicode 16.0/17.0 confusables.txt mappings missing from the pinned 13.0.0 file (round 3, finding B3-8): each key
+    # is its own 13.0.0 prototype, mapped to the ASCII key its 17.0.0 prototype yields (17.0.0 prototype in brackets).
+    # First taken from a third-party transcription of the 17.0.0 file, then verified entry by entry against the
+    # official 17.0.0 file (source and digest: paycheck.provenance.confusables, "Version"): all 22 agree, and none
+    # makes a match the official data would not make.
+    0x00FE: "p",  # LATIN SMALL LETTER THORN               [p]   (class also holds wynn and Greek sho)
+    0x014B: "n",  # LATIN SMALL LETTER ENG                 [n + combining vertical line below]
+    0x045F: "u",  # CYRILLIC SMALL LETTER DZHE             [u + combining vertical line below]
+    0x0572: "n",  # ARMENIAN SMALL LETTER GHAD             [n + combining vertical line below]
+    0x0582: "i",  # ARMENIAN SMALL LETTER YIWN             [i]
+    0x03ED: "o",  # COPTIC SMALL LETTER SHIMA              [o]
+    0x2C83: "b",  # COPTIC SMALL LETTER VIDA               [small capital B]
+    0x2C8F: "h",  # COPTIC SMALL LETTER HATE               [small capital H]
+    0x2C91: "o",  # COPTIC SMALL LETTER THETHE             [o + combining short stroke overlay]
+    0x2C93: "i",  # COPTIC SMALL LETTER IAUDA              [i]
+    0x2C99: "m",  # COPTIC SMALL LETTER MI                 [turned w, the prototype of Cyrillic em]
+    0x2CA1: "n",  # COPTIC SMALL LETTER PI                 [Greek pi]
+    0x2CA7: "t",  # COPTIC SMALL LETTER TAU                [small capital T]
+    0x2CA9: "y",  # COPTIC SMALL LETTER UA                 [y]
+    0x2CCB: "9",  # COPTIC SMALL LETTER DIALECT-P HORI     [9]
+    0x2CCF: "p",  # COPTIC SMALL LETTER OLD COPTIC HA      [p]
+    0x2CD3: "6",  # COPTIC SMALL LETTER OLD COPTIC HEI     [6]
+    0x0969: "3",  # DEVANAGARI DIGIT THREE                 [3] (class also holds Gujarati digit three)
+    0x0D1F: "s",  # MALAYALAM LETTER TTA                   [s]
+    0x1004: "c",  # MYANMAR LETTER NGA                     [c]
+    0x105A: "c",  # MYANMAR LETTER MON NGA                 [c]
+    0x17E0: "o",  # KHMER DIGIT ZERO                       [o]
+    # Completed from the official Unicode 17.0.0 confusables.txt (integration, 2026-11-26): the remaining code points
+    # whose official key is plain ASCII while the pinned 13.0.0 data has no such mapping. Two Coptic letters render as
+    # a hyphen; the rest were first encoded in Unicode 16.0/17.0 (unassigned in Python 3.13's Unicode 15.1 database,
+    # so they reach this table as themselves). Official prototype in brackets.
+    0x2CB3: "-",  # COPTIC SMALL LETTER DIALECT-P ALEF     [hyphen-minus + combining dot above] (and its capital)
+    0x2CBB: "-",  # COPTIC SMALL LETTER DIALECT-P NI       [hyphen-minus] (and its capital)
+    0x11DDA: "l",  # TOLONG SIKI SIGN HECAKA               [l]
+    0x11DE0: "o",  # TOLONG SIKI DIGIT ZERO                [O]
+    0x11DE1: "l",  # TOLONG SIKI DIGIT ONE                 [l]
+    0x16EA6: "n",  # BERIA ERFE CAPITAL LETTER HIRDEABO    [Greek capital pi]
+    0x16EAA: "l",  # BERIA ERFE CAPITAL LETTER LAKKO       [l]
+    0x16EB6: "b",  # BERIA ERFE CAPITAL LETTER UI          [b]
+    0x16EC1: "n",  # BERIA ERFE SMALL LETTER HIRDEABO      [Greek pi]
+    0x16ED1: "b",  # BERIA ERFE SMALL LETTER UI            [tone six]
+    # OUTLINED LATIN CAPITAL LETTER A..Z (U+1CCD6..U+1CCEF) and OUTLINED DIGIT ZERO..NINE (U+1CCF0..U+1CCF9); the
+    # official prototypes are the plain capitals and digits, with I -> l, 0 -> O and 1 -> l as for ASCII.
+    **{0x1CCD6 + index: letter for index, letter in enumerate("abcdefghljklmnopqrstuvwxyz")},
+    **{0x1CCF0 + index: digit for index, digit in enumerate("ol23456789")},
 }
+# The fifteen version-1 keys (module docstring, step 3). The data-version comparison in
+# paycheck.provenance.confusables_build applies only these to another release of confusables.txt, so that what the
+# later groups add is measured against the official data rather than assumed.
+V1_PROTOTYPE_KEYS = frozenset({
+    0x1D00, 0x0299, 0x0185, 0x00DF, 0xA793, 0x029C, 0x0138, 0x028D, 0x03C0, 0x0280, 0x1D1B, 0x03BC, 0x0448, 0x03C9, 0x03C7,
+})  # fmt: skip
 _DROP_PUNCTUATION = {code: None for code in range(0x21, 0x7F) if not chr(code).isalnum() and chr(code) != "-"}
 _MULTI = (("rn", "m"), ("vv", "w"), ("cl", "d"))
 _CLASSES = str.maketrans({"0": "o", "1": "l", "i": "l", "5": "s"})
@@ -154,6 +210,24 @@ _ADJACENT = _keyboard_neighbours()
 _LDH = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
+def skeleton_with(label: str, *, table: Mapping[int, str | None] | None = None,
+                  prototypes: Mapping[int, str] | None = None) -> str:
+    """:func:`skeleton` with another confusables table and/or prototype set (uncached).
+
+    ``table`` is a non-ASCII translation table from :func:`paycheck.provenance.confusables.translation_for`;
+    ``prototypes`` replaces :data:`DOMAIN_PROTOTYPES`. Only the data-version comparison passes either - it must run
+    the very pipeline the product uses, not a copy of it.
+    """
+    folds = DOMAIN_PROTOTYPES if prototypes is None else prototypes
+    text = uts39_skeleton(unicodedata.normalize("NFKC", label).casefold(), map_ascii=False, table=table)
+    text = text.translate(folds)
+    text = unicodedata.normalize("NFKD", text.casefold()).translate(folds)  # e.g. a capital prototype
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).translate(_DROP_PUNCTUATION)
+    for sequence, replacement in _MULTI:
+        text = text.replace(sequence, replacement)
+    return text.translate(_CLASSES)
+
+
 @functools.lru_cache(maxsize=16384)
 def skeleton(label: str) -> str:
     """Confusable comparison key of a (Unicode) label: the UTS #39 skeleton plus the domain-context folds.
@@ -161,13 +235,7 @@ def skeleton(label: str) -> str:
     See the module docstring ("Skeleton"). Depends on ``label`` only through ``uts39_skeleton`` of its NFKC case
     fold, so labels that UTS #39 calls confusable always share a key. Total; linear in ``len(label)``.
     """
-    text = uts39_skeleton(unicodedata.normalize("NFKC", label).casefold(), map_ascii=False)
-    text = text.translate(DOMAIN_PROTOTYPES)
-    text = unicodedata.normalize("NFKD", text.casefold()).translate(DOMAIN_PROTOTYPES)  # e.g. a capital prototype
-    text = "".join(ch for ch in text if not unicodedata.combining(ch)).translate(_DROP_PUNCTUATION)
-    for sequence, replacement in _MULTI:
-        text = text.replace(sequence, replacement)
-    return text.translate(_CLASSES)
+    return skeleton_with(label)
 
 
 def osa_distance(a: str, b: str) -> int:

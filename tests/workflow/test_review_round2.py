@@ -277,9 +277,10 @@ def test_n1_well_formed_forged_callbacks_count_for_nothing_anywhere(workflow, db
 @pytest.mark.parametrize("alteration", ["outcome", "check", "amount", "contact", "performer", "time", "free_text"])
 def test_n1_a_genuine_callback_altered_afterwards_stops_counting(alteration, workflow, db, database, keyring, clerk,
                                                                  clerk2, clerk3, approver, approver2, clock, ledger):
-    # A second, independently verified number on file for the same supplier (proposed by clerk3, verified by approver).
-    other_id = add_verified_number(workflow, ledger.public_id, clerk3, approver, clock, phone="+441632960202",
-                                   label="Finance director")
+    # A second, independently verified number on file for the same supplier (proposed by clerk3, verified by the two
+    # approvers - neither confirms through it below).
+    other_id = add_verified_number(workflow, ledger.public_id, clerk3, (approver, approver2), clock,
+                                   phone="+441632960202", label="Finance director")
     with db.connection() as conn:
         other = repo.contact_by_public_id(conn, other_id)
     invoice_id = _bank_change(workflow, clerk, clock)

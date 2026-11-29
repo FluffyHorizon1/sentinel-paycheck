@@ -45,12 +45,22 @@ Glyphs the model drops are not discarded: they are grouped into words (:attr:`Te
 redaction (:mod:`paycheck.document.regions`, control C32) also covers what was printed but judged hidden - an
 overlay invoice's original bank details, and anything a blind spot above (transparency) actually leaves visible.
 They never reach field extraction. Glyphs entirely outside the visible page are not kept (nothing to redact).
+
+Glyph shapes
+------------
+The text layer reports what a font's ``/ToUnicode`` map (or encoding) *says* a glyph is; the glyph drawn is whatever
+the font program contains - an embedded font can draw "0" for every "A" (review finding R3-2). Visible words drawn
+by a font whose shapes cannot be vouched for (:func:`glyphs_vouched`: anything but a non-embedded standard text font
+with a consistent map) are reported in :attr:`TextLayer.unvouched`, and :mod:`paycheck.document.glyphs` reads them
+back from the rendering. Every font the interpreter loads is examined - also fonts given as direct dictionaries,
+which pdfminer does not cache - and a font *name* is vouched for only if every font of that name is.
 """
 
 from __future__ import annotations
 
 import io
 import time
+import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -91,6 +101,60 @@ class TextLayer:
     page_count: int = 0
     rotated_pages: set[int] = field(default_factory=set)
     concealed: dict[int, tuple[Word, ...]] = field(default_factory=dict)  # page -> words of dropped glyphs
+    # page -> visible words drawn by a font whose glyph shapes cannot be vouched for (see glyphs_vouched): what they
+    # show is read back from the rendering (paycheck.document.glyphs)
+    unvouched: dict[int, tuple[Word, ...]] = field(default_factory=dict)
+
+
+# Text fonts PDFium draws from its own built-in glyphs when the document does not embed them (ISO 32000-1 s9.6.2.2).
+STANDARD_TEXT_FONTS: Final = frozenset({
+    "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+    "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+    "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+})
+
+
+def _embeds_program(spec: Any) -> bool:
+    """Whether a font dictionary's own ``/FontDescriptor`` carries a font program (unknown counts as yes)."""
+    from pdfminer.pdftypes import resolve1
+
+    try:
+        descriptor = resolve1(spec.get("FontDescriptor")) if isinstance(spec, dict) else None
+    except Exception:  # hostile input: what cannot be resolved cannot be vouched for
+        return True
+    if descriptor is None:
+        return False
+    return not isinstance(descriptor, dict) or any(key in descriptor for key in ("FontFile", "FontFile2", "FontFile3"))
+
+
+def glyphs_vouched(font: Any, spec: Any = None) -> bool:
+    """Whether the glyphs ``font`` draws are the characters the text layer reports for them (review finding R3-2).
+
+    True only for a non-embedded standard Type 1 text font: PDFium draws it with its own built-in glyphs, chosen by
+    the glyph names of the font's encoding, and pdfminer reports the characters of those same names - unless a
+    ``/ToUnicode`` map says otherwise, so every entry of one must agree with the encoding. Any embedded font program
+    (its glyph shapes are the document's: a "0" can be drawn for "A"), a Type 3 font (glyphs are content streams), a
+    CID or TrueType font, or a disagreeing ToUnicode map cannot be vouched for.
+
+    Embedding is judged on the document's own font dictionary ``spec``: for a standard name pdfminer replaces the
+    descriptor with its built-in metrics, but PDFium draws the embedded program (a "Helvetica" can carry any glyphs).
+    """
+    if type(font).__name__ != "PDFType1Font" or getattr(font, "basefont", None) not in STANDARD_TEXT_FONTS:
+        return False  # PDFTrueTypeFont subclasses PDFType1Font, so the exact type is checked; the document's own
+        # name is (pdfminer reports "Arial" as "Helvetica", but PDFium substitutes for it by other rules)
+    if spec is None or _embeds_program(spec):
+        return False
+    unicode_map = getattr(font, "unicode_map", None)
+    if unicode_map is None:
+        return True
+    mapping, encoding = getattr(unicode_map, "cid2unichr", None), getattr(font, "cid2unicode", None)
+    if not isinstance(mapping, dict) or not isinstance(encoding, dict):
+        return False
+    return all(
+        isinstance(text, str) and isinstance(encoding.get(cid), str)
+        and unicodedata.normalize("NFKC", text) == unicodedata.normalize("NFKC", encoding[cid])
+        for cid, text in mapping.items()
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -274,12 +338,13 @@ def read_text_layer(data: bytes, *, max_pages: int, deadline: float) -> TextLaye
         # owner-password-only PDFs; documents that need a real password fail and are rejected.
         with pdfplumber.open(io.BytesIO(data), password=None, repair=False) as pdf:
             result.page_count = len(pdf.pages)
+            vouched = _record_fonts(pdf.rsrcmgr)
             for index, page in enumerate(pdf.pages[:max_pages]):
                 if time.monotonic() > deadline:
                     raise BudgetExceeded("text layer")
                 if page.rotation % 360:
                     result.rotated_pages.add(index)
-                result.pages.append(_page_words(page, index, result))
+                result.pages.append(_page_words(page, index, result, vouched))
                 page.close()
     except (PDFPasswordIncorrect, PDFEncryptionError) as exc:
         raise TextLayerError("encrypted", password_required=True) from exc
@@ -292,6 +357,26 @@ def read_text_layer(data: bytes, *, max_pages: int, deadline: float) -> TextLaye
             raise TextLayerError(type(exc).__name__) from exc
         raise
     return result
+
+
+def _record_fonts(rsrcmgr: Any) -> dict[str, bool]:
+    """Font name -> whether every font of that name loaded so far is vouched for (:func:`glyphs_vouched`).
+
+    The interpreter loads each font of a page's (and its Form XObjects') resources through ``get_font``, direct
+    dictionaries included, before any glyph of it is drawn; wrapping that one method of this document's resource
+    manager therefore sees every font, unlike pdfminer's cache of indirect fonts.
+    """
+    vouched: dict[str, bool] = {}
+    load = rsrcmgr.get_font
+
+    def recording(objid: Any, spec: Any) -> Any:
+        font = load(objid, spec)
+        name = str(getattr(font, "fontname", ""))
+        vouched[name] = vouched.get(name, True) and glyphs_vouched(font, spec)
+        return font
+
+    rsrcmgr.get_font = recording
+    return vouched
 
 
 def visible_frame(page: Any) -> Box:
@@ -330,11 +415,16 @@ def _words(chars: list[dict[str, Any]], origin: tuple[float, float], index: int,
     return words
 
 
-def _page_words(page: Any, index: int, result: TextLayer) -> PageText:
+def _page_words(page: Any, index: int, result: TextLayer, vouched: dict[str, bool] | None = None) -> PageText:
     x0, top, x1, bottom = visible_frame(page)
     width, height = x1 - x0, bottom - top
     objects = list(page.iter_layout_objects(page.layout._objs))  # content order, Form XObjects inlined
     verdict = visible_chars(objects, width, height, origin=(x0, top))
+    if vouched is not None:  # the layout above loaded every font of the page
+        drawn = [c for c in verdict.visible[:MAX_CHARS_PER_PAGE] if not vouched.get(str(c.get("fontname", "")), False)]
+        unvouched = _words(drawn, (x0, top), index, result, findings=False) if drawn else []
+        if unvouched:
+            result.unvouched[index] = tuple(unvouched)
     if verdict.hidden or verdict.complex_page:
         result.hidden_text_pages.add(index)
         result.hidden_chars += verdict.hidden

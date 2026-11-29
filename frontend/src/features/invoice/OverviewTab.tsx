@@ -1,5 +1,5 @@
 import { reasonTitle, SEVERITY_RANK } from '../../api/contracts';
-import type { ExtractedFieldView, InvoiceDetail, ReasonView, RiskView } from '../../api/types';
+import type { CallbackView, ExtractedFieldView, InvoiceDetail, ReasonView, RiskView } from '../../api/types';
 import { BandBadge, FlagBadge, SeverityBadge, SignatureBadge } from '../../components/Badges';
 import { ContributionChart } from '../../components/charts/ContributionChart';
 import { ScoreGauge } from '../../components/charts/ScoreGauge';
@@ -7,6 +7,7 @@ import { Alert } from '../../components/Feedback';
 import { DefinitionList, Hash, Section, TableRegion } from '../../components/Misc';
 import { formatDateTime, formatPercent } from '../../lib/format';
 import { CALLBACK_OUTCOME_LABELS, DECISION_LABELS, FIELD_LABELS, SCORER_LABELS } from '../../lib/labels';
+import { notCountedReason, UNCERTIFIED_FINGERPRINT, UNSIGNED_FINGERPRINT, unverifiedCallbacks } from './callbackRules';
 import { displayFieldValue } from './fieldValues';
 import { VisualCheckAlerts, VisualCheckBadge } from './VisualCheck';
 
@@ -110,6 +111,93 @@ function FieldsTable({ fields }: { fields: readonly ExtractedFieldView[] }) {
   );
 }
 
+function CallbackSignature({ callback }: { callback: CallbackView }) {
+  if (!callback.invalidated && !callback.signature_valid && callback.key_fingerprint === UNSIGNED_FINGERPRINT) {
+    return <FlagBadge icon="octagon" label="Not signed" tone="danger" />;
+  }
+  return <SignatureBadge valid={callback.signature_valid} invalidated={callback.invalidated} />;
+}
+
+function CallbackKey({ fingerprint }: { fingerprint: string }) {
+  if (fingerprint === UNSIGNED_FINGERPRINT) return <span className="text-muted">None</span>;
+  if (fingerprint === UNCERTIFIED_FINGERPRINT) return <span className="text-muted">Key not certified</span>;
+  return <Hash value={fingerprint} keep={12} />;
+}
+
+/**
+ * Every call-back is the performer's signed statement, re-verified by the server on every read. A record
+ * whose signature does not verify (or that was never signed) is never counted; it is marked as such and
+ * explained, because it can mean the record was changed after it was signed.
+ */
+function CallbackHistory({ invoice }: { invoice: InvoiceDetail }) {
+  if (invoice.callbacks.length === 0) return <p className="text-muted">No callbacks have been recorded.</p>;
+  const unverified = unverifiedCallbacks(invoice);
+  return (
+    <>
+      {unverified.length > 0 ? (
+        <Alert tone="danger" title={unverified.length === 1 ? 'A callback signature does not verify' : `${String(unverified.length)} callback signatures do not verify`}>
+          <ul>
+            {unverified.map((callback) => (
+              <li key={callback.id}>
+                Not counted: {CALLBACK_OUTCOME_LABELS[callback.outcome]} recorded for {callback.performed_by.display_name},{' '}
+                {formatDateTime(callback.performed_at)} - {notCountedReason(callback)}.
+              </li>
+            ))}
+          </ul>
+          <p>
+            Only a callback whose signature and signed statement verify counts towards the call-backs this invoice needs; any other
+            record cannot support an approval or a payment. A record whose signature does not verify may have been changed after it was
+            signed: report it to the security team.
+          </p>
+        </Alert>
+      ) : null}
+      <TableRegion label="Callbacks">
+        <table className="table table--compact">
+          <caption className="table__caption">Signed callback records (Ed25519), re-verified on every read</caption>
+          <thead>
+            <tr>
+              <th scope="col">Outcome</th>
+              <th scope="col">Made by</th>
+              <th scope="col">When</th>
+              <th scope="col">Number called</th>
+              <th scope="col">Checklist</th>
+              <th scope="col">Signature</th>
+              <th scope="col">Key fingerprint</th>
+            </tr>
+          </thead>
+          <tbody>
+            {invoice.callbacks.map((callback) => {
+              const notCounted = !callback.invalidated && !callback.signature_valid;
+              const checks = Object.values(callback.checks);
+              return (
+                <tr key={callback.id} className={callback.invalidated ? 'row--muted' : notCounted ? 'row--invalid' : undefined}>
+                  <td>{CALLBACK_OUTCOME_LABELS[callback.outcome]}</td>
+                  <td>{callback.performed_by.display_name}</td>
+                  <td>{formatDateTime(callback.performed_at)}</td>
+                  <td>
+                    {callback.contact.label} <span className="mono">({callback.contact.phone_masked})</span>
+                  </td>
+                  <td>
+                    {checks.filter(Boolean).length} of {checks.length} confirmed
+                  </td>
+                  <td>
+                    <CallbackSignature callback={callback} />
+                    {notCounted ? <span className="cell-sub cell-sub--danger">Not counted</span> : null}
+                    {callback.invalidated ? <span className="cell-sub">Invalidated by a later change</span> : null}
+                  </td>
+                  <td>
+                    <CallbackKey fingerprint={callback.key_fingerprint} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableRegion>
+    </>
+  );
+}
+
 export function OverviewTab({ invoice, fields }: { invoice: InvoiceDetail; fields: readonly ExtractedFieldView[] }) {
   const risk = invoice.risk;
   return (
@@ -191,24 +279,7 @@ export function OverviewTab({ invoice, fields }: { invoice: InvoiceDetail; field
       </Section>
 
       <Section title="Callback history" id="overview-callbacks">
-        {invoice.callbacks.length === 0 ? (
-          <p className="text-muted">No callbacks have been recorded.</p>
-        ) : (
-          <ul className="history-list">
-            {invoice.callbacks.map((callback) => (
-              <li key={callback.id} className={callback.invalidated ? 'history-list__item row--muted' : 'history-list__item'}>
-                <p>
-                  <strong>{CALLBACK_OUTCOME_LABELS[callback.outcome]}</strong> by {callback.performed_by.display_name},{' '}
-                  {formatDateTime(callback.performed_at)}, to {callback.contact.label} ({callback.contact.phone_masked})
-                  {callback.invalidated ? ' – invalidated by a later change' : ''}
-                </p>
-                <p className="text-muted">
-                  Checklist: {Object.values(callback.checks).filter(Boolean).length} of {Object.keys(callback.checks).length} confirmed
-                </p>
-              </li>
-            ))}
-          </ul>
-        )}
+        <CallbackHistory invoice={invoice} />
       </Section>
 
       <Section title="Extracted fields" id="overview-fields">

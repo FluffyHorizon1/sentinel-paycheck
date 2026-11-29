@@ -1,29 +1,56 @@
 /**
- * Out-of-band callback record.
+ * Out-of-band callback record, signed by the person who made the call.
  *
  * The control only works if the number dialled comes from the verified supplier ledger. The dialog
- * therefore lists ONLY `callback_contacts` (numbers on file); it never shows - and deliberately does not
- * read - any phone number or email address extracted from the invoice or the email.
+ * therefore lists ONLY numbers on file that are VERIFIED with a verification signature that verifies
+ * (never a pending or retired number); it never shows - and deliberately does not read - any phone number
+ * or email address extracted from the invoice or the email.
  *
  * The numbers arrive masked. To dial, the user reveals them with purpose "callback" (audited and time
  * limited, like bank details); the full numbers are then taken from the reveal response, but shown only
- * for contacts that are already in the on-file list, so nothing else can ever be presented as "on file".
+ * for contacts that are already in the verified on-file list, so nothing else can ever be presented as
+ * "on file".
+ *
+ * Every outcome is a signed attestation (`PAYCHECK-CALLBACK-V1`), so recording needs step-up. As in the
+ * approval dialog, the password and code are copied into the request and wiped from component state BEFORE
+ * it is sent, so they are gone whether it then succeeds or fails; closing the dialog unmounts the fields.
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { SubmitEvent } from 'react';
+import { Link } from 'react-router';
 import { CALLBACK_OUTCOMES } from '../../api/contracts';
 import type { CallbackOutcome } from '../../api/contracts';
 import { api } from '../../api/endpoints';
-import type { CallbackChecklist, CallbackContactView, InvoiceDetail, RevealedContactView } from '../../api/types';
+import type { CallbackChecklist, CallbackContactView, CallbackRequest, InvoiceDetail, RevealedContactView } from '../../api/types';
+import { useSession } from '../../auth/session';
 import { Dialog } from '../../components/Dialog';
 import { Alert, ErrorAlert } from '../../components/Feedback';
 import { Checkbox, ErrorSummary, RadioGroup, TextArea, TextField } from '../../components/Form';
 import type { FormErrorItem } from '../../components/Form';
 import { Icon } from '../../components/Icon';
-import { isConflict } from '../../lib/errors';
+import { EMPTY_STEP_UP, STEP_UP_ERRORS, StepUpFields, validateStepUp } from '../../components/StepUp';
+import type { StepUpErrors, StepUpValues } from '../../components/StepUp';
+import { errorCode, isConflict } from '../../lib/errors';
 import { formatCountdown, formatDateTime, formatMoney } from '../../lib/format';
-import { CALLBACK_OUTCOME_DESCRIPTIONS, CALLBACK_OUTCOME_LABELS, CHECKLIST_KEYS, CHECKLIST_LABELS } from '../../lib/labels';
-import { callbackProgress } from './callbackRules';
+import { useFocusRequest } from '../../lib/hooks';
+import {
+  CALLBACK_OUTCOME_DESCRIPTIONS,
+  CALLBACK_OUTCOME_LABELS,
+  CHECKLIST_KEYS,
+  CHECKLIST_LABELS,
+  CONTACT_SOURCE_LABELS,
+  lookup,
+} from '../../lib/labels';
+import {
+  CALLBACK_BLOCK_MESSAGES,
+  callbackBlocker,
+  callbackProgress,
+  CONFIRMER_RULES,
+  CONTACT_BLOCK_MESSAGES,
+  contactBlocker,
+  dialableContacts,
+  verifiedByText,
+} from './callbackRules';
 import type { RevealController } from './useReveal';
 
 const EMPTY_CHECKLIST: CallbackChecklist = {
@@ -35,7 +62,7 @@ const EMPTY_CHECKLIST: CallbackChecklist = {
   confirmed_amount: false,
 };
 
-type Errors = Partial<Record<'contact' | 'outcome' | 'spokeTo' | 'checklist' | 'notes', string>>;
+type Errors = StepUpErrors & Partial<Record<'contact' | 'outcome' | 'spokeTo' | 'checklist' | 'notes', string>>;
 
 export interface MutationHandlers {
   onUpdated: (invoice: InvoiceDetail, message: string) => void;
@@ -43,14 +70,44 @@ export interface MutationHandlers {
   onClose: () => void;
 }
 
-/** Full numbers by contact id, restricted to contacts that are on file for this invoice's supplier. */
+/** Full numbers by contact id, restricted to dialable (verified) contacts on file for this invoice's supplier. */
 export function dialableNumbers(onFile: readonly CallbackContactView[], revealed: readonly RevealedContactView[]): ReadonlyMap<string, string> {
-  const allowed = new Set(onFile.map((contact) => contact.id));
+  const allowed = new Set(dialableContacts(onFile).map((contact) => contact.id));
   return new Map(revealed.filter((contact) => allowed.has(contact.id) && /^\+[1-9]\d{6,14}$/.test(contact.phone)).map((contact) => [contact.id, contact.phone]));
 }
 
+/** The announcement after recording: the new record's own signature check decides whether it counts. */
+function recordedMessage(updated: InvoiceDetail, outcome: CallbackOutcome, userId: string | undefined): string {
+  const mine = updated.callbacks
+    .filter((callback) => callback.performed_by.id === userId && callback.outcome === outcome && !callback.invalidated)
+    .sort((a, b) => b.performed_at.localeCompare(a.performed_at))[0];
+  if (mine && !mine.signature_valid) {
+    return 'The callback was recorded, but its signature does not verify, so it is not counted. Report this to the security team.';
+  }
+  const progress = outcome === 'CONFIRMED' ? callbackProgress(updated) : null;
+  return `Callback signed and recorded: ${CALLBACK_OUTCOME_LABELS[outcome]}.${progress && !progress.complete ? ` ${progress.text}` : ''}`;
+}
+
+function NoVerifiedNumber({ invoice }: { invoice: InvoiceDetail }) {
+  return (
+    <Alert tone="warning" title="No verified callback number is on file for this supplier">
+      <p>
+        This invoice cannot be verified by phone until a number from an independent source is added to the supplier record and
+        verified by finance approvers who did not add it (two of them, by default).
+      </p>
+      {invoice.supplier ? (
+        <p>
+          <Link to={`/suppliers/${invoice.supplier.id}`}>Go to the call-back numbers of {invoice.supplier.legal_name}</Link>
+        </p>
+      ) : null}
+    </Alert>
+  );
+}
+
 export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose }: { invoice: InvoiceDetail; reveal: RevealController } & MutationHandlers) {
-  const contacts = invoice.callback_contacts;
+  const { user } = useSession();
+  const userId = user?.id;
+  const contacts = dialableContacts(invoice.callback_contacts);
   const revealedForCallback = reveal.revealed?.purpose === 'callback' ? reveal.revealed : null;
   const numbers = revealedForCallback ? dialableNumbers(contacts, revealedForCallback.response.callback_contacts) : null;
   const canReveal = invoice.allowed_actions.includes('reveal');
@@ -61,24 +118,38 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
   const [spokeTo, setSpokeTo] = useState('');
   const [notes, setNotes] = useState('');
   const [checks, setChecks] = useState<CallbackChecklist>(EMPTY_CHECKLIST);
+  const [secrets, setSecrets] = useState<StepUpValues>(EMPTY_STEP_UP);
   const [errors, setErrors] = useState<Errors>({});
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const focusPassword = useFocusRequest(passwordRef);
   const invoicePrintsPhone = invoice.fields.some((field) => field.name === 'phone' && field.value);
   const progress = callbackProgress(invoice);
   const independent = progress && progress.required > 1 && !progress.complete ? progress : null;
+  const noneConfirmable = contacts.length > 0 && contacts.every((contact) => contactBlocker(contact, userId) !== null);
 
   const validate = (): Errors => {
     const next: Errors = {};
-    if (!contactId || !contacts.some((contact) => contact.id === contactId)) next.contact = 'Choose the number on file that you called';
+    const chosen = contacts.find((contact) => contact.id === contactId);
+    if (!chosen) next.contact = 'Choose the verified number on file that you called';
     if (!outcome) next.outcome = 'Choose the outcome of the call';
     const name = spokeTo.trim();
     if (name.length < 1 || name.length > 200) next.spokeTo = 'Enter who you spoke to (or "No answer"), up to 200 characters';
     if (outcome === 'CONFIRMED' && !CHECKLIST_KEYS.every((key) => checks[key])) {
       next.checklist = 'A confirmed callback needs every checklist item ticked. If something was not confirmed, choose "No answer / not verified".';
     }
+    // UX only (the server refuses it too): saves a one-time code on a confirmation that would be refused.
+    const invoiceBlock = outcome === 'CONFIRMED' ? callbackBlocker(invoice, userId) : null;
+    if (invoiceBlock) {
+      next.outcome = `${CALLBACK_BLOCK_MESSAGES[invoiceBlock]} You can still record that nobody answered or that the supplier denied the details.`;
+    }
+    const block = outcome === 'CONFIRMED' && chosen ? contactBlocker(chosen, userId) : null;
+    if (block) {
+      next.contact = `${CONTACT_BLOCK_MESSAGES[block]} Choose another verified number, or ask a colleague who had no part in adding or checking it to make the call.`;
+    }
     if (notes.length > 2000) next.notes = 'Notes must be 2,000 characters or fewer';
-    return next;
+    return { ...next, ...validateStepUp(secrets) };
   };
 
   const submit = async (event: SubmitEvent<HTMLFormElement>) => {
@@ -86,22 +157,31 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
     setFailure(null);
     const next = validate();
     setErrors(next);
+    // Client-side problems send nothing, so the typed secrets are kept (no redundant re-entry, 3.3.7).
     if (Object.keys(next).length > 0 || !contactId || !outcome) return;
+    const body: CallbackRequest = {
+      contact_id: contactId,
+      outcome,
+      spoke_to: spokeTo.trim(),
+      checklist: checks,
+      notes: notes.trim() === '' ? null : notes.trim(),
+      state_version: invoice.state_version,
+      password: secrets.password,
+      totp_code: secrets.totp,
+    };
+    // Clear the secrets now: they must not survive this attempt, whatever its outcome.
+    setSecrets(EMPTY_STEP_UP);
     setBusy(true);
     try {
-      const updated = await api.recordCallback(invoice.id, {
-        contact_id: contactId,
-        outcome,
-        spoke_to: spokeTo.trim(),
-        checklist: checks,
-        notes: notes.trim() === '' ? null : notes.trim(),
-        state_version: invoice.state_version,
-      });
-      const progress = outcome === 'CONFIRMED' ? callbackProgress(updated) : null;
-      onUpdated(updated, `Callback recorded: ${CALLBACK_OUTCOME_LABELS[outcome]}.${progress && !progress.complete ? ` ${progress.text}` : ''}`);
+      const updated = await api.recordCallback(invoice.id, body);
+      onUpdated(updated, recordedMessage(updated, outcome, userId));
     } catch (reason) {
-      if (isConflict(reason)) onConflict();
-      else setFailure(reason);
+      if (isConflict(reason)) {
+        onConflict();
+        return;
+      }
+      setFailure(reason);
+      focusPassword();
     } finally {
       setBusy(false);
     }
@@ -125,12 +205,15 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
   if (errors.spokeTo) summary.push({ fieldId: 'callback-spoke-to', message: errors.spokeTo });
   if (errors.checklist) summary.push({ fieldId: 'callback-check-used_number_on_file', message: errors.checklist });
   if (errors.notes) summary.push({ fieldId: 'callback-notes', message: errors.notes });
+  if (errors.password) summary.push({ fieldId: 'callback-password', message: errors.password });
+  if (errors.totp) summary.push({ fieldId: 'callback-totp', message: errors.totp });
+  const refusedBySod = errorCode(failure) === 'SEPARATION_OF_DUTIES';
 
   return (
     <Dialog title="Record a supplier callback" onClose={onClose} dismissible={!busy} size="large">
       <Alert tone="danger" title="Only call a number on file">
         <p>
-          Use one of the numbers below, taken from the verified supplier record. <strong>Never</strong> use a phone number, email
+          Use one of the verified numbers below, taken from the supplier record. <strong>Never</strong> use a phone number, email
           address or any other contact details printed on the invoice or in the email - even if they look genuine. Fraudsters
           change these so that your verification call reaches them.
         </p>
@@ -140,21 +223,26 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
           </p>
         ) : null}
       </Alert>
-      {independent ? (
+      {contacts.length > 0 ? (
         <p className="callout">
-          <Icon name="user" /> This is independent call-back {Math.min(independent.confirmed + 1, independent.required)} of {independent.required}.{' '}
-          It counts only if you did not upload this invoice and have not already confirmed a call-back for it.
+          <Icon name="user" /> {independent ? `This is independent call-back ${Math.min(independent.confirmed + 1, independent.required)} of ${independent.required}. ` : ''}
+          {CONFIRMER_RULES}
+          {noneConfirmable ? ' You added or verified every verified number on file, so you cannot confirm this call-back yourself - you can still record no answer or a denial.' : ''}
         </p>
       ) : null}
       <ErrorSummary errors={summary} />
-      {failure ? <ErrorAlert error={failure} title="The callback could not be recorded" /> : null}
+      {failure ? (
+        <ErrorAlert
+          error={failure}
+          title={refusedBySod ? 'A colleague must make this call-back' : 'The callback could not be recorded'}
+          overrides={STEP_UP_ERRORS}
+          serverMessageFor={['SEPARATION_OF_DUTIES']}
+        >
+          {refusedBySod ? <p>Nothing was recorded or signed.</p> : null}
+        </ErrorAlert>
+      ) : null}
       {contacts.length === 0 ? (
-        <Alert tone="warning" title="No callback number is on file for this supplier">
-          <p>
-            This invoice cannot be verified by phone until a verified number is added to the supplier record by someone who
-            obtained it independently.
-          </p>
-        </Alert>
+        <NoVerifiedNumber invoice={invoice} />
       ) : (
         <form noValidate className="form" onSubmit={(event) => void submit(event)}>
           {revealFailure ? <ErrorAlert error={revealFailure} title="The numbers could not be shown" /> : null}
@@ -177,16 +265,29 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
           <RadioGroup<string>
             id="callback-contact"
             name="callback-contact"
-            legend="Number on file that you called"
-            options={contacts.map((contact) => ({
-              value: contact.id,
-              label: (
-                <span>
-                  {contact.label} – <span className="mono">{numbers?.get(contact.id) ?? contact.phone_masked}</span>
-                </span>
-              ),
-              hint: `Verified ${formatDateTime(contact.verified_at)}`,
-            }))}
+            legend="Verified number on file that you called"
+            options={contacts.map((contact) => {
+              const block = contactBlocker(contact, userId);
+              return {
+                value: contact.id,
+                label: (
+                  <span>
+                    {contact.label} – <span className="mono">{numbers?.get(contact.id) ?? contact.phone_masked}</span>
+                  </span>
+                ),
+                hint: (
+                  <>
+                    Verified {formatDateTime(contact.verified_at)}
+                    {verifiedByText(contact) ? ` ${verifiedByText(contact)}` : ''} · Source: {lookup(CONTACT_SOURCE_LABELS, contact.source) ?? contact.source}
+                    {block ? (
+                      <span className="choice__note">
+                        <Icon name="info" /> <span>{CONTACT_BLOCK_MESSAGES[block]}</span>
+                      </span>
+                    ) : null}
+                  </>
+                ),
+              };
+            })}
             value={contactId}
             onChange={setContactId}
             error={errors.contact}
@@ -265,10 +366,20 @@ export function CallbackDialog({ invoice, reveal, onUpdated, onConflict, onClose
               setNotes(event.target.value);
             }}
           />
+          <div className="callout">
+            <p className="callout__title">
+              <Icon name="key" /> You are signing this record
+            </p>
+            <p>
+              Recording this callback signs it with your personal key, as your statement of exactly what you did and what the supplier
+              confirmed: the number you called, the outcome and every item you ticked.
+            </p>
+          </div>
+          <StepUpFields idPrefix="callback" values={secrets} onChange={setSecrets} errors={errors} passwordRef={passwordRef} disabled={busy} />
           <div className="button-row">
             <button type="submit" className="button button--primary" disabled={busy}>
-              <Icon name="phone" />
-              <span>{busy ? 'Recording…' : 'Record callback'}</span>
+              <Icon name="signature" />
+              <span>{busy ? 'Signing…' : 'Sign and record callback'}</span>
             </button>
             <button type="button" className="button button--secondary" onClick={onClose} disabled={busy}>
               Cancel

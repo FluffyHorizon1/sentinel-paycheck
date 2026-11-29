@@ -37,11 +37,15 @@ export function Alert({ tone, title, children, live = 'none', className, actions
   );
 }
 
-export function ErrorAlert({ error, title = 'Something went wrong', onRetry, overrides }: {
+export function ErrorAlert({ error, title = 'Something went wrong', onRetry, overrides, serverMessageFor, children }: {
   error: unknown;
   title?: string;
   onRetry?: () => void;
   overrides?: Readonly<Record<string, string>>;
+  /** Error codes whose (specific, PII-free) server message is shown instead of the generic one. */
+  serverMessageFor?: readonly string[];
+  /** Extra guidance shown under the message. */
+  children?: ReactNode;
 }) {
   const reference = errorReference(error);
   return (
@@ -58,7 +62,8 @@ export function ErrorAlert({ error, title = 'Something went wrong', onRetry, ove
         ) : undefined
       }
     >
-      <p>{errorMessage(error, overrides)}</p>
+      <p>{errorMessage(error, overrides, serverMessageFor)}</p>
+      {children}
       {reference ? <p className="text-muted">Reference: <code>{reference}</code></p> : null}
     </Alert>
   );

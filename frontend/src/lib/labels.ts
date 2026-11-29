@@ -14,7 +14,12 @@ import type {
   AllowedAction,
   BoundaryTrust,
   CallbackChecklist,
+  ChainProblemCategory,
   ChainProblemKind,
+  CheckpointAnomalyKind,
+  ContactSource,
+  ContactStatus,
+  ContactViewSource,
   FieldSource,
   MandateField,
   RevealPurpose,
@@ -286,6 +291,52 @@ export const CHAIN_PROBLEM_LABELS: Readonly<Record<ChainProblemKind, string>> = 
   mac_invalid: 'Event was not written by PayCheck (its authentication code is invalid) - likely tampering',
 };
 
+export const CHAIN_PROBLEM_CATEGORY_LABELS: Readonly<Record<ChainProblemCategory, string>> = {
+  structural: 'Structural',
+  authenticity: 'Authenticity',
+};
+
+export const CHAIN_PROBLEM_CATEGORY_DESCRIPTIONS: Readonly<Record<ChainProblemCategory, string>> = {
+  structural:
+    "The hash chain itself was altered, which needs the database's protections switched off. PayCheck refuses to sign new " +
+    'checkpoints until the chain is restored from a backup.',
+  authenticity:
+    'An event or checkpoint record that PayCheck did not write (possible with the application database account alone). ' +
+    'Checkpointing continues: the next signed checkpoint records forged events and raises a security alert.',
+};
+
+/** Kinds of a run of forged or altered events recorded in a version-2 checkpoint. */
+export const CHECKPOINT_ANOMALY_LABELS: Readonly<Record<CheckpointAnomalyKind, string>> = {
+  mac_invalid: 'not written by PayCheck (authentication code invalid)',
+  hash_mismatch: 'altered (contents or index columns do not match)',
+  mixed: 'forged and altered events',
+};
+
+/** Where a call-back number was found. The invoice or e-mail being verified is never a valid source. */
+export const CONTACT_SOURCE_LABELS: Readonly<Record<ContactViewSource, string>> = {
+  SIGNED_CONTRACT: 'Signed contract',
+  OFFICIAL_WEBSITE: "Supplier's official website, looked up separately",
+  PUBLIC_DIRECTORY: 'Public business directory',
+  PRIOR_VERIFIED_CORRESPONDENCE: 'Earlier correspondence that was already verified',
+  OTHER: 'Other independent source (described in the note)',
+  HISTORICAL_IMPORT: 'Imported from the previous supplier ledger',
+};
+
+/** The sources a person may choose (HISTORICAL_IMPORT is set only by the ledger import). */
+export const CONTACT_SOURCE_OPTIONS: readonly ContactSource[] = [
+  'SIGNED_CONTRACT',
+  'OFFICIAL_WEBSITE',
+  'PUBLIC_DIRECTORY',
+  'PRIOR_VERIFIED_CORRESPONDENCE',
+  'OTHER',
+];
+
+export const CONTACT_STATUS_LABELS: Readonly<Record<ContactStatus, string>> = {
+  PENDING_VERIFICATION: 'Awaiting verification',
+  VERIFIED: 'Verified',
+  RETIRED: 'Retired',
+};
+
 export const MANDATE_STATUS_LABELS: Readonly<Record<string, string>> = {
   PROPOSED: 'Proposed - awaiting activation',
   ACTIVE: 'Active',
@@ -304,6 +355,7 @@ export const MANDATE_SOURCE_LABELS: Readonly<Record<string, string>> = {
 export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'auth.login.succeeded': 'Signed in (password)',
   'auth.login.failed': 'Sign-in failed',
+  'auth.recovery_code.redeemed': 'Signed in with an administrator-issued recovery code (now used up)',
   'auth.lockout': 'Account locked after failed sign-ins',
   'auth.mfa.enrolled': 'Enrolled an authenticator',
   'auth.mfa.verified': 'Completed two-step verification',
@@ -336,9 +388,10 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'bank_details.reveal_refused': 'Bank details reveal refused',
   'bank_details.page_revealed': 'Unredacted page preview viewed',
   'bank_details.page_reveal_refused': 'Unredacted page preview refused',
-  'callback.recorded': 'Callback recorded',
+  'callback.recorded': 'Callback signed and recorded',
   // A call-back refused for separation of duties - not the supplier's "denied" outcome (security.callback_denied).
   'callback.denied': 'Call-back blocked: separation of duties',
+  'callback.invalidated': 'Call-back invalidated by a later change',
   'approval.signed': 'Approval signed',
   'approval.invalidated': 'Approval invalidated',
   'approval.denied': 'Approval blocked: separation of duties',
@@ -349,18 +402,48 @@ export const AUDIT_ACTION_LABELS: Readonly<Record<string, string>> = {
   'mandate.rejected': 'Mandate rejected',
   'mandate.activation_denied': 'Mandate activation blocked: separation of duties',
   'supplier.created': 'Supplier created',
+  'supplier.contact.proposed': 'Call-back number proposed',
+  // One event per approver's signed verification; `details.complete` says whether it was the last one needed.
+  'supplier.contact.verified': 'Call-back number verification signed',
+  'supplier.contact.verification_denied': 'Call-back number verification blocked: separation of duties',
+  'supplier.contact.retired': 'Call-back number retired',
   'export.created': 'Payment batch created',
   'export.downloaded': 'Payment batch downloaded',
   'export.download_refused': 'Payment batch download refused',
   'audit.checkpoint.created': 'Audit checkpoint signed',
   'audit.verified': 'Audit chain verified',
+  'audit.witness.rotated': 'Checkpoint witness file rotated',
   'retention.purged': 'Retention purge',
   'ledger.seeded': 'Supplier ledger seeded',
   'ledger.historical_import': 'Historical invoices imported',
   'security.callback_denied': 'Security: supplier denied the change',
+  'security.callback_number_retired': "Security: a supplier's last verified call-back number was retired",
   'security.signature_invalid': 'Security: signature failed verification',
+  'security.audit_event_forged': 'Security: forged or altered audit events recorded by a checkpoint',
   'security.model_rejected': 'Security: model failed verification (rules only)',
 };
+
+/**
+ * What each security notice (`GET /api/auth/notices`, `NOTICE_ACTIONS` in paycheck/auth/notifications.py)
+ * tells the account holder, addressed to them and worded so it is true whoever caused the event. Complete
+ * for the server's list (tests/contract/labels-drift.test.ts); anything else falls back to the audit label.
+ */
+export const SECURITY_NOTICE_TEXT: Readonly<Record<string, string>> = {
+  'admin.mfa.reset': 'An administrator reset your authenticator and replaced your password with a one-time recovery code.',
+  'admin.password.reset': 'An administrator reset your password.',
+  'admin.user.unlocked': 'An administrator lifted the block on signing in to your account.',
+  'admin.role.granted': 'An administrator gave your account a role.',
+  'admin.role.revoked': 'An administrator removed a role from your account.',
+  'auth.recovery_code.redeemed': 'A one-time recovery code was used to sign in to your account.',
+  'auth.password.changed': 'The password of your account was changed.',
+  'auth.mfa.enrolled': 'An authenticator app was set up for your account.',
+  'auth.lockout': 'Your account was temporarily blocked after repeated failed attempts to sign in or to confirm your identity.',
+  'auth.signing_key.revoked': 'Your approval signing key was revoked. You get a new one the next time you sign in with your password.',
+};
+
+export function securityNoticeText(action: string): string {
+  return lookup(SECURITY_NOTICE_TEXT, action) ?? `${auditActionLabel(action)}.`;
+}
 
 export function auditActionLabel(action: string): string {
   return lookup(AUDIT_ACTION_LABELS, action) ?? action;

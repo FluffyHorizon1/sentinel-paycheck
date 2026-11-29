@@ -59,7 +59,9 @@ Key lifecycle (policy)
   aborts the revocation - fail closed). Nothing else may set ``revoked_at``.
 * **Bounded KDF memory** (round 2, B3): wrapping, unwrapping and re-wrapping run inside the process-wide Argon2
   gate (:mod:`paycheck.auth.argon2gate`); KDF parameters read from a stored envelope beyond the ceiling are refused
-  as :class:`IntegrityFailure` instead of being computed.
+  as :class:`IntegrityFailure` instead of being computed. In a request, the unwrap of a sign-off runs inside the
+  reservation its step-up made and kept (round 3, B3-1): a signature never waits for the gate, and is never
+  refused by it, after the TOTP step was consumed.
 
 Limitation (ADR-005): the server sees the password while unwrapping, so a fully compromised application server
 could sign as a user *during* that user's sign-off; FIDO2 transaction confirmation is the production upgrade.
@@ -144,6 +146,18 @@ class ApprovalSigningService:
         if not within_ceiling(self._gate, memory_kib=memory, time_cost=time_cost, parallelism=lanes):
             raise IntegrityFailure(detail="signing-key KDF parameters exceed the permitted ceiling")
         return memory
+
+    def unwrap_cost_kib(self, conn: psycopg.Connection[Any], user_id: int) -> int:
+        """Memory one signature by this user will need - what step-up reserves so that the signature which follows
+        it in the same request never has to ask the gate again (round 3, B3-1). ``0`` when there is nothing to
+        compute: no live key, or stored parameters that :meth:`sign_statement` will refuse anyway."""
+        row = keys_repo.get_active(conn, user_id)
+        if row is None:
+            return 0
+        try:
+            return self._stored_kdf_cost(row)
+        except IntegrityFailure:
+            return 0
 
     # ------------------------------------------------------------------ signing
     def sign_statement(

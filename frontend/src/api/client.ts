@@ -84,6 +84,21 @@ export const DEFAULT_ERRORS: Readonly<Record<number, readonly [string, string]>>
   429: ['RATE_LIMITED', 'Too many requests. Slow down and try again shortly.'],
 };
 
+/**
+ * Statuses that never come from `_HTTP_CODES`, only from the API's request middleware or the edge proxy
+ * (deploy/nginx/nginx.conf), for the rare response that arrives without the JSON error body: a body that did
+ * not arrive in time (`408`; nginx's own 408 page is HTML) and an upload without `Content-Length` (`411`; the
+ * browser always sends one). A `503` without a body stays INTERNAL_ERROR: only the JSON `SERVICE_BUSY` body
+ * says that nothing was attempted. Kept apart from DEFAULT_ERRORS, which must equal `_HTTP_CODES` exactly.
+ */
+export const EDGE_ERRORS: Readonly<Record<number, readonly [string, string]>> = {
+  408: ['REQUEST_TIMEOUT', 'The request body was not received in time.'],
+  411: ['VALIDATION_ERROR', 'The request was not valid.'],
+};
+
+/** Retry-After is bounded at a day: the longest sign-in block (API.md "Sign-in throttling"). */
+export const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
+
 function isErrorResponse(value: unknown): value is ErrorResponse {
   if (typeof value !== 'object' || value === null || !('error' in value)) return false;
   const error: unknown = value.error;
@@ -106,11 +121,11 @@ function parseRetryAfter(response: Response): number | null {
   const raw = response.headers.get('Retry-After');
   if (raw === null) return null;
   const seconds = Number.parseInt(raw, 10);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds, 3600) : null;
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS) : null;
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
-  const [defaultCode, defaultMessage] = DEFAULT_ERRORS[response.status] ??
+  const [defaultCode, defaultMessage] = DEFAULT_ERRORS[response.status] ?? EDGE_ERRORS[response.status] ??
     (response.status >= 500 ? ['INTERNAL_ERROR', 'An internal error occurred.'] : ['HTTP_ERROR', 'The request failed.']);
   let code = defaultCode;
   let message = defaultMessage;

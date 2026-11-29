@@ -85,7 +85,8 @@ class SecurityCore:
                               lifetime=timedelta(days=settings.device_cookie_days))
         credential_ttl = timedelta(hours=settings.temporary_credential_ttl_hours)
         signing = ApprovalSigningService(keyring, settings.signing_key_kdf, clock=clock, gate=gate)
-        step_up = StepUpService(passwords=passwords, totp=totp, lockout=lockout, sessions=sessions, audit=audit, clock=clock)
+        step_up = StepUpService(passwords=passwords, totp=totp, lockout=lockout, sessions=sessions, audit=audit,
+                                clock=clock, signing=signing)
         authenticator = Authenticator(
             database=database, clock=clock, passwords=passwords, totp=totp, sessions=sessions, lockout=lockout,
             throttle=throttle, devices=devices, signing=signing, audit=audit, credential_ttl=credential_ttl,

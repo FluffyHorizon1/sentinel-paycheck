@@ -22,9 +22,13 @@ Mandate activations are exempt: an activation that already happened is judged as
 Registration (:func:`register_revocation_listener`) happens where the workflow context is built
 (:meth:`paycheck.policy.context.WorkflowContext.from_core`). The hook registry is process-wide while a process may
 hold contexts for several databases (the test suite does); one module-level dispatcher is registered once and runs
-the context registered for the revoking connection's database - never a context of another database. A process
-without a workflow context for that database (an administration CLI) leaves the invoices as they are: rule (1) still
-applies to them and stage 2 / export refuse with an alert.
+the context registered for the revoking connection's database - never a context of another database.
+
+The ``paycheck`` CLI revokes keys too (``user reset-password``): every such command builds a context first
+(:meth:`paycheck.cli.CliContext.workflow`, no model loaded; residual R26), so its revocations are handled here exactly
+like the API's. Only a process that uses the security core without any workflow context for that database (a script,
+a test) leaves the invoices as they are, with a warning in the log: rule (1) still applies to them, and stage 2 /
+export refuse with an alert.
 """
 
 from __future__ import annotations

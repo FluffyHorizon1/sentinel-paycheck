@@ -259,9 +259,10 @@ services:
       - proxy_tls_cert
       - proxy_tls_key
     tmpfs:
-      # pid file only (auth round 2, B6): request bodies stay in memory (JSON <= client_body_buffer_size) or are
-      # streamed (uploads), and responses never spill (proxy_max_temp_file_size 0), so no client can fill it.
-      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+      # pid file and the cache of the console's static bundles (proxy_cache_path, max_size=24m; auth round 3).
+      # Nothing a client sends lands here: request bodies stay in memory (JSON <= client_body_buffer_size) or are
+      # streamed (uploads), and API responses never spill (proxy_max_temp_file_size 0).
+      - /tmp:rw,noexec,nosuid,nodev,size=48m,mode=1777
     networks:
       edge: {}
       proxy_net:
@@ -269,8 +270,11 @@ services:
     depends_on:
       api: {condition: service_healthy}
     pids_limit: 64
-    mem_limit: 256m
-    memswap_limit: 256m
+    # Slow readers are absorbed here, not in the API (nginx.conf, "Slow readers"): up to 272k of buffers per stalled
+    # answer, 32 x 1 MiB of page previews and the 48 MiB tmpfs above. 512m holds some 1,400 stalled full-size
+    # answers at once - more than 45 client networks at the per-client connection cap, each with a valid session.
+    mem_limit: 512m
+    memswap_limit: 512m
     cpus: 0.5
     ulimits:
       core: 0

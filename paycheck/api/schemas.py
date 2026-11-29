@@ -242,16 +242,22 @@ class CallbackContactView(Response):
     id: UUIDStr
     label: str
     phone_masked: str
-    # RETIRED once retired; VERIFIED once another user (or the ledger import) signed its verification statement.
+    # RETIRED once retired; VERIFIED once verifications_required distinct approvers other than the proposer (or the
+    # ledger import) signed its verification statement; PENDING_VERIFICATION until then.
     status: Literal["PENDING_VERIFICATION", "VERIFIED", "RETIRED"]
     source: ContactSource | Literal["HISTORICAL_IMPORT"]  # the proposer's stated source
     proposed_by: UserRef | None  # null for a historical import
     proposed_at: datetime
-    verified_by: UserRef | None  # null until verified, and for a historical import (attested by the import key)
-    verified_at: datetime | None  # null until verified
-    # The verification attestation re-verified server-side on every read (false while pending). Only a VERIFIED
+    verified_by: UserRef | None  # the verifier whose signature completed it; null until verified and for an import
+    verified_at: datetime | None  # when it became VERIFIED; null until then
+    # The verification attestations re-verified server-side on every read (false while pending). Only a VERIFIED
     # number whose signature_valid is true can be dialled for a call-back.
     signature_valid: bool
+    # Round 3 (R3-1): every approver who signed a verification of this number, oldest first (empty for an import) -
+    # none of them may verify it again or confirm a call-back through it - and how many distinct ones it needs
+    # (0 for an import).
+    verifiers: list[UserRef]
+    verifications_required: int
 
 
 class CallbackView(Response):

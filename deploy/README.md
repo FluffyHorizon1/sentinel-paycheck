@@ -157,16 +157,44 @@ or crash reports.
 **Proxy (`nginx/nginx.conf`)** - TLS 1.2/1.3 only, ECDHE + AEAD suites (Mozilla "intermediate" without DHE), no
 session tickets, no 0-RTT; on Debian trixie's OpenSSL 3.5 the default key-exchange groups include the hybrid
 post-quantum `X25519MLKEM768`. HSTS; `server_tokens off`; Host allow-list (`421` otherwise: DNS-rebinding and
-Host-header poisoning); method allow-list; `client_max_body_size` 1 MB, raised to 13 MB only on
-`POST /api/invoices` (C40); `limit_req` zones for credential guessing (`/api/auth/login`, password change, MFA
-verification - 6/min), the rest of `/api/auth/`, uploads, step-up endpoints and the whole API (T29, T30);
-`limit_conn`; slow-client timeouts; full request buffering, so the API always receives a complete, length-delimited
-request (slow uploads tie up nginx buffers, not API workers, and there is no chunked/Content-Length ambiguity between
-two HTTP parsers); `proxy_next_upstream off` (a non-idempotent approval is never replayed); FastAPI's `/api/docs`
+Host-header poisoning); method allow-list; `client_max_body_size` 128 KiB - the size of the in-memory body buffer,
+so a JSON body never touches the disk - raised to 13 MB only on `POST /api/invoices` (C40, C90); `limit_req` zones
+for credential guessing (`/api/auth/login`, password change, MFA verification - 6/min), the rest of `/api/auth/`,
+uploads, step-up endpoints and the whole API (T29, T30); `limit_conn`; slow-client timeouts; JSON requests are
+buffered in full, so the API always receives a complete, length-delimited request, while uploads are streamed to the
+API - which authenticates and authorises before it reads a body - with `Content-Length` required and
+`Transfer-Encoding` refused (`411`), so there is no chunked/Content-Length ambiguity between two HTTP parsers;
+`proxy_next_upstream off` (a non-idempotent approval is never replayed); FastAPI's `/api/docs`
 and `/api/openapi.json` blocked at the edge; JSON access log with `escape=json` and no query strings (CWE-117,
 data minimisation). Security headers follow "upstream wins, the edge fills gaps": the API sets them, nginx adds a
 header only to responses that lack it (its own 413/421/429/502 pages), so a header is never duplicated and the
 API's `X-Request-ID` reaches the client unchanged (nginx logs both ids for correlation).
+**Edge changes of security review round 3** (`docs/handoff/auth-round2.md` section 7; T64, T65, C89, C90):
+
+| Setting in `nginx/nginx.conf` or `docker-compose.yml` | Threat it mitigates |
+|---|---|
+| Every `limit_req`/`limit_conn` zone is keyed on `$client_key`: the IPv4 address, or the IPv6 **/64** (a `map` over the textual address) - the same key the API's own limiter uses. The listener is still IPv4-only; the keys matter as soon as an IPv6 listener or a dual-stack front is added | one IPv6 customer owning a /64 would otherwise have 2^64 separate budgets |
+| The step-up zone (10/min) and `limit_conn authconn 2` cover all five step-up routes: approvals, call-backs, mandate activation, call-back-number verification and exports | each step-up holds an Argon2 reservation in the API |
+| Slow readers: `proxy_buffer_size 16k` + `proxy_buffers 8 32k` (272 KiB per connection) hold every JSON answer whole, so the API connection is released at once; responses never spill to temp files (`proxy_max_temp_file_size 0`) | clients that read slowly would otherwise hold the API's 100 connections (uvicorn `--limit-concurrency`) |
+| `location /assets/`: the console's hashed bundles are served from an nginx cache (`proxy_cache_path /tmp/assets-cache`, at most 24 MiB, key = path). Only answers the API itself marks cacheable are stored, so made-up names cannot fill it and nothing under `/api/` can enter it | the only large answers an anonymous client can request reach the API once per file |
+| Page previews (`/api/invoices/{id}/pages/{n}`): about 1 MiB of buffers (`proxy_buffers 16 64k`) and caps of 6 in flight per client (`pageconn`) and 32 overall (`pagesall`) | previews are the answers that regularly exceed the default buffers; stalled ones can hold at most 32 of the API's connections |
+| `limit_conn perip 30` is repeated in every location that declares a limit of its own | nginx inherits `limit_conn` only into locations that declare none: the upload and step-up locations had silently lost the per-client cap |
+| Proxy container: `/tmp` tmpfs 48 MiB (pid file and the bundle cache), `mem_limit` 512 MiB | bounds what stalled answers, previews and the cache can occupy |
+
+The API's matching settings are code defaults that the environment can override (`docs/OPERATIONS.md` section 1):
+`PAYCHECK_ARGON2_ANONYMOUS_SHARE_PERCENT` (50) and `PAYCHECK_ARGON2_ANONYMOUS_MAX_WAITING` (4) - logins without a
+device cookie get at most that share of the Argon2 budget and that many waiting places, and `503` beyond them - and
+one multipart upload in flight per user (fixed; `PAYCHECK_UPLOAD_MAX_CONCURRENT`, 4, per process), accepted only on
+`POST /api/invoices` from a holder of `invoice.upload`.
+
+**Not yet done: this file has never been parsed by nginx.** No nginx binary and no Docker daemon exist in the
+project's environment; `tests/security/test_edge_config.py` and `tests/traceability/test_trace_round2_auth.py` check
+the configuration as text (and execute the `map` regular expressions in Python). Run `nginx -t` in the image - for
+example `docker compose -f deploy/docker-compose.yml run --rm --no-deps --entrypoint nginx proxy -t` (the service
+overrides the image's entrypoint; this command line has itself not been executed here) - and then
+`scripts/compose-smoke.sh` before any release: round 3 added `map` with named captures, `proxy_cache_path` and
+`proxy_cache*`, `proxy_buffers` and `limit_conn_zone $server_name`.
+
 **HSTS on `localhost`:** browsers that honour HSTS for `localhost` will then upgrade `http://localhost:5173`
 (the Vite dev server) too; use `https://127.0.0.1:8443` for the stack (HSTS is never applied to IP literals,
 RFC 6797 §8.1.1) or clear the entry (`chrome://net-internals/#hsts`).

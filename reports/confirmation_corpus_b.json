@@ -236,11 +236,11 @@
     }
   },
   "invoices": 1000,
-  "label": "independent corpus B (seed 20261126), final code, model rf-20261125-f56be3 frozen, native scorer",
+  "label": "Corpus B (seed 20261126), final code d6852c0",
   "latency_ms": {
-    "max": 3438,
-    "median": 705,
-    "p95": 1607
+    "max": 2379,
+    "median": 628,
+    "p95": 1349
   },
   "payment_batches": 79,
   "per_class": {

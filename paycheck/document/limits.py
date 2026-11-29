@@ -56,6 +56,14 @@ REGION_OCR_MAX_PIXELS: Final = 4_200_000  # one region at the OCR resolution (an
 REGION_OCR_MAX_TOTAL_PIXELS: Final = 6_000_000  # every region of a document (~1.5 A4 pages at 200 DPI, ~1.5-2 s of tesseract)
 REGION_OCR_RESERVE_S: Final = 2.0  # worker budget kept for extraction and previews: region OCR never eats into it
 
+# --- glyph shapes against the text layer (review finding R3-2) ------------------------------------------------------
+# paycheck.document.glyphs: lines drawn by fonts whose glyph shapes cannot be vouched for are read back.
+GLYPH_CHECK_DPI: Final = 120  # detection: digits stay digit-shaped (23/24 bank/total digit runs exact on a sample)
+# Lines read per document at that DPI. Measured ~1.4 s of tesseract per MP: a typical invoice page is 0.27 MP (+0.5 s),
+# a dense full-width page 1.04 MP. 0.6 MP covers two invoice pages and keeps the worst case under 2 s end to end;
+# pages beyond it are reported as drawn-content-not-read.
+GLYPH_CHECK_MAX_PIXELS: Final = 600_000
+
 # --- static triage ------------------------------------------------------------------------------------------------
 TRIAGE_MAX_OBJECTS: Final = 10_000
 TRIAGE_MAX_NODES: Final = 400_000  # dictionary/array members visited in the object walk

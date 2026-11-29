@@ -36,8 +36,17 @@ GMT, 718,282 bytes, SHA-256 ``96f2500ec78fd96f11561d4b40237435dfece70303b1db3c09
   always checks the file's SHA-256 and that the generated module equals what the generator derives from it.
 * **Version.** Python 3.13's ``unicodedata`` (NFD) is Unicode 15.1.0, and the verification shows the 13.0.0 data
   is skeleton-equivalent to ICU's 15.1.0 data, so NFD and the mapping are consistent. Unicode 16.0/17.0 revised
-  the data again; for Latin/Greek/Cyrillic/Armenian letters that matters for four code points only (thorn U+00FE,
-  wynn U+01BF and Greek sho U+03F8 -> "p"; Armenian yiwn U+0582 -> "i"), see ``docs/handoff/provenance.md``.
+  the data again (thorn, wynn, eng, Coptic small letters, and letters and symbols first encoded in 16.0/17.0).
+  Until the file is refreshed, every code point for which the 17.0.0 data yields a plain-ASCII key that the pinned
+  data does not is covered by entries of :data:`paycheck.provenance.lookalike.DOMAIN_PROTOTYPES`. Those entries
+  were first taken from a third-party transcription and then **verified against, and completed from, the official
+  Unicode 17.0.0 file** (as shipped in ICU 78.3: github.com/unicode-org/icu, tag ``release-78.3``, commit
+  ``21d1eb0f306e1141c10931e914dfc038c06121da``, ``icu4c/source/data/unidata/confusables.txt``, SHA-256
+  ``091c7f82fc39ef208faf8f94d29c244de99254675e09de163160c810d13ef22a``): with them the comparison
+  ``python -m paycheck.provenance.confusables_build compare --source <that file> --sha256 <its digest>`` reports
+  no look-alike of an ASCII label that the deployed keys miss, over every code point (integration, 2026-11-26).
+  Keys that 17.0.0 changed *between non-ASCII prototypes* (Arabic, Devanagari and others: 217 code points) are not
+  carried over - they matter only for a supplier whose own domain is a non-ASCII IDN.
   To refresh: gzip the official file into ``tests/provenance/data/``, set ``PINNED_SHA256`` in the generator, run
   ``python -m paycheck.provenance.confusables_build generate --source <file>``, and re-run the ICU comparison
   against an ICU built for that Unicode version.
@@ -51,6 +60,7 @@ Cost: two NFD passes and one ``str.translate`` - linear in the input, no regular
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Mapping
 
 from paycheck.provenance import confusables_data
 
@@ -87,15 +97,20 @@ DEFAULT_IGNORABLE_RANGES: tuple[tuple[int, int], ...] = (
 )
 
 
-def _translation() -> dict[int, str | None]:
-    table: dict[int, str | None] = dict(confusables_data.PROTOTYPES)
+def translation_for(prototypes: Mapping[int, str], *, map_ascii: bool = True) -> dict[int, str | None]:
+    """The ``str.translate`` table of a source -> prototype mapping: default-ignorables removed, then prototypes.
+
+    Used for the pinned table below and, by the data-version comparison in
+    :mod:`paycheck.provenance.confusables_build`, for another release of ``confusables.txt``.
+    """
+    table: dict[int, str | None] = dict(prototypes)
     for low, high in DEFAULT_IGNORABLE_RANGES:
         for code in range(low, high + 1):
             table[code] = None  # step 2 precedes step 3: an ignorable is removed, never mapped
-    return table
+    return table if map_ascii else {code: value for code, value in table.items() if code >= 0x80}
 
 
-_TRANSLATION = _translation()
+_TRANSLATION = translation_for(confusables_data.PROTOTYPES)
 _TRANSLATION_NON_ASCII = {code: value for code, value in _TRANSLATION.items() if code >= 0x80}
 # Among ASCII, confusables.txt maps only '"', '%', '0', '1', 'I', '`', 'm' and '|' (checked by the tests).
 ASCII_SOURCES = frozenset(chr(code) for code in _TRANSLATION if code < 0x80)
@@ -112,11 +127,14 @@ def prototype(char: str) -> str:
     return "" if mapped is None else mapped
 
 
-def uts39_skeleton(text: str, *, map_ascii: bool = True) -> str:
+def uts39_skeleton(text: str, *, map_ascii: bool = True, table: Mapping[int, str | None] | None = None) -> str:
     """UTS #39 ``skeleton(text)``: NFD, drop default-ignorables, substitute prototypes, NFD. Total and linear.
 
     ``map_ascii=False`` leaves ASCII code points unmapped (every other step unchanged), for a caller that folds
     ASCII itself - :func:`paycheck.provenance.lookalike.skeleton` keeps version 1's ASCII rules, see there.
+    ``table`` replaces the pinned table with one from :func:`translation_for` (``map_ascii`` is then the
+    caller's business); only the data-version comparison uses it.
     """
-    table = _TRANSLATION if map_ascii else _TRANSLATION_NON_ASCII
+    if table is None:
+        table = _TRANSLATION if map_ascii else _TRANSLATION_NON_ASCII
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).translate(table))

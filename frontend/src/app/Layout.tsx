@@ -5,11 +5,14 @@
  * - On client-side navigation, focus moves to the new page's <h1> so screen-reader and keyboard users
  *   start at the new content, as they would after a full page load (WCAG 2.4.3).
  * - The header is not sticky, so it can never cover the focused element (WCAG 2.4.11).
+ * - Right after a sign-in, the security notices about the account sit at the top of <main>, before the
+ *   page heading (a labelled region, announced once; see features/account/SecurityNotices.tsx).
  */
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { SessionTimeouts } from '../auth/SessionTimeouts';
+import { SignInNotices } from '../features/account/SecurityNotices';
 import { useSession } from '../auth/session';
 import { Icon } from '../components/Icon';
 import { ROLE_LABELS } from '../lib/labels';
@@ -162,6 +165,7 @@ export function Layout({ banner }: { banner?: ReactNode }) {
       </header>
       <SessionTimeouts />
       <main id="main" tabIndex={-1} className="main">
+        <SignInNotices />
         <Outlet />
       </main>
       <Footer />

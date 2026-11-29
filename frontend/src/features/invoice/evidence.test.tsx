@@ -94,6 +94,17 @@ describe('SPF boundary trust (boundary_trust)', () => {
     expect(screen.getByText('Boundary header trust: notarised')).toBeInTheDocument();
   });
 
+  it('a DMARC temporary error (DMARC_TEMPERROR) renders like every other finding: catalogue title, severity in words', () => {
+    render(<EmailTab email={{ ...base, dmarc: 'temperror', findings: ['DMARC_TEMPERROR', 'DMARC_WEAK_POLICY'] }} />);
+    const findings = screen.getAllByRole('listitem');
+    expect(findings.map((item) => item.textContent)).toEqual(['MediumDMARC could not be checked', 'LowWeak DMARC policy']);
+    expect(screen.getByRole('heading', { level: 3, name: 'DMARC could not be checked' })).toBeInTheDocument();
+    expect(screen.queryByText('DMARC_TEMPERROR')).not.toBeInTheDocument();
+    // The DMARC row says what happened in words, not only by colour.
+    const row = screen.getByRole('rowheader', { name: 'DMARC' }).closest('tr');
+    expect(row).toHaveTextContent('Temporary error');
+  });
+
   it('is shown for the seeded lookalike email, which arrived through the sealing gateway', async () => {
     const { user } = renderApp(`/invoices/${IDS.invoices.lookalike}`, { as: 'clerk.amy' });
     await screen.findByRole('heading', { level: 1, name: 'Invoice ACM-1047' });
@@ -138,6 +149,28 @@ describe('reason codes newer than this build', () => {
     await app.user.click(dialog.getByRole('radio', { name: 'Approve' }));
     const box = dialog.getByRole('checkbox', { name: 'I acknowledge: QUANTUM_INVOICE_SIGNAL' });
     expect(box).toHaveAccessibleDescription(/does not describe yet/);
+  });
+});
+
+describe('round 3: call-back number recently changed (CALLBACK_NUMBER_RECENTLY_CHANGED)', () => {
+  it('renders as a critical reason with its catalogue wording, and must be acknowledged at stage 2', async () => {
+    const app = renderApp(`/invoices/${IDS.invoices.stage1}`, { as: 'approver.ben' });
+    const invoice = app.server.db.invoices.find((inv) => inv.id === IDS.invoices.stage1);
+    const code: ReasonCode = 'CALLBACK_NUMBER_RECENTLY_CHANGED';
+    if (invoice?.risk) {
+      invoice.risk.reasons.unshift({ code, title: 'Call-back number recently changed', severity: 'critical', source: 'rule', contribution: 1, detail: '' });
+      invoice.required_acknowledgements = [code, ...invoice.required_acknowledgements];
+    }
+    await screen.findByRole('heading', { level: 1, name: 'Invoice NWL-2288' });
+    const heading = screen.getByRole('heading', { level: 3, name: 'Call-back number recently changed' });
+    expect(heading.closest('li')).toHaveTextContent(/^Critical/);
+
+    await app.user.click(screen.getByRole('button', { name: 'Sign stage 2' }));
+    const dialog = within(await findDialog('Sign this invoice'));
+    await app.user.click(dialog.getByRole('radio', { name: 'Approve' }));
+    const box = dialog.getByRole('checkbox', { name: 'I acknowledge: Call-back number recently changed' });
+    expect(box).toHaveAccessibleDescription(/^The supplier's call-back numbers changed shortly before this change of bank details - the classic e-mail compromise sequence/);
+    expect(box).not.toBeChecked();
   });
 });
 
