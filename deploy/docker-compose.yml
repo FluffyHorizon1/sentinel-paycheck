@@ -175,10 +175,13 @@ services:
         read_only: true
         bind: {create_host_path: true}
       - type: bind
-        source: ../data/fixtures      # fixture DNS zone + domain registry (staging only; DKIM private keys unused)
-        target: /app/data/fixtures
+        source: ../data/fixtures/dns_zone.json          # staging only: DNS zone the API reads
+        target: /app/data/fixtures/dns_zone.json
         read_only: true
-        bind: {create_host_path: true}
+      - type: bind
+        source: ../data/fixtures/domain_registry.json   # staging only: domain registry the API reads
+        target: /app/data/fixtures/domain_registry.json
+        read_only: true
     tmpfs:
       # Upload spool (auth round 2, B6): the edge streams uploads, and Starlette spools each multipart body beyond
       # 1 MiB here; the middleware admits PAYCHECK_UPLOAD_MAX_CONCURRENT (4) at once x 13 MiB = 52 MiB, plus slack.
