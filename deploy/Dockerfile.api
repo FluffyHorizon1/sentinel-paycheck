@@ -21,7 +21,7 @@ ARG PAYCHECK_VERSION=0.9.0
 # ===================================================================================================================
 # Stage 1 - web console (React/Vite). Build-only: nothing from node_modules reaches the runtime image.
 # ===================================================================================================================
-FROM node:26-bookworm-slim AS frontend
+FROM node:22-bookworm-slim AS frontend
 WORKDIR /src/frontend
 # Lifecycle scripts of dependencies never run (malicious install scripts are the most common npm compromise path);
 # frontend/.npmrc sets the same, this makes it independent of that file.
@@ -67,7 +67,7 @@ COPY --from=native /src/native/build/libpaycheck_scorer.so /
 # --no-deps --only-binary=:all:, reviewed sdist allow-list, no build isolation). The runtime venv is created
 # --without-pip and never receives pip/setuptools/wheel.
 # ===================================================================================================================
-FROM python:3.15-slim-bookworm AS python-deps
+FROM python:3.12-slim-bookworm AS python-deps
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -99,7 +99,7 @@ RUN /opt/venv/bin/python -I /tmp/install_app_shim.py --app-root /app \
 # ===================================================================================================================
 # Stage 5 - runtime
 # ===================================================================================================================
-FROM python:3.15-slim-bookworm AS runtime
+FROM python:3.12-slim-bookworm AS runtime
 # bash with pipefail: a failing command on the left of a pipe fails the build instead of being masked.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG PAYCHECK_VERSION
