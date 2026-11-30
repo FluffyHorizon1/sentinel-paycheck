@@ -24,6 +24,21 @@ VERSION_COMMENT = re.compile(r"^v\d+\.\d+\.\d+$")
 DIGEST = re.compile(r"^[a-z0-9./_-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
 
 
+def _assert_permissions_read_only(
+    permissions: object,
+    *,
+    label: str,
+    allow_security_events_write: bool = False,
+) -> None:
+    if isinstance(permissions, dict):
+        for key, level in permissions.items():
+            if allow_security_events_write and key == "security-events" and level == "write":
+                continue
+            assert level in {"read", "none"}, f"{label}: {permissions}"
+        return
+    assert permissions in {"read-all", {}}, f"{label}: {permissions}"
+
+
 def test_there_is_a_workflow_to_check():
     assert WORKFLOWS, "no workflow files found"
 
@@ -66,11 +81,17 @@ def test_the_workflow_token_is_read_only_and_there_is_no_privileged_trigger(work
     assert "pull_request_target" not in names and "workflow_run" not in names
     permissions = document.get("permissions")
     assert permissions is not None, "declare top-level permissions (default tokens can be read-write)"
-    if isinstance(permissions, dict):
-        assert all(level in {"read", "none"} for level in permissions.values()), permissions
-    else:
-        assert permissions in {"read-all", {}}, permissions
+    _assert_permissions_read_only(permissions, label=f"{workflow.name} (workflow)")
+    # CodeQL must upload SARIF / alerts, which requires security-events: write on the analyze
+    # job only. No other write permission is allowed, and only workflows that actually invoke
+    # github/codeql-action may request it.
+    allow_codeql_upload = "github/codeql-action/" in workflow.read_text(encoding="utf-8")
     for name, job in document["jobs"].items():
         job_permissions = job.get("permissions")
-        if isinstance(job_permissions, dict):
-            assert all(level in {"read", "none"} for level in job_permissions.values()), (name, job_permissions)
+        if job_permissions is None:
+            continue
+        _assert_permissions_read_only(
+            job_permissions,
+            label=f"{workflow.name} job {name}",
+            allow_security_events_write=allow_codeql_upload,
+        )
