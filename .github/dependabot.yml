@@ -37,6 +37,27 @@ updates:
     labels: [dependencies, javascript]
     commit-message:
       prefix: "deps(npm)"
+    # Peer ranges that no current release satisfies. npm ci and `npm sbom` both refuse the
+    # lock when these are violated (ERESOLVE / ESBOMPROBLEMS), which is what took main's ci
+    # red after #7, #8 and #12 merged. Lift an entry only when the blocking peer range moves.
+    ignore:
+      # eslint 9.39.5 is end of life and tracked in #28. eslint-plugin-jsx-a11y 6.10.2
+      # (latest) peers eslint through ^9 only; typescript-eslint 8.74 and
+      # eslint-plugin-react-hooks 7.1 already accept eslint 10. @eslint/js 10 peers eslint ^10.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint 8.74.0 peers typescript <6.1.0. Ignore minor and major version
+      # updates (6.1+ and 7.x). update-types still allows security updates; a versions
+      # range would block them.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      # @types/node stays on the Node 22 line. Loosen with #24-#26.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -67,6 +88,14 @@ updates:
     labels: [dependencies, docker]
     commit-message:
       prefix: "deps(docker)"
+    # Reverted runtime majors. Loosen when #24 (PostgreSQL 17), #25 (Python 3.13) and #26 (Node 24) land.
+    ignore:
+      - dependency-name: "python"
+        versions: [">= 3.13"]
+      - dependency-name: "node"
+        versions: [">= 23"]
+      - dependency-name: "postgres"
+        versions: [">= 17"]
 
   # Service images in deploy/docker-compose.yml (postgres, nginx).
   - package-ecosystem: docker-compose
@@ -79,3 +108,11 @@ updates:
     labels: [dependencies, docker]
     commit-message:
       prefix: "deps(compose)"
+    # Reverted runtime majors. Loosen when #24 (PostgreSQL 17), #25 (Python 3.13) and #26 (Node 24) land.
+    ignore:
+      - dependency-name: "python"
+        versions: [">= 3.13"]
+      - dependency-name: "node"
+        versions: [">= 23"]
+      - dependency-name: "postgres"
+        versions: [">= 17"]
