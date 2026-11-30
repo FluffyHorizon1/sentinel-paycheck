@@ -184,7 +184,7 @@ Requests:
 - No manual screen-reader pass yet (NVDA/JAWS/VoiceOver); 200 % zoom and text-spacing reviewed by design only.
 - The password strength meter mirrors the server's structural rules but not its breached-password list (not shipped
   to the browser); the server's answer is authoritative.
-- ESLint is pinned to 9.39 (eslint-plugin-react-hooks 5.2 and jsx-a11y peer ranges); plan the move to ESLint 10.
+- ESLint is pinned to 9.39.5 and TypeScript to 6.0.3. eslint-plugin-react-hooks 7.1.1 and typescript-eslint 8.74 accept ESLint 10, but eslint-plugin-jsx-a11y 6.10.2 (latest) peers only through ESLint 9, and typescript-eslint peers `typescript` `<6.1.0` (so TypeScript 7 is out). Dependabot ignores those ranges in `.github/dependabot.yml` until the plugins publish support.
 - The idle timer is driven by API activity in this tab and others (not by key presses), matching the server.
 - `SessionInfo` does not say whether the forced password change follows a recovery code or a temporary password,
   so the copy covers both; a field such as `credential: "recovery_code" | "temporary_password"` would let the page

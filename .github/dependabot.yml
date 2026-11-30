@@ -37,6 +37,24 @@ updates:
     labels: [dependencies, javascript]
     commit-message:
       prefix: "deps(npm)"
+    # Peer ranges that no current release satisfies. npm ci and `npm sbom` both refuse the
+    # lock when these are violated (ERESOLVE / ESBOMPROBLEMS), which is what took main's ci
+    # red after #7, #8 and #12 merged. Lift an entry only when the blocking peer range moves.
+    ignore:
+      # eslint-plugin-jsx-a11y 6.10.2 (latest) peers eslint ^3 through ^9 only.
+      # typescript-eslint 8.74 and eslint-plugin-react-hooks 7.1 already accept eslint 10;
+      # jsx-a11y does not. Ignore semver-major updates of eslint and of @eslint/js
+      # (which peers eslint ^10 from 10.0.0). 9.39.5 is the newest release on the 9 line.
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+      # typescript-eslint 8.74.0 (latest stable; the 8.74.1 canary is the same) peers
+      # typescript >=4.8.4 <6.1.0. A semver-major ignore would still allow 6.1.x, which is
+      # outside that range. 6.0.3 is the newest release inside it, so ignore 6.1 and every
+      # later release, including the TypeScript 7 major merged in #12.
+      - dependency-name: "typescript"
+        versions: [">= 6.1.0"]
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
