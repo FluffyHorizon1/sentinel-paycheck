@@ -58,6 +58,11 @@ updates:
       # @types/node stays on the Node 22 line. Loosen with #24-#26.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # react-router 8.x is the accepted line (on main via #10). A later major needs a plan
+      # issue; minor and patch updates on 8.x still open. update-types does not block a
+      # security update.
+      - dependency-name: "react-router"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -88,14 +93,30 @@ updates:
     labels: [dependencies, docker]
     commit-message:
       prefix: "deps(docker)"
-    # Reverted runtime majors. Loosen when #24 (PostgreSQL 17), #25 (Python 3.13) and #26 (Node 24) land.
+    # Runtime majors stay closed until a plan issue lands (#24 PostgreSQL 17, #25 Python 3.13,
+    # #26 Node 24). Two fences, because they are not the same check:
+    # * version-update:semver-major stops postgres 16→17/19, node 22→23/26 and nginx 1→2, and
+    #   still lets a security update through.
+    # * The version floor is what stops Python 3.13 and 3.15. Dependabot reads the tag 3.12 as
+    #   major 3, so those are minor updates and semver-major alone would let them open (that is
+    #   how 3.15 reached main). A version range also blocks security updates for those versions;
+    #   the supported line is patched in place instead.
+    # Minor and patch updates on the current line (3.12.x, 22.x, 16.x, nginx 1.x) are not ignored.
     ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "python"
         versions: [">= 3.13"]
       - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "node"
         versions: [">= 23"]
       - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "postgres"
         versions: [">= 17"]
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-major"]
 
   # Service images in deploy/docker-compose.yml (postgres, nginx).
   - package-ecosystem: docker-compose
@@ -108,11 +129,20 @@ updates:
     labels: [dependencies, docker]
     commit-message:
       prefix: "deps(compose)"
-    # Reverted runtime majors. Loosen when #24 (PostgreSQL 17), #25 (Python 3.13) and #26 (Node 24) land.
+    # Same runtime-major fences as the docker ecosystem above. nginx lives only in this file today;
+    # the semver-major ignore is repeated on docker so a later Dockerfile line is fenced too.
     ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "python"
         versions: [">= 3.13"]
       - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "node"
         versions: [">= 23"]
       - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "postgres"
         versions: [">= 17"]
+      - dependency-name: "nginx"
+        update-types: ["version-update:semver-major"]
