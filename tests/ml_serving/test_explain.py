@@ -76,20 +76,30 @@ def test_invalid_inputs() -> None:
         model_reasons({}, fv, top_k=-1)
 
 
+# One numeric token: optional sign, digits, optional fraction, optional exponent.
+_NUMBER = r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?"
+_REASON_DETAIL = re.compile(rf"^[a-z0-9_]+={_NUMBER} \(\+{_NUMBER}\)(?:; [a-z0-9_]+={_NUMBER} \(\+{_NUMBER}\))*$")
+
+
 def test_format_value() -> None:
-    assert [format_value(v) for v in (1.0, 0.0, -3.0, 0.8215, 1234567.0, 1e-7, 2.5e20)] == [
-        "1", "0", "-3", "0.822", "1234567", "1e-07", "2.5e+20"]
+    rendered = [format_value(v) for v in (1.0, 0.0, -3.0, 0.8215, 1234567.0, 1e-7, 2.5e20)]
+    assert rendered == ["1", "0", "-3", "0.822", "1234567", "1e-07", "2.5e+20"]
+    assert all(re.fullmatch(r"[a-z0-9_]+", name) for name in FEATURE_NAMES)
+    for text in rendered:
+        contribution = 0.05 if text in {"0", "1"} else abs(float(text))
+        assert _REASON_DETAIL.fullmatch(f"lookalike_score={text} (+{format_value(contribution)})"), text
+        assert _REASON_DETAIL.fullmatch(f"lookalike_score={text} ({contribution:+.3g})"), text
+    assert _REASON_DETAIL.fullmatch("spf_fail=1 (+0.21); urgency_score=0.82 (+0.05)")
 
 
 def test_real_model_reasons_are_pii_free(bundle, signing_key, gb_models) -> None:
     model = load_model_bundle(bundle, public_key=public_key_bytes(signing_key))
-    pattern = re.compile(r"^[a-z0-9_]+=-?[0-9.e+-]+ \([+-][0-9.e+-]+\)(; [a-z0-9_]+=-?[0-9.e+-]+ \([+-][0-9.e+-]+\))*$")
     seen = 0
     for row in gb_models.x[:60]:
         fv = FeatureVector(values=tuple(float(v) for v in row))
         out = model.predict(fv)
         for reason in model_reasons(out.contributions, fv):
             seen += 1
-            assert pattern.match(reason.detail), reason.detail
+            assert _REASON_DETAIL.fullmatch(reason.detail), reason.detail
             assert reason.contribution > 0
     assert seen > 0

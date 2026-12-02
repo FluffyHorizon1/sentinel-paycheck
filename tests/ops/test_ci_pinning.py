@@ -43,6 +43,15 @@ def test_there_is_a_workflow_to_check():
     assert WORKFLOWS, "no workflow files found"
 
 
+def test_codeql_config_ignores_only_rule_self_test_fixtures():
+    config_path = ROOT / ".github" / "codeql" / "codeql-config.yml"
+    document = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert document["paths-ignore"] == [".semgrep/tests/**"]
+    assert "paths" not in document
+    workflow = ROOT / ".github" / "workflows" / "codeql.yml"
+    assert "config-file: ./.github/codeql/codeql-config.yml" in workflow.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
 def test_every_action_is_pinned_to_a_commit_sha_with_its_version_as_a_comment(workflow: Path):
     references = []
