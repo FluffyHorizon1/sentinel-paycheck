@@ -122,6 +122,19 @@ export default defineConfig(({ command, mode }) => {
       testTimeout: 30_000,
       hookTimeout: 30_000,
       maxWorkers: 2,
+      // Coverage (Vitest v8 provider) is opt-in: `npm run test:coverage`, which CI runs. Plain `npm test` stays fast.
+      coverage: {
+        provider: 'v8',
+        // Measure the shipped console only: dev-only mocks, test helpers, type files and tests are not product code.
+        include: ['src/**/*.{ts,tsx}'],
+        exclude: ['src/**/*.test.{ts,tsx}', 'src/**/*.d.ts', 'src/test/**', 'src/mocks/**'],
+        reporter: ['text-summary', 'json-summary', 'lcov', 'html'],
+        reportsDirectory: './coverage',
+        // Floors about 5 points under the first measured numbers (statements 80.75, branches 73.77, functions
+        // 82.84, lines 83.22; 2 Dec 2026): they catch a collapse without blocking ordinary work. Raise them as
+        // coverage grows; never lower one without a reason in the pull request.
+        thresholds: { statements: 75, branches: 68, functions: 78, lines: 78 },
+      },
     },
   };
 });
