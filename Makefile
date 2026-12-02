@@ -74,7 +74,7 @@ semgrep: $(SEMGREP_VENV)/bin/semgrep ## project Semgrep rules: self-test, then b
 	$(SEMGREP_VENV)/bin/semgrep scan --metrics=off --quiet --disable-version-check --error --severity ERROR \
 	  --config .semgrep/ $(SEMGREP_TARGETS)
 
-typecheck: ## mypy (informational in CI)
+typecheck: ## mypy (blocking in CI)
 	$(BIN)/mypy paycheck
 
 test: ## pytest with coverage (PostgreSQL via PAYCHECK_TEST_ADMIN_DSN)
