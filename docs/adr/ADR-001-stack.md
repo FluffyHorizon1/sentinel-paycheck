@@ -48,7 +48,7 @@ supply-chain liability (T37).
   scorer moved to C++.
 * Negative: business rules exist twice — in Python (for usable errors) and in PL/pgSQL (as a backstop) — and the two
   can drift (ADR-002).
-* Static typing is partial: mypy runs in CI but is informational, so type errors do not block a merge.
+* Static typing is partial: mypy runs in CI on `paycheck` and is blocking, so a type error fails the `lint` job; third-party packages without stubs are not checked (`ignore_missing_imports`).
 
 ## Alternatives considered
 

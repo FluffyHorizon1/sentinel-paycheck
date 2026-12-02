@@ -56,7 +56,7 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 
 | Job | Runs | Blocks merge on |
 |---|---|---|
-| `lint` | lock drift (`check_locks.py`), ruff, bandit (medium+), Semgrep self-test + scan (SARIF artefact), shellcheck, mypy (informational) | any finding except mypy |
+| `lint` | lock drift (`check_locks.py`), ruff, bandit (medium+), Semgrep self-test + scan (SARIF artefact), shellcheck, mypy | any finding |
 | `test-python` | PostgreSQL 16 service, tesseract; pytest with coverage (`-m "not security"`), then `-m security` as its own visible step; JUnit + coverage artefacts | any test failure |
 | `native` | hardened release build + ctest + ELF hardening check; ASan/UBSan build + ctest; 60 s libFuzzer run (clang, if the runtime exists); `pytest -m native` parity | any failure |
 | `frontend` | `npm ci --ignore-scripts`, `npm audit signatures`, lint, typecheck, test, build, `test:dist`, `npm audit --audit-level=high` | any failure |

@@ -74,7 +74,7 @@ semgrep: $(SEMGREP_VENV)/bin/semgrep ## project Semgrep rules: self-test, then b
 	$(SEMGREP_VENV)/bin/semgrep scan --metrics=off --quiet --disable-version-check --error --severity ERROR \
 	  --config .semgrep/ $(SEMGREP_TARGETS)
 
-typecheck: ## mypy (informational in CI)
+typecheck: ## mypy (blocking in CI)
 	$(BIN)/mypy paycheck
 
 test: ## pytest with coverage (PostgreSQL via PAYCHECK_TEST_ADMIN_DSN)
@@ -92,8 +92,8 @@ native: ## C++ scorer: hardened release build, ctest, ELF hardening check
 native-sanitize: ## C++ scorer: ASan + UBSan build and ctest
 	bash scripts/build-native.sh sanitize --test
 
-frontend: ## web console: npm ci (no lifecycle scripts), lint, typecheck, test, build, dist checks, audit
-	cd frontend && npm ci --ignore-scripts && npm run lint && npm run typecheck && npm test \
+frontend: ## web console: npm ci (no lifecycle scripts), lint, typecheck, test with coverage, build, dist checks, audit
+	cd frontend && npm ci --ignore-scripts && npm run lint && npm run typecheck && npm run test:coverage \
 	  && npm run build && npm run test:dist && npm audit --audit-level=high
 
 corpus: ## generate the synthetic corpus into data/corpus (deterministic; git-ignored)
