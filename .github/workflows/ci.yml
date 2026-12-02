@@ -138,17 +138,82 @@ jobs:
         run: |
           mkdir -p reports
           .venv/bin/python -m pytest -p no:cacheprovider -m "not security" \
-            --cov=paycheck --cov-report= --junitxml=reports/junit-main.xml
+            --cov=paycheck --cov-branch --cov-report= --junitxml=reports/junit-main.xml
       - name: Security abuse-case tests (pytest -m security)
         if: ${{ !cancelled() }}
         run: |
           .venv/bin/python -m pytest -p no:cacheprovider -m security \
-            --cov=paycheck --cov-append --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
+            --cov=paycheck --cov-branch --cov-append \
+            --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
             --junitxml=reports/junit-security.xml
       - name: Coverage summary
         if: ${{ !cancelled() }}
         run: |
           { echo "### Coverage"; .venv/bin/python -m coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY" || true
+      # Line floor only. With --cov-branch, pytest-cov's --cov-fail-under and
+      # `coverage report --fail-under` both compare coverage.py's combined
+      # line+branch total (Numbers.pc_covered, and the Cover column above).
+      # lines-covered / lines-valid in the combined Cobertura artefact is the
+      # statement rate. Branch rate is printed and is not gated (#29).
+      - name: Line coverage floor (91%)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = "reports/coverage.xml"
+          floor = 91
+          try:
+              root = ET.parse(path).getroot()
+          except (OSError, ET.ParseError) as exc:
+              print(f"Could not read {path}: {exc}", file=sys.stderr)
+              sys.exit(1)
+          try:
+              lines_valid = int(root.attrib["lines-valid"])
+              lines_covered = int(root.attrib["lines-covered"])
+              branches_valid = int(root.attrib["branches-valid"])
+              branches_covered = int(root.attrib["branches-covered"])
+          except (KeyError, ValueError) as exc:
+              print(f"{path} is missing combined coverage counts: {exc}", file=sys.stderr)
+              sys.exit(1)
+          if lines_valid <= 0 or branches_valid <= 0:
+              print(
+                  f"{path} has lines-valid={lines_valid} branches-valid={branches_valid}; "
+                  "branch coverage was not collected",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          line_percent = 100.0 * lines_covered / lines_valid
+          branch_percent = 100.0 * branches_covered / branches_valid
+          # Four decimal places so a value just under 91 cannot print as 91.00.
+          print(
+              f"Line coverage: {line_percent:.4f}% "
+              f"({lines_covered}/{lines_valid}, floor {floor}%)"
+          )
+          print(
+              f"Branch coverage: {branch_percent:.4f}% "
+              f"({branches_covered}/{branches_valid}, no floor)"
+          )
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write(
+                      "\n"
+                      f"Line coverage **{line_percent:.4f}%** "
+                      f"({lines_covered}/{lines_valid}, floor {floor}%). "
+                      f"Branch coverage **{branch_percent:.4f}%** "
+                      f"({branches_covered}/{branches_valid}, no floor). "
+                      "The table's Cover column is the combined line+branch total.\n"
+                  )
+          if lines_covered * 100 < lines_valid * floor:
+              print(
+                  f"Line coverage {line_percent:.4f}% is under the {floor}% floor",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
