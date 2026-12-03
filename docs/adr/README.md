@@ -18,8 +18,11 @@ Threat (T), control (C) and invariant (DB) identifiers refer to [`THREAT_MODEL.m
 | [ADR-009](ADR-009-mandatory-callback.md) | Mandatory out-of-band call-back to the number on file for every payee change | Accepted | T03, T07, T41 |
 | [ADR-010](ADR-010-independent-email-authentication-arc.md) | Independent SPF/DKIM/DMARC evaluation with ARC-based trust modes | Accepted, amended | T01, T04, T31, T43 |
 | [ADR-011](ADR-011-signed-callbacks-and-verified-numbers.md) | Call-backs are signed attestations through numbers verified by two independent approvers; sign-offs commit to them; only provable payments count | Accepted, amended | T03, T07, T08, T09, T17, T41, T45, T58, T59 |
+| [ADR-012](ADR-012-webauthn-approver-mfa.md) | WebAuthn/passkeys as the required second factor for approvers and administrators (TOTP remains for other roles; ADR-005 approval keys unchanged) | Proposed | T05, T08, T63 |
 
 How the decisions fit together: ADR-004 keeps hostile content away from the keys of ADR-003 and ADR-005; ADR-002 and
 ADR-005 give prevention in the database and detection at payment; ADR-008 and ADR-009 make sure that no payment
 control depends on the machine-learning model or on e-mail authentication (ADR-010); ADR-011 makes the call-back of
-ADR-009 a signed act through a number someone else verified; ADR-006 records all of it.
+ADR-009 a signed act through a number someone else verified; ADR-006 records all of it. ADR-012, if accepted,
+replaces TOTP with WebAuthn for approver and administrator second-factor and step-up, and leaves the approval keys of
+ADR-005 in place until a later record.
