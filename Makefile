@@ -92,8 +92,8 @@ native: ## C++ scorer: hardened release build, ctest, ELF hardening check
 native-sanitize: ## C++ scorer: ASan + UBSan build and ctest
 	bash scripts/build-native.sh sanitize --test
 
-frontend: ## web console: npm ci (no lifecycle scripts), lint, typecheck, test, build, dist checks, audit
-	cd frontend && npm ci --ignore-scripts && npm run lint && npm run typecheck && npm test \
+frontend: ## web console: npm ci (no lifecycle scripts), lint, typecheck, test with coverage, build, dist checks, audit
+	cd frontend && npm ci --ignore-scripts && npm run lint && npm run typecheck && npm run test:coverage \
 	  && npm run build && npm run test:dist && npm audit --audit-level=high
 
 corpus: ## generate the synthetic corpus into data/corpus (deterministic; git-ignored)

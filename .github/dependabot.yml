@@ -39,15 +39,11 @@ updates:
       prefix: "deps(npm)"
     # Peer ranges that no current release satisfies. npm ci and `npm sbom` both refuse the
     # lock when these are violated (ERESOLVE / ESBOMPROBLEMS), which is what took main's ci
-    # red after #7, #8 and #12 merged. Lift an entry only when the blocking peer range moves.
+    # red after #12 merged. Lift an entry only when the blocking peer range moves.
     ignore:
-      # eslint 9.39.5 is end of life and tracked in #28. eslint-plugin-jsx-a11y 6.10.2
-      # (latest) peers eslint through ^9 only; typescript-eslint 8.74 and
-      # eslint-plugin-react-hooks 7.1 already accept eslint 10. @eslint/js 10 peers eslint ^10.
-      - dependency-name: "eslint"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@eslint/js"
-        update-types: ["version-update:semver-major"]
+      # eslint 10 and @eslint/js 10 are in use (#18). eslint-plugin-jsx-a11y 6.10.2 (latest) still peers
+      # eslint through ^9 only, so frontend/package.json carries an npm "overrides" entry that points its eslint
+      # peer at the root eslint. Drop that override once jsx-a11y publishes a release that peers eslint 10.
       # typescript-eslint 8.74.0 peers typescript <6.1.0. Ignore minor and major version
       # updates (6.1+ and 7.x). update-types still allows security updates; a versions
       # range would block them.
