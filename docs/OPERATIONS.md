@@ -931,3 +931,39 @@ the API's rate limiters, in memory. The security auditor can query the audit tra
 | Free space on the data and backup volumes; witness file growth | host | < 20 % free; witness not growing | storage exhaustion; stopped checkpoints |
 | Backup job and monthly restore test | cron, records | missed or failed (non-zero exit, `REFUSED`) | §8 |
 
+### 9.1 Alert rules and who answers
+
+Nothing in this repository ships logs to a SIEM or raises a page. The host that would run a collector is not chosen
+(issue #51). Do not add a log vendor, a paging service or an account here until that decision is made. Until then the
+detectors that actually run are the daily `paycheck audit verify` cron (§5.2), the container health checks, and a
+person reading `GET /api/audit/events` or `docker compose logs`. The table above is the rule list. Each row is one
+alert, named by the text in the Signal column. This subsection is the severity and the person who answers, which the
+table does not state.
+
+| Severity | When the table says | Answer |
+|---|---|---|
+| Page the same day | **any**, **critical**, or **high** | The security contact in the repository-root [`SECURITY.md`](../SECURITY.md): `finnian.bond@sc-solutions.co.uk`. Acknowledge the same day. |
+| Ticket the same day | a rise, a burst, "repeated", "outside change windows", "unexpected", "sustained", or a threshold (checkpoint older than 15 minutes, p95 over 3 s, certificate under 30 days, disk under 20 % free, a missed or failed backup or restore test, witness not growing) | The same contact, as a ticket rather than a page. |
+| Do not page | `paycheck audit verify` exit 4 (`known_anomalies`) | No new alert. Page only if `unrecorded_total` rises (§6.3). |
+
+A privacy signal (`bank_details.revealed` and its refusals, or a data-subject complaint recorded under
+[`governance/DPIA.md`](governance/DPIA.md) §4.9) is also sent to the data protection lead named in
+[`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md) §4. There is no separate rota and no paging vendor.
+
+These rows are the ones marked any, critical or high, and the availability rows the table asks to watch. The Points-to
+column is the runbook.
+
+* Any: `security.callback_denied`, `security.signature_invalid`, `security.callback_number_retired`,
+  `security.model_absent`, `security.model_break_glass`, `security.model_rejected`,
+  `auth.signing_key.revoked` with `reason: certificate_invalid`, `network-isolation-unavailable`.
+* Critical: `paycheck audit verify` exit 3, `security.audit_event_forged`, `paycheck audit checkpoint` exit 1,
+  and break-glass above.
+* High: an unauthentic or missing checkpoint row, a witness read or write failure, an unplanned
+  `audit.witness.rotated`.
+* Availability: `/api/health` and container restarts failing; certificate expiry under 30 days; free space under
+  20 % or a witness file that stops growing; a missed or failed backup or monthly restore test.
+
+A fault-injection rehearsal (a forged audit event, a denied call-back, the model removed) is not done here. It needs
+a staging host, which is the same open hosting decision. Until that rehearsal exists, treat this catalogue as the
+rule list and not as evidence that an alert has fired.
+
