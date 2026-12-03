@@ -381,7 +381,7 @@ class NativeLibrary:
         if not handle:
             raise NativeError("native parser rejected the model: " + err.value.decode("ascii", "replace"))
         model = NativeModel(self, handle)
-        if model.n_features != expected:  # pragma: no cover - would indicate an ABI mismatch
+        if model.n_features != expected:  # the parser's count must match the schema passed across the ABI
             model.close()
             raise NativeError("native parser reports an unexpected feature count")
         return model
@@ -398,7 +398,8 @@ class NativeModel:
         self.n_features = int(self._lib.pc_model_num_features(handle))
         self._row_type = ctypes.c_double * self.n_features
         kind = int(self._lib.pc_model_kind(handle))
-        if kind not in _KINDS:  # pragma: no cover - defensive
+        if kind not in _KINDS:
+            self.close()
             raise NativeError("native scorer returned an unknown model kind")
         self.kind = _KINDS[kind]
 
@@ -460,7 +461,8 @@ class NativeModel:
         if handle is not None:
             self._lib.pc_model_free(handle)
 
-    def __del__(self) -> None:  # pragma: no cover - finaliser timing is interpreter-dependent
+    def __del__(self) -> None:
+        # Tests call this directly. Garbage-collection timing is not part of the contract.
         with contextlib.suppress(Exception):  # never raise from a finaliser
             self.close()
 

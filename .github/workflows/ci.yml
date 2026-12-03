@@ -264,13 +264,36 @@ jobs:
           PAYCHECK_NATIVE_LIB: ${{ github.workspace }}/native/build/libpaycheck_scorer.so
         run: |
           mkdir -p reports
-          .venv/bin/python -m pytest -p no:cacheprovider -m native --junitxml=reports/junit-native.xml
+          # Measure paycheck/ml/native.py only. --cov=paycheck.ml.native cannot be used: coverage
+          # locates a dotted source by importing paycheck.ml (which imports numpy and cryptography)
+          # and then drops those modules from sys.modules. Their C extensions cannot be initialised
+          # again, and later collection fails inside cryptography (hashes.HashAlgorithm). An include
+          # filter measures the same file without that import.
+          #
+          # Tech Lead review: this coverage is reported on its own. It is not combined with test-python.
+          # Combining the two jobs' data files would need actions/download-artifact, which this workflow
+          # does not pin, and adding an action is out of scope for this change.
+          printf '%s\n' '[run]' 'include = paycheck/ml/native.py' > "$RUNNER_TEMP/native-coverage.ini"
+          .venv/bin/python -m pytest -p no:cacheprovider -m native \
+            --cov --cov-config="$RUNNER_TEMP/native-coverage.ini" \
+            --cov-report=xml:reports/coverage-native.xml --cov-report=term-missing \
+            --junitxml=reports/junit-native.xml
+      - name: Native binding coverage (paycheck.ml.native, not combined with test-python)
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Native job coverage (paycheck.ml.native)"
+            echo
+            echo "Separate from test-python. Combining would need actions/download-artifact (not used here). Tech Lead review."
+            .venv/bin/python -m coverage report --format=markdown --include='*/paycheck/ml/native.py'
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: native-reports
           path: |
             reports/junit-native.xml
+            reports/coverage-native.xml
             native/build/Testing/
           if-no-files-found: ignore
 
