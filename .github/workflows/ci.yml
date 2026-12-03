@@ -150,12 +150,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           { echo "### Coverage"; .venv/bin/python -m coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY" || true
-      # Line floor only. With --cov-branch, pytest-cov's --cov-fail-under and
-      # `coverage report --fail-under` both compare coverage.py's combined
+      # Line and branch floors. With --cov-branch, pytest-cov's --cov-fail-under
+      # and `coverage report --fail-under` both compare coverage.py's combined
       # line+branch total (Numbers.pc_covered, and the Cover column above).
-      # lines-covered / lines-valid in the combined Cobertura artefact is the
-      # statement rate. Branch rate is printed and is not gated (#29).
-      - name: Line coverage floor (91%)
+      # lines-covered / lines-valid and branches-covered / branches-valid on the
+      # combined Cobertura artefact are the statement and branch rates (#29, #62).
+      - name: Coverage floors (lines 91%, branches 81%)
         if: ${{ !cancelled() }}
         run: |
           .venv/bin/python - <<'PY'
@@ -165,6 +165,7 @@ jobs:
 
           path = "reports/coverage.xml"
           floor = 91
+          branch_floor = 81
           try:
               root = ET.parse(path).getroot()
           except (OSError, ET.ParseError) as exc:
@@ -187,14 +188,14 @@ jobs:
               sys.exit(1)
           line_percent = 100.0 * lines_covered / lines_valid
           branch_percent = 100.0 * branches_covered / branches_valid
-          # Four decimal places so a value just under 91 cannot print as 91.00.
+          # Four decimal places so a value just under a floor cannot print as that floor.
           print(
               f"Line coverage: {line_percent:.4f}% "
               f"({lines_covered}/{lines_valid}, floor {floor}%)"
           )
           print(
               f"Branch coverage: {branch_percent:.4f}% "
-              f"({branches_covered}/{branches_valid}, no floor)"
+              f"({branches_covered}/{branches_valid}, floor {branch_floor}%)"
           )
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
@@ -204,12 +205,18 @@ jobs:
                       f"Line coverage **{line_percent:.4f}%** "
                       f"({lines_covered}/{lines_valid}, floor {floor}%). "
                       f"Branch coverage **{branch_percent:.4f}%** "
-                      f"({branches_covered}/{branches_valid}, no floor). "
+                      f"({branches_covered}/{branches_valid}, floor {branch_floor}%). "
                       "The table's Cover column is the combined line+branch total.\n"
                   )
           if lines_covered * 100 < lines_valid * floor:
               print(
                   f"Line coverage {line_percent:.4f}% is under the {floor}% floor",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          if branches_covered * 100 < branches_valid * branch_floor:
+              print(
+                  f"Branch coverage {branch_percent:.4f}% is under the {branch_floor}% floor",
                   file=sys.stderr,
               )
               sys.exit(1)
