@@ -19,6 +19,14 @@ Do not open a public issue, pull request or discussion for a suspected vulnerabi
 
 Do not commit secrets, credentials, private keys, tokens, or real personal or financial data.
 
+## Dependency updates
+
+Dependabot opens weekly minor and patch updates. Those follow the pull-request path above.
+
+A **major upgrade** needs a plan issue, in the style of #24-#28, before its pull request is merged. That covers a new major of a runtime image (Python, Node, PostgreSQL, nginx), a language line Dependabot does not classify as `semver-major` (Python 3.12 to 3.13 is a minor update of the `3.x` tag), and a semver-major jump of an application library. Do not merge that pull request without the plan issue. Minor and patch updates are not majors and do not need one.
+
+`react-router` 8.x is the accepted line: it is already on `main` (via #10). Dependabot may keep opening 8.x minor and patch updates. A later major (9.x and above) is fenced in `.github/dependabot.yml` and still needs a plan issue.
+
 ## Local checks
 
 After a fresh clone:
