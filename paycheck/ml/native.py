@@ -462,7 +462,6 @@ class NativeModel:
             self._lib.pc_model_free(handle)
 
     def __del__(self) -> None:
-        # Tests call this directly. Garbage-collection timing is not part of the contract.
         with contextlib.suppress(Exception):  # never raise from a finaliser
             self.close()
 

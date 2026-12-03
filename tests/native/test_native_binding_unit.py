@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from paycheck.ml import native as native_module
-from paycheck.ml.native import LibraryRefused, NativeError, NativeLibrary
+from paycheck.ml.native import LibraryRefused, NativeError, NativeLibrary, NativeModel
 from paycheck.ml.pyscorer import ModelOutputError
 
 LIB = "libpaycheck_scorer.so"
@@ -288,7 +288,7 @@ def test_library_replaced_between_probe_and_open_is_refused(tmp_path: Path, monk
         dir_fd = kwargs.get("dir_fd")
         if name == path.name and isinstance(dir_fd, int) and flags == native_module._LIBRARY_OPEN_FLAGS:
             os.unlink(name, dir_fd=dir_fd)
-            created = real_open(name, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o644, dir_fd=dir_fd)
+            created = real_open(name, os.O_CREAT | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
             os.write(created, b"replaced\n")
             os.close(created)
         return real_open(name, flags, *args, **kwargs)  # type: ignore[arg-type]
@@ -573,16 +573,19 @@ def test_feature_count_mismatch_and_unknown_kind_release_the_handle(tmp_path: Pa
 def test_closed_model_and_finaliser_fail_closed(tmp_path: Path, stub: Stub) -> None:
     model = _load(_dummy(_safe_dir(tmp_path / "d")), stub).load_model(b"PCTREE", n_features=3)
     model.close()
-    for call in (model.predict, model.contributions):
+    for method in (NativeModel.predict, NativeModel.contributions):
         with pytest.raises(NativeError, match="closed"):
-            call([0.0, 0.0, 0.0])
+            method(model, [0.0, 0.0, 0.0])
     with pytest.raises(NativeError, match="closed"):
-        model.predict_batch(np.zeros((1, 3)))
+        NativeModel.predict_batch(model, np.zeros((1, 3)))
     assert stub.freed == [stub.handle]
-    model.__del__()  # already closed: still silent
+    calls = 0
 
     def broken() -> None:
+        nonlocal calls
+        calls += 1
         raise RuntimeError("close failed")
 
     model.close = broken  # type: ignore[method-assign]
-    model.__del__()  # the finaliser must not propagate
+    del model  # last reference: CPython runs __del__, which must swallow close's error
+    assert calls == 1
