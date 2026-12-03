@@ -810,26 +810,26 @@ def test_ocr_scale_clamps_and_honours_the_pixel_cap(monkeypatch: pytest.MonkeyPa
     assert capped.width * capped.height <= 100
 
 
+def _apng() -> bytes:
+    frames = [Image.new("RGB", (16, 16), colour) for colour in ("white", "black")]
+    out = io.BytesIO()
+    frames[0].save(out, format="PNG", save_all=True, append_images=frames[1:])
+    return out.getvalue()
+
+
 @pytest.mark.security
 @pytest.mark.parametrize(
     ("builder", "status"),
     [
         (lambda: png_header_only(30_000, 30_000), WorkerExit.IMAGE_REJECTED),
         (lambda: png_header_only(7_000, 7_000), WorkerExit.IMAGE_REJECTED),
-        (lambda: _apng(), WorkerExit.IMAGE_REJECTED),
+        (_apng, WorkerExit.IMAGE_REJECTED),
         (lambda: png_header_only(8, 8)[:40], WorkerExit.MALFORMED),
         (lambda: image_bytes(Image.new("RGB", (8, 8), "white"), "JPEG")[:20], WorkerExit.MALFORMED),
     ],
 )
 def test_hostile_images_are_rejected_before_ocr(builder: Callable[[], bytes], status: WorkerExit) -> None:
     assert _failure(builder()) is status
-
-
-def _apng() -> bytes:
-    frames = [Image.new("RGB", (16, 16), colour) for colour in ("white", "black")]
-    out = io.BytesIO()
-    frames[0].save(out, format="PNG", save_all=True, append_images=frames[1:])
-    return out.getvalue()
 
 
 @pytest.mark.security
