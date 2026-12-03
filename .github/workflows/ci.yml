@@ -155,7 +155,7 @@ jobs:
       # line+branch total (Numbers.pc_covered, and the Cover column above).
       # lines-covered / lines-valid and branches-covered / branches-valid on the
       # combined Cobertura artefact are the statement and branch rates (#29, #62).
-      - name: Coverage floors (lines 91%, branches 81%)
+      - name: Coverage floors (lines 94.1%, branches 85.8%)
         if: ${{ !cancelled() }}
         run: |
           .venv/bin/python - <<'PY'
@@ -164,8 +164,8 @@ jobs:
           import xml.etree.ElementTree as ET
 
           path = "reports/coverage.xml"
-          floor = 91
-          branch_floor = 81
+          floor = 94.1
+          branch_floor = 85.8
           try:
               root = ET.parse(path).getroot()
           except (OSError, ET.ParseError) as exc:
