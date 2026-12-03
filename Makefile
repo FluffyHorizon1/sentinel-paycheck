@@ -78,7 +78,9 @@ typecheck: ## mypy (blocking in CI)
 	$(BIN)/mypy paycheck
 
 test: ## pytest with coverage (PostgreSQL via PAYCHECK_TEST_ADMIN_DSN)
-	$(PY) -m pytest -p no:cacheprovider --cov=paycheck --cov-report=term-missing:skip-covered $(PYTEST_ARGS)
+	$(PY) -m pytest -p no:cacheprovider --cov=paycheck --cov-fail-under=0 \
+	  --cov-report=term-missing:skip-covered --cov-report=json:$(REPORTS)/coverage.json $(PYTEST_ARGS)
+	$(PY) scripts/check_coverage_floor.py $(REPORTS)/coverage.json
 
 test-security: ## abuse-case / negative security tests only (-m security)
 	$(PY) -m pytest -p no:cacheprovider -m security $(PYTEST_ARGS)

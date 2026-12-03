@@ -97,3 +97,17 @@ ignore_missing_imports = true
 
 [tool.bandit]
 exclude_dirs = ["tests", "tools/corpus", "frontend", "native"]
+
+[tool.coverage.run]
+branch = true
+source = ["paycheck"]
+
+[tool.coverage.report]
+# Statement floor requested for CI. coverage.py applies fail_under to the combined
+# statement+branch total once branch measurement is on (90.87 on the suite that measured
+# 92.93 statement / 83.99 branch), so the pytest invocations pass --cov-fail-under=0 and
+# scripts/check_coverage_floor.py enforces the statement floor and the branch floor separately.
+fail_under = 91
+precision = 2
+show_missing = true
+skip_covered = true

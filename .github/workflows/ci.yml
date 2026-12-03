@@ -138,17 +138,22 @@ jobs:
         run: |
           mkdir -p reports
           .venv/bin/python -m pytest -p no:cacheprovider -m "not security" \
-            --cov=paycheck --cov-report= --junitxml=reports/junit-main.xml
+            --cov=paycheck --cov-report= --cov-fail-under=0 --junitxml=reports/junit-main.xml
       - name: Security abuse-case tests (pytest -m security)
         if: ${{ !cancelled() }}
         run: |
           .venv/bin/python -m pytest -p no:cacheprovider -m security \
-            --cov=paycheck --cov-append --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
+            --cov=paycheck --cov-append --cov-fail-under=0 \
+            --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
             --junitxml=reports/junit-security.xml
       - name: Coverage summary
         if: ${{ !cancelled() }}
         run: |
-          { echo "### Coverage"; .venv/bin/python -m coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY" || true
+          mkdir -p reports
+          echo "### Coverage" >> "$GITHUB_STEP_SUMMARY"
+          .venv/bin/python -m coverage json --fail-under=0 -o reports/coverage.json
+          .venv/bin/python -m coverage report --fail-under=0 --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          .venv/bin/python scripts/check_coverage_floor.py reports/coverage.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -156,6 +161,7 @@ jobs:
           path: |
             reports/junit-*.xml
             reports/coverage.xml
+            reports/coverage.json
 
   # ===================================================================================================================
   native:
