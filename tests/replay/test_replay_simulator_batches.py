@@ -23,6 +23,7 @@ from paycheck.ledger import repository as repo
 from paycheck.policy import approvals, suppliers
 from paycheck.policy.assessment import required_acknowledgements
 from paycheck.policy.invoice_state import get_invoice
+from paycheck.replay import simulate as simulate_mod
 from paycheck.replay.simulate import Simulator, SimUser
 from tests.workflow.workflow_kit import invoice_pdf, monthly_history, seed_supplier
 
@@ -71,6 +72,23 @@ def test_a_superseded_payee_strands_its_invoice_and_the_simulated_batch_is_skipp
     simulator = Simulator(workflow, clock, [_sim_user(u) for u in (clerk, clerk2, approver)], rows=[])
     simulator._batch(0)
     assert dict(simulator.summary.errors) == {} and simulator.summary.batches == 0  # was {"batch:STATE_CONFLICT": 1}
+
+
+def test_a_refused_payment_run_is_counted_and_not_recorded_as_created(workflow, db, owner_conn, keyring, clerk,
+                                                                     clerk2, approver, clock, monkeypatch) -> None:
+    seed_supplier(db, owner_conn, keyring, history=monthly_history(clock.now(), 6))
+    routine = ingest_invoice(workflow, clerk.principal(), document=invoice_pdf(invoice_number="ASH-1360", seed=136))
+    assert routine.state is InvoiceState.READY
+    _sign(workflow, clerk, routine.invoice_public_id, clock, 1)
+    _sign(workflow, approver, routine.invoice_public_id, clock, 2)
+
+    def refuse(*args, **kwargs):
+        raise StateConflict("The payment run was refused.", detail="empty batch")
+
+    monkeypatch.setattr(simulate_mod, "create_batch", refuse)
+    simulator = Simulator(workflow, clock, [_sim_user(u) for u in (clerk, clerk2, approver)], rows=[])
+    simulator._batch(0)
+    assert simulator.summary.batches == 0 and simulator.summary.errors["batch:STATE_CONFLICT"] == 1
 
 
 def test_the_finance_manager_can_make_call_backs_but_never_uploads_or_approves(workflow, clerk, clerk2, approver,
