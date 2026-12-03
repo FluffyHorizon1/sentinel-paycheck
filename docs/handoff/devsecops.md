@@ -57,7 +57,7 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 | Job | Runs | Blocks merge on |
 |---|---|---|
 | `lint` | lock drift (`check_locks.py`), ruff, bandit (medium+), Semgrep self-test + scan (SARIF artefact), shellcheck, mypy | any finding |
-| `test-python` | PostgreSQL 16 service, tesseract; pytest with coverage (`-m "not security"`), then `-m security` as its own visible step; JUnit + coverage artefacts | any test failure |
+| `test-python` | PostgreSQL 16 service, tesseract; pytest with line and branch coverage (`--cov-branch` on `-m "not security"`, then `-m security` with `--cov-append`); JUnit, job-summary table, and `coverage.xml` | any test failure, or combined line coverage under 91% (no branch floor) |
 | `native` | hardened release build + ctest + ELF hardening check; ASan/UBSan build + ctest; 60 s libFuzzer run (clang, if the runtime exists); `pytest -m native` parity | any failure |
 | `frontend` | `npm ci --ignore-scripts`, `npm audit signatures`, lint, typecheck, test, build, `test:dist`, `npm audit --audit-level=high` | any failure |
 | `supply-chain` | pip-audit on every lock (time-boxed exceptions), gitleaks over full history (pinned image), CycloneDX SBOMs (Python locks + npm lockfile) | vulnerability, expired exception or leaked secret |
