@@ -806,18 +806,27 @@ may not change `username` (the grants in `db/migrations/0001_core.sql`). Record 
 (`RETENTION_SCHEDULE.md` R-2, R-3, R-7; Art. 17(3)(b) and (e)). If that exception applies, refuse the erasure,
 say why, and keep the decision. Do not delete the row to be helpful.
 
-Where erasure or minimisation is granted and a job already implements it, use the job. Do not hand-write SQL.
+**There is no per-subject erasure command.** `paycheck retention run` takes only `--dry-run`. It has no class or
+subject selector: each run purges every class below for every record that has passed its retention period
+(`paycheck/retention/service.py`), and it cannot remove one person's data early. Running it for a request does
+nothing for that subject's recent data. If early erasure of one of these classes is granted, record the request
+as blocked, exactly as for extracted values (R-7) and staff accounts (R-9) below, and tell the subject when the
+schedule will remove the data. Do not hand-write SQL. A per-subject erasure tool is a follow-up roadmap item
+("Per-subject erasure tool for DSAR early erasure" in the issue tracker).
 
-| What the subject asked to remove | What to run | What remains |
-|---|---|---|
-| Raw e-mail (subject, from-address, display name) and the `.eml` | `paycheck retention run`, class `email_raw` | The authentication verdict, which has no sender identity |
-| Invoice file, previews, redacted previews | `paycheck retention run`, class `invoice_document` | The invoice row |
-| Name spoken to, and the call-back notes | `paycheck retention run`, class `callback_notes` | Who, when, which number id, outcome, checks. `pii_purged_at` is set |
-| Ended sessions | `paycheck retention run`, class `session` | The authentication events in the chain |
-| Payment file | `paycheck retention run`, class `payment_export` | Batch, items, signed manifest. A later download is refused |
-| Plaintext of a REJECTED mandate past 730 days | `paycheck retention purge-rejected-mandates` with `PAYCHECK_ADMIN_DSN` | The blind index, so mule detection still matches |
+What the retention schedule removes, and when, so the response can say it:
 
-Run `--dry-run` first. The owner DSN is not on the API container (§7).
+| Data | Removed by | When | What remains |
+|---|---|---|---|
+| Raw e-mail (subject, from-address, display name) and the `.eml` | `paycheck retention run` (`email_raw`) | 90 days after last use | The authentication verdict, which has no sender identity |
+| Invoice file, previews, redacted previews | `paycheck retention run` (`invoice_document`) | 2190 days (6 years) | The invoice row |
+| Name spoken to, and the call-back notes | `paycheck retention run` (`callback_notes`) | 2190 days (6 years) | Who, when, which number id, outcome, checks. `pii_purged_at` is set |
+| Ended sessions | `paycheck retention run` (`session`) | 30 days after the session ended | The authentication events in the chain |
+| Payment file | `paycheck retention run` (`payment_export`) | 90 days after the batch was created | Batch, items, signed manifest. A later download is refused |
+| Plaintext of a REJECTED mandate | `paycheck retention purge-rejected-mandates` with `PAYCHECK_ADMIN_DSN` | 730 days | The blind index, so mule detection still matches |
+
+The periods are the defaults; the live values are the `retention_rule` rows. Both commands act on every record
+past its period, never on one subject. Run `--dry-run` first. The owner DSN is not on the API container (§7).
 
 **What must not be done.**
 
