@@ -489,9 +489,16 @@ jobs:
           if-no-files-found: ignore
 
   # ===================================================================================================================
+  # After the weekly scan, not beside it: this job needs every other job, so it takes a runner only once they have
+  # finished. Its own concurrency group stops a manual run overlapping the Monday one. It does not run on pull
+  # requests. The signing key stays in RUNNER_TEMP and is not in the uploaded paths.
   corpus-eval:
     name: corpus-eval (regenerate corpus, replay, train, evaluate)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [lint, test-python, native, frontend, supply-chain, container]
+    concurrency:
+      group: corpus-eval-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
@@ -506,7 +513,7 @@ jobs:
           --health-cmd "pg_isready -U paycheck_dev -d postgres"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      CORPUS_SEED: ${{ inputs.corpus_seed }}
+      CORPUS_SEED: ${{ inputs.corpus_seed || '20261125' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -536,10 +543,14 @@ jobs:
         run: make train MODEL_SIGNING_KEY="$RUNNER_TEMP/secrets/model_signing_private_key.pem"
       - name: Evaluate
         run: make evaluate
+      - name: Compare metrics and scorer parity with the committed baseline
+        run: |
+          git show HEAD:reports/evaluation.json > "$RUNNER_TEMP/evaluation-baseline.json"
+          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: corpus-eval-${{ inputs.corpus_seed }}
+          name: corpus-eval-${{ inputs.corpus_seed || '20261125' }}
           path: |
             reports/
             models/*/manifest.json
