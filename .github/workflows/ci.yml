@@ -502,8 +502,10 @@ jobs:
       PAYCHECK_BIND_ADDRESS: 127.0.0.1
       PAYCHECK_PUBLIC_ORIGIN: https://localhost:8443
       PAYCHECK_E2E_ORIGIN: https://localhost:8443
-      PAYCHECK_E2E_USERS_DIR: ${{ runner.temp }}/e2e-seed-out
-      PAYCHECK_E2E_USERS: ${{ runner.temp }}/e2e-users.json
+      # github.workspace, not runner.temp: the runner context is not available in a job env block.
+      # Both paths are git-ignored. The users file is outside frontend/test-results, so it is not uploaded.
+      PAYCHECK_E2E_USERS_DIR: ${{ github.workspace }}/.e2e-seed-out
+      PAYCHECK_E2E_USERS: ${{ github.workspace }}/.e2e-users.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -615,7 +617,9 @@ jobs:
         run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml logs --no-color --timestamps | tail -n 400
       - name: Tear down
         if: always()
-        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml down -v --remove-orphans || true
+        run: |
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml down -v --remove-orphans || true
+          rm -rf "$PAYCHECK_E2E_USERS_DIR" "$PAYCHECK_E2E_USERS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -39,6 +39,8 @@ frontend/coverage/
 frontend/test-results/
 # Throwaway `paycheck seed` credentials from deploy/docker-compose.e2e.yml (mode 0600). Never commit.
 deploy/e2e-users/
+/.e2e-seed-out/
+/.e2e-users.json
 /build/
 /dist/
 *.egg-info/
