@@ -492,13 +492,18 @@ jobs:
           if-no-files-found: ignore
 
   # ===================================================================================================================
-  # After the weekly scan, not beside it: this job needs every other job, so it takes a runner only once they have
-  # finished. It runs on the Monday cron and on manual dispatch, and only for this repository's default branch.
-  # The corpus seed is the job environment variable (default 20261125) and must be an integer. The throwaway
-  # database is bootstrapped here. The signing key and the app password stay in RUNNER_TEMP and are not uploaded.
+  # After the other jobs, same needs-list style as container (needs: [lint]). This one needs every sibling job.
+  # success() is written out: a custom if replaces the default, and without it a failed or skipped needed job
+  # can still start this 120-minute run. success() requires every needed job to have succeeded, so a skip or a
+  # failure does not start it, and always() is not used (that would start it after a red lint). The Monday cron
+  # stays on this repository's default branch. Manual dispatch is any ref of this repository, so the job can be
+  # proved on the branch before merge. Forks do not match github.repository. The corpus seed is the job
+  # environment variable (default 20261125) and must be an integer. The throwaway database is bootstrapped here.
+  # The signing key and the app password stay in RUNNER_TEMP and are not uploaded.
   corpus-eval:
     name: corpus-eval (regenerate corpus, replay, train, evaluate)
-    if: "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'FluffyHorizon1/sentinel-paycheck' && github.ref == 'refs/heads/main'"
+    if: >-
+      ${{ success() && github.repository == 'FluffyHorizon1/sentinel-paycheck' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')) }}
     needs: [lint, test-python, native, frontend, supply-chain, container]
     concurrency:
       group: corpus-eval-${{ github.ref }}

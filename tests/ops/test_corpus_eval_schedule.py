@@ -135,9 +135,12 @@ def test_corpus_eval_is_scheduled_weekly_on_this_repository_default_branch() -> 
     assert "schedule" in condition
     assert "workflow_dispatch" in condition
     assert "pull_request" not in condition
+    assert "success()" in condition
+    assert "always()" not in condition
     assert "github.repository == 'FluffyHorizon1/sentinel-paycheck'" in condition
-    assert "github.ref == 'refs/heads/main'" in condition
-    assert set(job["needs"]) == {"lint", "test-python", "native", "frontend", "supply-chain", "container"}
+    assert "github.event_name == 'schedule' && github.ref == 'refs/heads/main'" in condition
+    assert "github.event_name == 'workflow_dispatch'" in condition
+    assert set(job["needs"]) == set(JOBS) - {"corpus-eval"}
     assert job["concurrency"]["group"] == "corpus-eval-${{ github.ref }}"
     assert job["concurrency"]["cancel-in-progress"] is False
     runs = _runs()
@@ -196,3 +199,9 @@ def test_replay_waits_for_a_bootstrapped_database() -> None:
         'REPLAY_ARGS="${replay_args[*]}"',
     ):
         assert snippet in runs
+
+
+def test_the_checker_imports_from_the_scripts_package() -> None:
+    assert (ROOT / "scripts" / "__init__.py").is_file()
+    assert baseline_check.__name__ == "scripts.check_eval_baseline"
+    assert baseline_check.METRICS
