@@ -11,22 +11,21 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
 import type { Browser, ConsoleMessage, Page } from 'playwright-core';
 import { createServer, preview } from 'vite';
 import type { PreviewServer, ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PRODUCTION_CSP } from '../../vite.config';
+import { launchChrome } from './chrome';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SHOTS = join(ROOT, 'test-results', 'screenshots');
-const CHROME = process.env.PAYCHECK_CHROME ?? '/usr/bin/google-chrome';
 
 let browser: Browser;
 
 beforeAll(async () => {
   mkdirSync(SHOTS, { recursive: true });
-  browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  browser = await launchChrome();
 });
 
 afterAll(async () => {
@@ -51,6 +50,9 @@ describe('dev server with the mock API', () => {
   let base = '';
 
   beforeAll(async () => {
+    // `.env.mock` is gitignored, so a clean checkout (and CI) has no VITE_USE_MOCKS. process.env wins
+    // over env files in Vite's loadEnv, which is what turns the in-browser mock on for this server.
+    process.env.VITE_USE_MOCKS = '1';
     server = await createServer({ root: ROOT, mode: 'mock', logLevel: 'error', server: { port: 5791, strictPort: false } });
     await server.listen();
     base = (server.resolvedUrls?.local[0] ?? 'http://127.0.0.1:5791/').replace(/\/$/, '');

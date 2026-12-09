@@ -27,7 +27,9 @@ npm ci --ignore-scripts      # exact versions from package-lock.json
 npm run dev                  # http://localhost:5173, /api proxied to http://127.0.0.1:8000
 npm run dev:mock             # same, with the in-browser mock API (VITE_USE_MOCKS=1 via .env.mock)
 npm run verify               # lint + typecheck + tests + build (+ dist checks) + npm audit
-npm run test:e2e             # optional: real Chrome via playwright-core (PAYCHECK_CHROME, default /usr/bin/google-chrome)
+npm run test:e2e             # real Chrome via playwright-core (PAYCHECK_CHROME, default /usr/bin/google-chrome)
+                             # CI job frontend-e2e also sets PAYCHECK_E2E_ORIGIN and PAYCHECK_E2E_USERS and runs
+                             # tests/e2e/stack.test.ts against an ephemeral compose stack (synthetic ledger only)
 ```
 
 Mock accounts (password `paycheck-demo`, any fresh 6-digit code, `000000` always fails): `clerk.amy`, `clerk.dan`,

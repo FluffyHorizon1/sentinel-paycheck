@@ -19,7 +19,7 @@ console changes. A control without a test is unverified (docs/THREAT_MODEL.md se
 ## Definition of Done
 
 - [ ] **Peer review:** approved by at least one other team member (and by the code owner of every touched path).
-- [ ] **CI green:** every job passes - lint, test-python, native, frontend, supply-chain, container.
+- [ ] **CI green:** every job passes - lint, test-python, native, frontend, frontend-e2e, supply-chain, container.
 - [ ] **Zero high/critical findings:** no new HIGH/CRITICAL from Trivy, pip-audit, npm audit, bandit, Semgrep
       (ERROR rules) or gitleaks. Any suppression (`# nosemgrep`, `# nosec`, `deploy/.trivyignore`) carries a
       written justification and an expiry/review date, and is called out below.

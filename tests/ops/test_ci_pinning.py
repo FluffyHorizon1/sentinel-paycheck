@@ -81,6 +81,28 @@ def test_scanner_images_are_pinned_by_digest(workflow: Path):
         assert DIGEST.match(value), f"{workflow.name}: {key}={value} must be <image>:<tag>@sha256:<digest>"
 
 
+def test_frontend_e2e_job_is_an_ephemeral_synthetic_stack():
+    """The console e2e job stays on the runner: loopback compose, fixture DNS, ledger seed, always torn down."""
+    workflow = ROOT / ".github" / "workflows" / "ci.yml"
+    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    job = document["jobs"]["frontend-e2e"]
+    assert "permissions" not in job
+    rendered = yaml.dump(job)
+    assert "docker-compose.staging.yml" not in rendered
+    assert "PAYCHECK_DNS_MODE" not in rendered
+    assert "docker-compose.e2e.yml" in rendered
+    scripts = "\n".join(step.get("run", "") for step in job["steps"] if isinstance(step.get("run"), str))
+    assert "down -v" in scripts
+    assert "--profile e2e run --rm --no-deps seed" in scripts
+    teardown = [step for step in job["steps"] if isinstance(step.get("run"), str) and "down -v" in step["run"]]
+    assert teardown and all(step.get("if") == "always()" for step in teardown)
+    overlay = (ROOT / "deploy" / "docker-compose.e2e.yml").read_text(encoding="utf-8")
+    assert "ledger_seed.json" in overlay
+    assert "docker-compose.staging.yml" not in overlay
+    assert "PAYCHECK_DNS_MODE: fixture" in overlay
+    assert 'profiles: ["e2e"]' in overlay
+
+
 @pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
 def test_the_workflow_token_is_read_only_and_there_is_no_privileged_trigger(workflow: Path):
     document = yaml.safe_load(workflow.read_text(encoding="utf-8"))

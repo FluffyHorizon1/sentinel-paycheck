@@ -489,6 +489,141 @@ jobs:
           if-no-files-found: ignore
 
   # ===================================================================================================================
+  # Ephemeral stack on this runner only: loopback proxy, fixture DNS, synthetic ledger. Never
+  # deploy/docker-compose.staging.yml, live DNS, or a third-party system. Throwaway credentials
+  # are generated in the job (scripts/gen-dev-secrets.sh); no repository secret is read.
+  frontend-e2e:
+    name: frontend-e2e (compose stack, synthetic seed, Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PAYCHECK_VERSION: ci
+      COMPOSE_PROJECT_NAME: paycheck-e2e-${{ github.run_id }}
+      PAYCHECK_BIND_ADDRESS: 127.0.0.1
+      PAYCHECK_PUBLIC_ORIGIN: https://localhost:8443
+      PAYCHECK_E2E_ORIGIN: https://localhost:8443
+      PAYCHECK_E2E_USERS_DIR: ${{ runner.temp }}/e2e-seed-out
+      PAYCHECK_E2E_USERS: ${{ runner.temp }}/e2e-users.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: npm ci (lockfile integrity, no lifecycle scripts)
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Production bundle (CSP preview test; the image build does its own)
+        working-directory: frontend
+        run: npm run build:only
+      - name: Build metadata
+        id: meta
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build API image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile.api
+          tags: sentinel-paycheck-api:ci
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          # Read the container job's cache; write a separate scope so the two jobs do not clobber each other.
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api-e2e
+      - name: Build parser image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile.parser
+          tags: sentinel-paycheck-parser:ci
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=parser
+          cache-to: type=gha,mode=max,scope=parser-e2e
+      - name: Throwaway secrets and certificates
+        run: |
+          bash scripts/gen-dev-secrets.sh
+          bash scripts/gen-dev-cert.sh
+      - name: Start the ephemeral stack
+        run: |
+          set -euo pipefail
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml up -d --no-build --wait --wait-timeout 300
+          curl --silent --show-error --fail --retry 20 --retry-delay 3 --retry-all-errors \
+            --cacert deploy/secrets/proxy_tls_cert \
+            https://localhost:8443/api/health
+      - name: Seed the synthetic ledger
+        run: |
+          set -euo pipefail
+          install -d -m 1777 "$PAYCHECK_E2E_USERS_DIR"
+          mkdir -p frontend/test-results
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml \
+            --profile e2e run --rm --no-deps seed > frontend/test-results/seed-report.json
+          if grep -E -i 'password|totp_secret|BEGIN ' frontend/test-results/seed-report.json; then
+            echo "seed stdout contained credential material" >&2
+            exit 1
+          fi
+          sudo -n cat "$PAYCHECK_E2E_USERS_DIR/users.json" > "$PAYCHECK_E2E_USERS"
+          chmod 600 "$PAYCHECK_E2E_USERS"
+          sudo -n rm -rf "$PAYCHECK_E2E_USERS_DIR"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const doc = JSON.parse(readFileSync(process.env.PAYCHECK_E2E_USERS, "utf8"));
+            const names = new Set((doc.users ?? []).map((user) => user.username));
+            for (const name of ["clerk.amira", "auditor.grace"]) {
+              if (!names.has(name)) {
+                console.error(`seed is missing ${name}`);
+                process.exit(1);
+              }
+            }
+            console.log(`seeded ${names.size} synthetic users`);
+          '
+      - name: Frontend e2e (mock suite, plus the seeded stack when the origin is set)
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          if [[ -x /usr/bin/google-chrome ]]; then
+            export PAYCHECK_CHROME=/usr/bin/google-chrome
+          elif [[ -x /usr/bin/google-chrome-stable ]]; then
+            export PAYCHECK_CHROME=/usr/bin/google-chrome-stable
+          elif [[ -x /usr/bin/chromium ]]; then
+            export PAYCHECK_CHROME=/usr/bin/chromium
+          elif [[ -x /usr/bin/chromium-browser ]]; then
+            export PAYCHECK_CHROME=/usr/bin/chromium-browser
+          else
+            echo "system Chrome is required; playwright-core does not download a browser" >&2
+            exit 1
+          fi
+          "$PAYCHECK_CHROME" --version
+          mkdir -p test-results
+          npm run test:e2e
+      - name: Stack logs (on failure)
+        if: failure()
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml logs --no-color --timestamps | tail -n 400
+      - name: Tear down
+        if: always()
+        run: docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml down -v --remove-orphans || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: frontend-e2e-report
+          path: frontend/test-results/
+          if-no-files-found: warn
+
+  # ===================================================================================================================
   corpus-eval:
     name: corpus-eval (regenerate corpus, replay, train, evaluate)
     if: github.event_name == 'workflow_dispatch'
