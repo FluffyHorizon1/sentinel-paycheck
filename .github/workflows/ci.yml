@@ -489,9 +489,17 @@ jobs:
           if-no-files-found: ignore
 
   # ===================================================================================================================
+  # After the weekly scan, not beside it: this job needs every other job, so it takes a runner only once they have
+  # finished. It runs on the Monday cron and on manual dispatch, and only for this repository's default branch.
+  # The corpus seed is the job environment variable (default 20261125) and must be an integer. The throwaway
+  # database is bootstrapped here. The signing key and the app password stay in RUNNER_TEMP and are not uploaded.
   corpus-eval:
     name: corpus-eval (regenerate corpus, replay, train, evaluate)
-    if: github.event_name == 'workflow_dispatch'
+    if: "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'FluffyHorizon1/sentinel-paycheck' && github.ref == 'refs/heads/main'"
+    needs: [lint, test-python, native, frontend, supply-chain, container]
+    concurrency:
+      group: corpus-eval-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
@@ -506,7 +514,7 @@ jobs:
           --health-cmd "pg_isready -U paycheck_dev -d postgres"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      CORPUS_SEED: ${{ inputs.corpus_seed }}
+      CORPUS_SEED: ${{ inputs.corpus_seed || '20261125' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -528,18 +536,67 @@ jobs:
         # Models trained here are evaluation artefacts. The key lives only in this runner's temp directory and is
         # never uploaded; a deployable model is signed outside CI with the offline key (threat model TB6).
         run: bash scripts/gen-dev-secrets.sh --out "$RUNNER_TEMP/secrets"
+      - name: Validate corpus seed
+        run: |
+          if [[ ! "${CORPUS_SEED}" =~ ^[0-9]{1,18}$ ]]; then
+            printf '%s\n' "corpus_seed must be an integer" >&2
+            exit 1
+          fi
       - name: Generate corpus
-        run: make corpus CORPUS_ARGS="--seed $CORPUS_SEED"
+        run: |
+          corpus_args=(--seed "${CORPUS_SEED}")
+          make corpus CORPUS_ARGS="${corpus_args[*]}"
+      - name: Bootstrap the throwaway database and seed the ledger
+        run: |
+          set -euo pipefail
+          umask 077
+          install -d -m 0700 "$RUNNER_TEMP/secrets"
+          export PAYCHECK_ADMIN_DSN="${PAYCHECK_TEST_ADMIN_DSN}"
+          .venv/bin/paycheck db bootstrap-roles
+          paycheck_admin_dsn="$(.venv/bin/python - <<'PY'
+          import os
+          import psycopg
+          from psycopg import sql
+          from psycopg.conninfo import conninfo_to_dict, make_conninfo
+          admin = os.environ["PAYCHECK_TEST_ADMIN_DSN"]
+          with psycopg.connect(admin, autocommit=True) as conn:
+              conn.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                  sql.Identifier("paycheck"), sql.Identifier("paycheck_owner")))
+          params = conninfo_to_dict(admin)
+          params["dbname"] = "paycheck"
+          print(make_conninfo(**params), end="")
+          PY
+          )"
+          export PAYCHECK_ADMIN_DSN="${paycheck_admin_dsn}"
+          .venv/bin/paycheck db migrate
+          openssl rand -hex 32 > "$RUNNER_TEMP/secrets/db_app_password"
+          chmod 600 "$RUNNER_TEMP/secrets/db_app_password"
+          .venv/bin/paycheck db set-role-password --role paycheck_app --password-file "$RUNNER_TEMP/secrets/db_app_password"
+          app_password="$(tr -d '\n\r' < "$RUNNER_TEMP/secrets/db_app_password")"
+          database_url="postgresql://paycheck_app:${app_password}@127.0.0.1:5432/paycheck"
+          mkdir -p var
+          export PAYCHECK_DATABASE_URL="${database_url}"
+          .venv/bin/paycheck seed --ledger data/fixtures/ledger_seed.json --users-out var/seed-users.json
+          {
+            printf 'PAYCHECK_ADMIN_DSN=%s\n' "${paycheck_admin_dsn}"
+            printf 'PAYCHECK_DATABASE_URL=%s\n' "${database_url}"
+          } >> "$GITHUB_ENV"
       - name: Replay corpus through the workflow
-        run: make replay
+        run: |
+          replay_args=(--corpus data/corpus --users var/seed-users.json --out reports)
+          make replay REPLAY_ARGS="${replay_args[*]}"
       - name: Train and sign
         run: make train MODEL_SIGNING_KEY="$RUNNER_TEMP/secrets/model_signing_private_key.pem"
       - name: Evaluate
         run: make evaluate
+      - name: Compare metrics and scorer parity with the committed baseline
+        run: |
+          git show HEAD:reports/evaluation.json > "$RUNNER_TEMP/evaluation-baseline.json"
+          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: corpus-eval-${{ inputs.corpus_seed }}
+          name: corpus-eval-${{ env.CORPUS_SEED }}
           path: |
             reports/
             models/*/manifest.json
