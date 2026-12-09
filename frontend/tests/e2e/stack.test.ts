@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, ConsoleMessage, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CHROME, launchChrome } from './chrome';
+import { CHROME, horizontalOverflow, launchChrome } from './chrome';
 import { secondsLeftInStep, totpCode } from './totp';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -189,11 +189,7 @@ describe.skipIf(!LIVE)('ephemeral compose stack seeded from the synthetic ledger
       expect(policy).toContain("script-src 'self'");
       expect(policy).toContain("require-trusted-types-for 'script'");
       await page.getByRole('heading', { level: 1, name: 'Sign in to PayCheck' }).waitFor();
-      await page.getByLabel('Username').fill('someone');
-      await shot(page, 'stack-01-login');
-      const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
-      expect(violations).toEqual([]);
-      expect(unexpected(problems)).toEqual([]);
+      // First Tab, before any field is focused: the skip link is the first control.
       await page.keyboard.press('Tab');
       const skip = await page.evaluate(() => {
         const el = document.activeElement;
@@ -204,8 +200,13 @@ describe.skipIf(!LIVE)('ephemeral compose stack seeded from the synthetic ledger
       expect(skip.text).toBe('Skip to main content');
       expect(skip.outline).toBe('solid');
       expect(Number.parseFloat(skip.width)).toBeGreaterThanOrEqual(3);
+      await page.getByLabel('Username').fill('someone');
+      await shot(page, 'stack-01-login');
+      const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
+      expect(violations).toEqual([]);
+      expect(unexpected(problems)).toEqual([]);
       await page.setViewportSize({ width: 320, height: 720 });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      const overflow = await horizontalOverflow(page);
       await shot(page, 'stack-02-login-320');
       expect(overflow).toBeLessThanOrEqual(1);
     } finally {

@@ -16,7 +16,7 @@ import { createServer, preview } from 'vite';
 import type { PreviewServer, ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PRODUCTION_CSP } from '../../vite.config';
-import { launchChrome } from './chrome';
+import { horizontalOverflow, launchChrome } from './chrome';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SHOTS = join(ROOT, 'test-results', 'screenshots');
@@ -148,7 +148,7 @@ describe('dev server with the mock API', () => {
     await shot(page, '20-change-password');
     // Reflow (WCAG 1.4.10) for the new page, with the strength meter and error summary present.
     await page.setViewportSize({ width: 320, height: 720 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
     await shot(page, '21-change-password-320px');
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.getByRole('button', { name: 'Save and continue' }).click();
@@ -198,13 +198,13 @@ describe('dev server with the mock API', () => {
     await page.getByLabel('6-digit code').fill('975310');
     await page.getByRole('button', { name: 'Verify and sign in' }).click();
     await page.getByRole('table', { name: /Invoices/ }).waitFor();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await horizontalOverflow(page);
     await shot(page, '10-queue-320px');
     expect(overflow).toBeLessThanOrEqual(1);
 
     await page.getByRole('link', { name: 'BWC-0309' }).click();
     await page.getByRole('heading', { level: 1, name: 'Invoice BWC-0309' }).waitFor();
-    const overflowInvoice = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflowInvoice = await horizontalOverflow(page);
     await shot(page, '11-invoice-320px');
     expect(overflowInvoice).toBeLessThanOrEqual(1);
     await page.close();
