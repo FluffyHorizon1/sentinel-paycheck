@@ -187,6 +187,34 @@ def unwrap_signing_key(wrapped: WrappedSigningKey, *, password: str, user_ref: s
     return private_key
 
 
+def rewrap_server_layer(wrapped: WrappedSigningKey, *, user_ref: str, keyring: Keyring) -> WrappedSigningKey:
+    """Root-key retirement (#45): move the *outer* envelope to the active server key without the password.
+
+    The inner, password-bound layer is carried over byte for byte, so the key pair, the KDF salt and parameters and
+    the user's ability to unwrap with their password are unchanged. Raises :class:`IntegrityFailure` if the outer
+    layer does not authenticate under the key id it names.
+    """
+    blob = bytes(wrapped.wrapped_private_key)
+    try:
+        inner = AESGCM(keyring.subkey("signing-key-wrap", wrapped.wrap_key_id)).decrypt(
+            blob[:12], blob[12:], _aad(user_ref, "outer", wrapped.wrap_key_id)
+        )
+    except InvalidTag as exc:
+        raise IntegrityFailure(detail="signing-key outer envelope failed authentication") from exc
+    key_id = keyring.active_key_id
+    outer_nonce = os.urandom(12)
+    outer = outer_nonce + AESGCM(keyring.subkey("signing-key-wrap", key_id)).encrypt(
+        outer_nonce, inner, _aad(user_ref, "outer", key_id)
+    )
+    return WrappedSigningKey(
+        public_key=bytes(wrapped.public_key),
+        wrapped_private_key=outer,
+        kdf_salt=bytes(wrapped.kdf_salt),
+        kdf_params=wrapped.kdf_params,
+        wrap_key_id=key_id,
+    )
+
+
 def rewrap_signing_key(
     wrapped: WrappedSigningKey,
     *,
