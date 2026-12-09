@@ -47,4 +47,7 @@ regexes = [
   # Python type name (cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey) that the
   # generic-api-key rule flags in paycheck/ml/export.py.
   '''^Ed25519PrivateKey$''',
+  # RFC 6238 Appendix B. Base32 encoding of the ASCII seed "12345678901234567890".
+  # It is a public TOTP test vector that authenticates nothing.
+  '''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''',
 ]
