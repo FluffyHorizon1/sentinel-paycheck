@@ -100,7 +100,7 @@ All routes are under `/api`. The React console is served from `/` by the same or
 `REQUEST_TIMEOUT` 408, `VALIDATION_ERROR` 411 (edge: upload without `Content-Length`), `PAYLOAD_TOO_LARGE` 413,
 `UNSUPPORTED_MEDIA_TYPE` 415, `DOCUMENT_ANALYSIS_FAILED` 422, `ACCOUNT_LOCKED` 423 (sign-in blocks carry `Retry-After`),
 `RATE_LIMITED` 429 (with `Retry-After`), `INTERNAL_ERROR`/`INTEGRITY_FAILURE` 500, `SERVICE_BUSY` 503 (with
-`Retry-After`: retry shortly; nothing was attempted). Messages never contain personal
+`Retry-After`: retry shortly; nothing was attempted), `FEATURE_UNAVAILABLE` 503 (an optional feature this deployment does not ship; retrying will not help). Messages never contain personal
 data or internals; validation errors name field locations and error types, never submitted values.
 Unknown resources and resources the caller may not see both return `404` (no existence oracle). `423` is returned
 for unknown usernames exactly as for real ones, so lockout reveals nothing about which accounts exist. A `423` from
@@ -152,7 +152,7 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | GET | `/api/audit/checkpoints` | S | – | `list[CheckpointView]` | |
 | POST | `/api/audit/checkpoints` | S | – | `CheckpointView` (201) | signs current head |
 | GET | `/api/analytics/summary` | C A S | – | `AnalyticsSummary` | |
-| GET | `/api/analytics/clusters` | A S | – | `ClusterExplorerView` | CITY2161 cluster explorer |
+| GET | `/api/analytics/clusters` | A S | – | `ClusterExplorerView` | CITY2161 cluster explorer; `503 FEATURE_UNAVAILABLE` when scikit-learn (optional, not in the API image) is not installed - the other analytics routes are unaffected |
 | GET | `/api/analytics/model` | A S | – | `ModelCardView` | |
 | GET | `/api/admin/users` | X | – | `list[AdminUserView]` | `locked_until`: the later of the in-session block and any sign-in block of the account (in this server process) |
 | POST | `/api/admin/users` | X | `UserCreateRequest` | `AdminUserView` (201) | toxic role pairs rejected; the user must change the initial password at first login |

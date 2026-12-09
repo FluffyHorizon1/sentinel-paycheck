@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { createMockServer } from '../../mocks/server';
 import { renderApp } from '../../test/render';
 
 describe('fraud analytics', () => {
@@ -45,5 +46,29 @@ describe('fraud analytics', () => {
     expect(await screen.findByRole('figure', { name: 'Invoices by state' }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Cluster explorer' })).not.toBeInTheDocument();
     expect(screen.getByText(/available to finance approvers and security auditors/)).toBeInTheDocument();
+  });
+
+  it('a server without the optional clustering dependency (503 FEATURE_UNAVAILABLE): notice, rest of the page renders', async () => {
+    const server = createMockServer();
+    const real = server.transport;
+    const transport = {
+      ...real,
+      fetch: (url: string, init: RequestInit) =>
+        url.endsWith('/api/analytics/clusters')
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: { code: 'FEATURE_UNAVAILABLE', message: 'Clustering unavailable: optional dependency not installed.', request_id: 'r-503' },
+                }),
+                { status: 503, headers: { 'Content-Type': 'application/json' } },
+              ),
+            )
+          : real.fetch(url, init),
+    };
+    renderApp('/analytics', { as: 'auditor.sam', server: { ...server, transport } as typeof server });
+    expect(await screen.findByText('The cluster explorer is not available on this server')).toBeInTheDocument();
+    expect(screen.queryByText('The cluster explorer could not be loaded')).not.toBeInTheDocument();
+    expect(await screen.findByRole('figure', { name: 'Invoices by state' }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Model card' })).toBeInTheDocument();
   });
 });
