@@ -130,13 +130,14 @@ def update_wrapping(conn: psycopg.Connection[Any], signing_key_id: int, wrapped:
 
 def swap_server_layer(conn: psycopg.Connection[Any], signing_key_id: int, *, old: WrappedSigningKey,
                       new: WrappedSigningKey) -> bool:
-    """Root-key retirement (#45, owner role): replace the outer envelope of a live key only if it is still ``old``.
+    """Root-key retirement (#45, owner role): replace the outer envelope of a key (revoked keys included) only if it is
+    still ``old``.
     The inner layer, salt, parameters and key pair are unchanged (:func:`paycheck.crypto.signing.rewrap_server_layer`)."""
     return (
         execute(
             conn,
             "UPDATE user_signing_key SET wrapped_private_key = %s, wrap_key_id = %s "
-            "WHERE signing_key_id = %s AND revoked_at IS NULL AND wrap_key_id = %s AND wrapped_private_key = %s",
+            "WHERE signing_key_id = %s AND wrap_key_id = %s AND wrapped_private_key = %s",
             (new.wrapped_private_key, new.wrap_key_id, signing_key_id, old.wrap_key_id, old.wrapped_private_key),
         )
         == 1

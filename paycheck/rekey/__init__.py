@@ -3,6 +3,20 @@
 See :mod:`paycheck.rekey.service` for the design and docs/OPERATIONS.md section 3.3 for the runbook.
 """
 
-from paycheck.rekey.service import CheckReport, Inventory, RekeyRefused, RunReport, check, inventory, retirement_ring, run
+from paycheck.rekey.service import (
+    CheckReport,
+    CleanupReport,
+    Inventory,
+    RekeyRefused,
+    RunReport,
+    check,
+    cleanup,
+    inventory,
+    retirement_ring,
+    run,
+)
 
-__all__ = ["CheckReport", "Inventory", "RekeyRefused", "RunReport", "check", "inventory", "retirement_ring", "run"]
+__all__ = [
+    "CheckReport", "CleanupReport", "Inventory", "RekeyRefused", "RunReport",
+    "check", "cleanup", "inventory", "retirement_ring", "run",
+]

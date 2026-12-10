@@ -17,7 +17,16 @@ from paycheck.crypto.signing import generate_signing_key, rewrap_server_layer, u
 from paycheck.errors import ConfigurationError, IntegrityFailure
 from paycheck.rekey import RekeyRefused, retirement_ring
 from paycheck.rekey.registry import COLUMNS, correction_micros
-from paycheck.rekey.service import _header_key_id, _reseal
+from paycheck.rekey.service import (
+    CleanupReport,
+    RunReport,
+    StoredFile,
+    _header_key_id,
+    _remove,
+    _reseal,
+    deletable,
+    stored_files,
+)
 
 pytestmark = pytest.mark.security
 
@@ -132,3 +141,57 @@ def test_cli_registers_rekey_commands():
     assert parser.parse_args(["rekey", "run", "--retire", "kold", "--dry-run"]).dry_run is True
     with pytest.raises(SystemExit):
         parser.parse_args(["rekey", "run"])
+
+
+# ---------------------------------------------------------------------------------------------- payment-file storage
+def test_stored_files_reads_header_key_ids_and_references(tmp_path):
+    old, new = ring("kold", "kold", "kbidx"), ring("knew", "kold", "knew", "kbidx")
+    context = FieldContext("payment_batch", "file", "batch")
+    (tmp_path / ("1" * 64)).write_bytes(encrypt_field(old, b"a,b\n" * 100, context))
+    (tmp_path / ("2" * 64)).write_bytes(encrypt_field(new, b"a,b\n", context))
+    (tmp_path / ("3" * 64)).write_bytes(b"plain,legacy,file\n")
+    (tmp_path / (".tmp-" + "4" * 32)).write_bytes(b"partial")
+    (tmp_path / "README").write_text("not a stored file")
+    (tmp_path / ("5" * 64)).mkdir()
+    (tmp_path / ("6" * 64)).symlink_to(tmp_path / ("1" * 64))
+    found = stored_files(tmp_path, {"1" * 64}, now=10**12)
+    assert [(f.name[:5], f.key_id, f.referenced) for f in found] == [
+        (".tmp-", "?", False), ("11111", "kold", True), ("22222", "knew", False), ("33333", "?", False)]
+    assert all(f.age_seconds > 0 for f in found)
+    assert stored_files(tmp_path / "missing", set()) == []
+
+
+@pytest.mark.parametrize(("file", "expected"), [
+    (StoredFile("r", "kold", True, 10**6), False),  # referenced: never
+    (StoredFile("o", "kold", False, 0), True),  # superseded under the retiring id: at once
+    (StoredFile("y", "knew", False, 5), False),  # young unreferenced file: may be an export still committing
+    (StoredFile("a", "knew", False, 7200), True),
+    (StoredFile("t", "?", False, 7200), True),
+])
+def test_deletable(file, expected):
+    assert deletable(file, "kold", min_age_seconds=3600) is expected
+
+
+def test_remove_is_idempotent_and_reports_failures(tmp_path):
+    target = tmp_path / ("7" * 64)
+    target.write_bytes(b"x")
+    assert _remove(tmp_path, target.name) and not target.exists()
+    assert _remove(tmp_path, target.name)  # already gone counts as removed
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir" / "f").write_bytes(b"x")
+    assert _remove(tmp_path, "dir") is False  # unlink of a non-empty directory fails
+
+
+def test_reports_are_incomplete_while_files_remain():
+    assert RunReport("kold", "knew", False).complete
+    assert not RunReport("kold", "knew", False, old_files_left=["x"]).as_dict()["complete"]
+    assert CleanupReport("kold", False).complete
+    assert not CleanupReport("kold", False, kept_recent=["y"]).complete
+    assert not CleanupReport("kold", False, failed=["z"]).as_dict()["complete"]
+
+
+def test_cli_registers_rekey_cleanup():
+    parser = build_registry().build_parser()
+    args = parser.parse_args(["rekey", "cleanup", "--retire", "kold"])
+    assert args.min_age_seconds == 3600.0 and args.dry_run is False and callable(args._handler)
+    assert parser.parse_args(["rekey", "cleanup", "--retire", "kold", "--min-age-seconds", "0", "--dry-run"]).dry_run
