@@ -3,6 +3,9 @@ deploy/secrets/
 .env
 .env.*
 !.env.example
+# Vite mock mode only (frontend `vite --mode mock`, including Playwright e2e). Flags, never credentials.
+# Narrower than .env.* on purpose: a .env.mock anywhere else stays ignored. See frontend/.env.mock.
+!frontend/.env.mock
 *.pem
 *.key
 *.p12
