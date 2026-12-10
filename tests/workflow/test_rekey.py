@@ -10,6 +10,7 @@ import csv
 import io
 from datetime import timedelta
 
+import psycopg
 import pytest
 
 from paycheck.audit.verify import verify_chain
@@ -304,3 +305,81 @@ def test_interruption_before_commit_leaves_only_an_unreferenced_new_file(populat
     assert run(owner_conn, ring, "k1", exports_dir=exports).complete
     final = check(owner_conn, ring, "k1", exports_dir=exports)
     assert final.blockers["retiring_key.payment_files"] == 0 and final.blockers["payment_files.unreferenced"] == 0
+
+
+def _reported(verdict, *labels: str) -> bool:
+    return any(verdict.failures.get(label, 0) >= 1 or verdict.blockers.get(label, 0) >= 1 for label in labels)
+
+
+def test_covers_revoked_rows(populated, rotated, owner_conn, settings, approver2, clock):
+    """A completed run covers revoked rows."""
+    ring = rotated[0].keyring
+    assert keys_repo.revoke_active(owner_conn, approver2.user_id, now=clock.now()) is not None
+    run(owner_conn, ring, "k1", exports_dir=settings.exports_dir)
+    rows = fetch_all(owner_conn, "SELECT wrap_key_id, revoked_at IS NOT NULL AS revoked FROM user_signing_key")
+    assert any(row["revoked"] for row in rows)
+    assert all(row["wrap_key_id"] != "k1" for row in rows)
+
+
+def test_check_reports_rows_still_on_the_retiring_id(
+        populated, rotated, owner_conn, settings, approver2, clock, database):
+    """check reports an envelope row that still names the retiring id."""
+    ring = rotated[0].keyring
+    assert keys_repo.revoke_active(owner_conn, approver2.user_id, now=clock.now()) is not None
+    run(owner_conn, ring, "k1", exports_dir=settings.exports_dir)
+    with psycopg.connect(database.admin_dsn, autocommit=True) as admin:
+        admin.execute("SET search_path = paycheck")
+        admin.execute("SET session_replication_role = replica")
+        admin.execute("UPDATE user_signing_key SET wrap_key_id = 'k1' WHERE revoked_at IS NOT NULL")
+    verdict = check(owner_conn, ring, "k1", exports_dir=settings.exports_dir)
+    assert _reported(verdict, "user_signing_key.wrapped_private_key", "retiring_key.signing_key_wraps")
+
+
+def test_run_removes_previous_payment_files(populated, rotated, owner_conn, settings):
+    """After a run, the previous file for each row is gone."""
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    report = run(owner_conn, ring, "k1", exports_dir=exports)
+    current = _batch_file(owner_conn)
+    assert report.old_files_left == []
+    assert old not in _files(exports) and _files(exports) == [current]
+
+
+@pytest.mark.xfail(strict=True, reason="pending #91 update")
+def test_check_reports_leftover_files(populated, rotated, owner_conn, settings, monkeypatch):
+    """When removing the previous file fails, check reports the leftover file."""
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    monkeypatch.setattr(rekey_service, "_remove", lambda directory, name: False)
+    run(owner_conn, ring, "k1", exports_dir=exports)
+    assert old in _files(exports)
+    verdict = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert _reported(verdict, "retiring_key.payment_files", "payment_files.unreferenced")
+
+
+@pytest.mark.xfail(strict=True, reason="pending #91 update")
+def test_uncommitted_payment_file_is_cleaned_or_reported(populated, rotated, owner_conn, settings, monkeypatch):
+    """A file written and not committed is cleaned up on the next run, or check reports it."""
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    real_unguarded = rekey_service._unguarded
+
+    def failing(conn, table):
+        if table == "payment_batch":
+            raise RuntimeError("simulated interruption")
+        return real_unguarded(conn, table)
+
+    monkeypatch.setattr(rekey_service, "_unguarded", failing)
+    with pytest.raises(RuntimeError):
+        run(owner_conn, ring, "k1", exports_dir=exports)
+    assert _batch_file(owner_conn) == old and len(_files(exports)) == 2
+
+    monkeypatch.setattr(rekey_service, "_unguarded", real_unguarded)
+    run(owner_conn, ring, "k1", exports_dir=exports)
+    current = _batch_file(owner_conn)
+    leftover = [name for name in _files(exports) if name != current]
+    verdict = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert leftover == [] or _reported(verdict, "payment_files.unreferenced", "retiring_key.payment_files")
