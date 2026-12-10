@@ -187,7 +187,7 @@ file) and drive the workflow with simulated humans. Never run them against a pro
 
 | Key | Where it lives | Created by | Protects | Rotation |
 |---|---|---|---|---|
-| Root key ring (`<id>:<base64 32 bytes>`, comma-separated) | secret file `PAYCHECK_ROOT_KEYS_FILE`, API container only | `paycheck keys generate-root` | HKDF-SHA-256 parent of every server key (`paycheck/crypto/keys.py:PURPOSES`): field and payment-file encryption, blind indexes, TOTP secrets, signing-key wrap, checkpoint and export signing, **signing-key certification** (F2), **ledger-import signing** (F1), **audit-event MACs** (F6), **session-token MACs**, and since round 2 the **login-throttle** HMAC of usernames and the **device-cookie** MAC (B1) ([`SECURITY.md`](SECURITY.md) §2) | add an id, switch `PAYCHECK_ACTIVE_KEY_ID` (§3.2); old ids cannot be retired (§3.3) |
+| Root key ring (`<id>:<base64 32 bytes>`, comma-separated) | secret file `PAYCHECK_ROOT_KEYS_FILE`, API container only | `paycheck keys generate-root` | HKDF-SHA-256 parent of every server key (`paycheck/crypto/keys.py:PURPOSES`): field and payment-file encryption, blind indexes, TOTP secrets, signing-key wrap, checkpoint and export signing, **signing-key certification** (F2), **ledger-import signing** (F1), **audit-event MACs** (F6), **session-token MACs**, and since round 2 the **login-throttle** HMAC of usernames and the **device-cookie** MAC (B1) ([`SECURITY.md`](SECURITY.md) §2) | add an id, switch `PAYCHECK_ACTIVE_KEY_ID` (§3.2); old ids can be partly retired with `paycheck rekey` (§3.3) |
 | Blind-index key id | `PAYCHECK_BLIND_INDEX_KEY_ID` (an id in the ring) | — | equality look-ups of accounts and phone numbers | **do not change** (§3.3) |
 | Model-signing private key (Ed25519, PKCS#8 PEM) | **offline**: release officer's encrypted medium; optionally passphrase-protected (`PAYCHECK_MODEL_KEY_PASSPHRASE`) | `paycheck keys generate-model-signing --out FILE` or `python -m paycheck.ml.export keygen --out FILE` | model bundle manifests (`PAYCHECK-MODEL-MANIFEST-V1`) | new key pair → re-sign the bundles in service, update the public key |
 | Model-signing public key | `PAYCHECK_MODEL_PUBLIC_KEY_FILE` | printed by the generator, or `python -m paycheck.ml.export pubkey --key FILE` | verification before parsing | with the private key |
@@ -223,19 +223,46 @@ next completed sign-in), and the in-memory login throttle starts afresh. Plan th
 
 ### 3.3 What cannot be rotated yet
 
-* **Retiring an old key id is not supported.** There is no re-encryption command (`paycheck/crypto/aead.py` has a
-  `reencrypt_field` helper, but nothing calls it), and the column grants and `mandate_guard` prevent the application
-  from rewriting most ciphertext columns in place. Removing an id from the ring therefore makes every value encrypted
-  under it undecryptable (payment files included: their download fails), every checkpoint signed under it fail
-  verification (`checkpoint_invalid`), every audit event MAC'd under it fail (`mac_invalid`) and every payment
-  manifest signed under it unverifiable. It also silently withdraws trust the security-review fixes rest on: every
-  key **certificate** made under it stops verifying, so those users' keys are replaced at their next login (§3.6) and
-  everything they signed — approvals and mandate activations — fails verification (`signature_invalid`,
-  `activation_signature`: unpaid invoices are refused at export, the mandates count as *no mandate*); every
-  **import activation** signed under it fails, so the imported ACTIVE mandates count as *no mandate* too (§2.3 step 5
-  describes the consequences). Keep every id that has ever been active, and escrow the ring (pre-flight item 13). A
-  re-encryption and re-certification tool, run as the owner role, is a prerequisite for answering a suspected ring
-  compromise ([`SECURITY.md`](SECURITY.md) §14, R16).
+* **Retiring an old key id is only partly supported (`paycheck rekey`, issue #45).** `paycheck rekey plan|run|check
+  --retire <id>` moves what it can to the active id: every field ciphertext (`paycheck/rekey/registry.py` lists each
+  column), encrypted payment files, and the server (outer) layer of every approval-key envelope, revoked ones included. The remaining
+  artefacts are **signed or MAC'd under the old id and cannot be moved yet**, and `plan`/`check` report them as
+  blockers: key **certificates** (`user_signing_key.cert_key_id`), ledger-import **activations** and
+  **number verifications** (`import_key_id`), payment **manifests** (`payment_batch.signing_key_id`), audit
+  **checkpoints** (`audit_checkpoint.key_id`) and audit-event **MACs** (`audit_event.mac`; the chain is append-only, so
+  these can never be rewritten). Removing an id that still has blockers makes them fail verification as described
+  next, so until re-certification and re-signing are designed (follow-up to #45) do **not** remove the id from
+  `PAYCHECK_ROOT_KEYS` unless you accept that: checkpoint and manifest verification fail (`checkpoint_invalid`),
+  audit events fail (`mac_invalid`), every key **certificate** stops verifying so those users' keys are replaced at
+  their next login (§3.6) and everything they signed fails (`signature_invalid`, `activation_signature`), and imported
+  ACTIVE mandates count as *no mandate* (§2.3 step 5). Keep every id that has ever been active, and escrow the ring
+  (pre-flight item 13). The tool is the prerequisite for answering a suspected ring compromise
+  ([`SECURITY.md`](SECURITY.md) §14, R16): it removes the *confidentiality* dependence on the old id (field data,
+  payment files, approval-key envelopes).
+* **Running it** (owner role; quiet period: each batch takes an exclusive table lock).
+  1. Rotate first (§3.2): add the new id, make it active, restart. Keep the old id in the ring; the blind-index id stays.
+  2. `paycheck rekey plan --retire OLD` - counts per column, file and envelope, and the blockers.
+  3. `paycheck rekey run --retire OLD --dry-run` - decrypts everything and writes nothing; then `paycheck rekey run
+     --retire OLD`. It is idempotent and resumable: a failed batch rolls back (triggers included) and the next run
+     continues. A value that fails authentication stops the run - investigate it as a possible integrity incident.
+     Each payment file is re-encrypted by writing the new file, committing the row that names it, then deleting the
+     old file; `run` ends by removing old-id files that no row names any more (left by an earlier interrupted run) and
+     exits 3 if an old file could not be removed.
+  4. `paycheck rekey cleanup --retire OLD [--dry-run] [--min-age-seconds 3600]` - removes stored payment files that no
+     batch names: at once if their header names OLD, otherwise only once older than the minimum age (an export writes
+     its file just before its row commits). It holds a share lock on `payment_batch` while it re-reads the references,
+     never touches a referenced file, treats an already-missing file as removed, and is safe to repeat after any
+     interruption. Exit 3 while a file was kept for age or could not be removed.
+  5. `paycheck rekey check --retire OLD` - opens everything with the ring *minus* OLD; exit 3 while anything still
+     needs it. Besides the blockers above it reports `retiring_key.columns`, `retiring_key.signing_key_wraps` and
+     `retiring_key.payment_files` (ciphertext anywhere, revoked envelopes and unreferenced files included, whose key
+     id is still OLD) and `payment_files.unreferenced` (stored files no batch names); each must be 0 - if not, rerun
+     step 3 or 4. `paycheck audit verify` must still pass with the full ring. Record the output in the change ticket.
+  Each batch locks its table, disables that table's user triggers (the guards forbid in-place rewrites even for the
+  owner), rewrites only the ciphertext column with a re-encryption of the same plaintext under the same associated data
+  (verified by decrypting the new value, compare-and-swap on the old value), re-enables the triggers and commits, all in
+  one transaction. One `keys.rekey.completed` audit event records counts only. Tests: `tests/workflow/test_rekey.py`,
+  `tests/security/test_rekey_unit.py`.
 * **The blind-index key id must not change** while the database holds data: indexes made under the old key would
   never match new look-ups, silently disabling mule detection (R7) and the number-on-file check. `mandate_guard`
   forbids changing `account_bidx` on ACTIVE or PROPOSED mandates even for the owner role, so a re-index would have to

@@ -75,7 +75,7 @@ from paycheck.config import Settings, settings_from_env
 from paycheck.contracts import Role
 from paycheck.errors import PayCheckError
 
-EXTENSION_MODULES: tuple[str, ...] = ("paycheck.retention.cli", "paycheck.replay.cli")
+EXTENSION_MODULES: tuple[str, ...] = ("paycheck.retention.cli", "paycheck.replay.cli", "paycheck.rekey.cli")
 
 EXIT_OK = 0
 EXIT_ERROR = 1
