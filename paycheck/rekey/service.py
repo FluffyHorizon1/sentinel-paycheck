@@ -35,8 +35,9 @@ Not moved yet (reported as ``blockers``; a follow-up must design each before an 
 key **certificates** (``user_signing_key.cert_key_id``), ledger-import **activations**
 (``mandate_activation.import_key_id``) and imported **number verifications** (``contact_verification.import_key_id``),
 payment **manifests** (``payment_batch.signing_key_id``) and audit **checkpoints** (``audit_checkpoint.key_id``).
-Audit-event MACs are never rewritten (the chain is append-only); ``paycheck audit verify`` with the retirement
-ring shows which events depend on the id.
+Audit-event MACs can never be rewritten (the chain is append-only), so events MAC'd under the id are counted as a
+blocker too (``audit_event.mac``): until a design for retiring a key id from the audit trail exists, ``check`` stays
+red for any database whose chain holds events from that id.
 
 The blind-index key id is out of scope (OPERATIONS section 3.3): it can never be retired with this tool.
 """
@@ -54,6 +55,7 @@ from typing import Any
 import psycopg
 from psycopg import sql
 
+from paycheck.audit.chain import event_mac, parse_payload
 from paycheck.crypto import signing as crypto_signing
 from paycheck.crypto.aead import FieldContext, ciphertext_key_id, decrypt_field_bytes, encrypt_field
 from paycheck.crypto.keys import Keyring
@@ -208,11 +210,35 @@ def _header_key_id(blob: bytes) -> str:
         return "?"
 
 
-def _blockers(conn: psycopg.Connection[Any], retire_id: str) -> dict[str, int]:
+AUDIT_MAC_BLOCKER = "audit_event.mac"
+AUDIT_PAGE = 1000
+_AUDIT_PAGE = sql.SQL("SELECT seq, payload FROM audit_event WHERE seq > %s ORDER BY seq LIMIT %s")
+
+
+def _audit_events_macd_under(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str) -> int:
+    """Audit events whose MAC verifies under ``retire_id``'s key. The chain is append-only, so these cannot be
+    re-MAC'd: once the id leaves the ring they fail ``paycheck audit verify`` as ``mac_invalid``."""
+    found, last = 0, 0
+    while True:
+        rows = fetch_all(conn, _AUDIT_PAGE, (last, AUDIT_PAGE))
+        if not rows:
+            return found
+        for row in rows:
+            body = parse_payload(bytes(row["payload"]))
+            if not isinstance(body, str):
+                mac = body.get("mac")
+                rest = {k: v for k, v in body.items() if k != "mac"}
+                if isinstance(mac, str) and hmac.compare_digest(event_mac(keyring, rest, key_id=retire_id), mac):
+                    found += 1
+        last = int(rows[-1]["seq"])
+
+
+def _blockers(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str) -> dict[str, int]:
     found: dict[str, int] = {}
     for label, query in _BLOCKERS:
         rows = fetch_all(conn, query, (retire_id,))
         found[label] = int(rows[0]["n"]) if rows else 0
+    found[AUDIT_MAC_BLOCKER] = _audit_events_macd_under(conn, keyring, retire_id)
     return found
 
 
@@ -260,7 +286,7 @@ def inventory(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *
         kid = _header_key_id(sealed) if sealed is not None else "missing"
         report.payment_files[kid] = report.payment_files.get(kid, 0) + 1
     report.signing_key_wraps = {str(r["key_id"]): int(r["n"]) for r in fetch_all(conn, _LIVE_WRAP_COUNTS)}
-    report.blockers = _blockers(conn, retire_id)
+    report.blockers = _blockers(conn, keyring, retire_id)
     return report
 
 
@@ -397,5 +423,5 @@ def check(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *, ex
             crypto_signing.rewrap_server_layer(wrapped, user_ref=str(row["owner_public_id"]), keyring=ring)
         except (IntegrityFailure, ConfigurationError):
             fail("user_signing_key.wrapped_private_key")
-    report.blockers = _blockers(conn, retire_id)
+    report.blockers = _blockers(conn, keyring, retire_id)
     return report
