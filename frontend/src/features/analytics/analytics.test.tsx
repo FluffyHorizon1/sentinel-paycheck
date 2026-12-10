@@ -65,7 +65,7 @@ describe('fraud analytics', () => {
             )
           : real.fetch(url, init),
     };
-    renderApp('/analytics', { as: 'auditor.sam', server: { ...server, transport } as typeof server });
+    renderApp('/analytics', { as: 'auditor.sam', server: { ...server, transport } });
     expect(await screen.findByText('The cluster explorer is not available on this server')).toBeInTheDocument();
     expect(screen.queryByText('The cluster explorer could not be loaded')).not.toBeInTheDocument();
     expect(await screen.findByRole('figure', { name: 'Invoices by state' }, { timeout: 5000 })).toBeInTheDocument();
