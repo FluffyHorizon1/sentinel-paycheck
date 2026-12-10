@@ -60,7 +60,7 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 | `test-python` | PostgreSQL 16 service, tesseract; pytest with line and branch coverage (`--cov-branch` on `-m "not security"`, then `-m security` with `--cov-append`); JUnit, job-summary table, and `coverage.xml` | any test failure, or combined line coverage under 94.1%, or combined branch coverage under 85.8% |
 | `native` | hardened release build + ctest + ELF hardening check; ASan/UBSan build + ctest; 60 s libFuzzer run (clang, if the runtime exists); `pytest -m native` parity | any failure |
 | `frontend` | `npm ci --ignore-scripts`, `npm audit signatures`, lint, typecheck, test, build, `test:dist`, `npm audit --audit-level=high` | any failure |
-| `supply-chain` | pip-audit on every lock (time-boxed exceptions), gitleaks over full history (pinned image), CycloneDX SBOMs (Python locks + npm lockfile) | vulnerability, expired exception or leaked secret |
+| `supply-chain` | pip-audit on every lock (time-boxed exceptions), gitleaks over the history of the checked-out commit (`--log-opts=HEAD`, pinned image), not every other ref fetched with the repository, CycloneDX SBOMs (Python locks + npm lockfile) | vulnerability, expired exception or leaked secret |
 | `container` (needs `lint`) | hadolint (hash-pinned); build both images (BuildKit + GHA cache, OCI labels); hardened `docker run` smoke tests; Trivy vuln+secret scan of both images (HIGH/CRITICAL, ignore-unfixed) + image SBOMs; full stack `docker compose up --wait` + `scripts/compose-smoke.sh` | any failure |
 | `corpus-eval` | manual only: corpus → replay → train (ephemeral signing key, never uploaded) → evaluate; uploads `reports/` and model manifests | - |
 

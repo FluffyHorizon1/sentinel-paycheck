@@ -371,11 +371,14 @@ jobs:
         run: make install
       - name: Known vulnerabilities in every lock (pip-audit, reviewed time-boxed exceptions)
         run: PIP_AUDIT=.venv/bin/pip-audit bash scripts/audit-locks.sh
-      - name: Secret scan of the full history (gitleaks)
+      - name: Secret scan of the checked-out history (gitleaks)
+        # History of the commit under test (the merge commit on a pull request). fetch-depth 0 also
+        # downloads other branches; --log-opts=HEAD keeps those out of this scan.
         run: |
           mkdir -p reports
           docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
             git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
+            --log-opts=HEAD \
             --report-format sarif --report-path /repo/reports/gitleaks.sarif /repo
       - name: CycloneDX SBOMs (Python locks + npm lockfile)
         run: make sbom
