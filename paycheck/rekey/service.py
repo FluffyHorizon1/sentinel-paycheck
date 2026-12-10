@@ -60,7 +60,8 @@ from paycheck.crypto import signing as crypto_signing
 from paycheck.crypto.aead import FieldContext, ciphertext_key_id, decrypt_field_bytes, encrypt_field
 from paycheck.crypto.keys import Keyring
 from paycheck.db.repositories import execute, fetch_all
-from paycheck.errors import ConfigurationError, IntegrityFailure, PayCheckError
+from paycheck.db.repositories import signing_keys as keys_repo
+from paycheck.errors import ConfigurationError, IntegrityFailure, ValidationFailed
 from paycheck.ingest.storage import ContentStore, sha256_hex
 from paycheck.interfaces import AuditLog
 from paycheck.rekey.registry import COLUMNS, EncryptedColumn
@@ -88,10 +89,6 @@ _LIVE_WRAPS = sql.SQL(
 _LIVE_WRAP_COUNTS = sql.SQL(
     "SELECT wrap_key_id AS key_id, count(*) AS n FROM user_signing_key WHERE revoked_at IS NULL GROUP BY 1 ORDER BY 1"
 )
-_UPDATE_WRAP = sql.SQL(
-    "UPDATE user_signing_key SET wrapped_private_key = %s, wrap_key_id = %s "
-    "WHERE signing_key_id = %s AND revoked_at IS NULL AND wrap_key_id = %s AND wrapped_private_key = %s"
-)
 _ENCRYPTED_FILES = sql.SQL(
     "SELECT batch_id, public_id::text AS public_id, file_sha256, storage_name FROM payment_batch "
     "WHERE file_purged_at IS NULL AND storage_name <> encode(file_sha256, 'hex') ORDER BY batch_id"
@@ -103,12 +100,8 @@ _USER_TRIGGERS = sql.SQL(
 )
 
 
-class RekeyRefused(PayCheckError):
+class RekeyRefused(ValidationFailed):
     """The ring or the requested key id does not allow a retirement."""
-
-    code = "REKEY_REFUSED"
-    http_status = 409
-    public_message = "The key id cannot be retired with this ring."
 
 
 # ===================================================================================== the ring
@@ -331,8 +324,7 @@ def _rekey_wraps(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str
                                                            keyring=keyring)
                 if dry_run:
                     continue
-                if execute(conn, _UPDATE_WRAP, (fresh.wrapped_private_key, fresh.wrap_key_id, row["signing_key_id"],
-                                                retire_id, wrapped.wrapped_private_key)) != 1:
+                if not keys_repo.swap_server_layer(conn, int(row["signing_key_id"]), old=wrapped, new=fresh):
                     raise IntegrityFailure(detail="a signing key changed during re-wrapping; nothing written")
             moved += len(rows)
             if dry_run:

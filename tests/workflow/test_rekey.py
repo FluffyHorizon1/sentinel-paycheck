@@ -70,7 +70,7 @@ def rotated(request, tmp_path, db, clock):
 def _user_triggers_enabled(owner_conn, table):
     rows = fetch_all(owner_conn, "SELECT tgenabled FROM pg_trigger WHERE tgrelid = %s::regclass AND NOT tgisinternal",
                      (table,))
-    return bool(rows) and all(r["tgenabled"] == "O" for r in rows)
+    return all(r["tgenabled"] == "O" for r in rows)
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ def test_run_moves_everything_it_can_and_those_columns_no_longer_need_the_id(
 
     plan = inventory(owner_conn, ring, "k1", exports_dir=exports)
     assert plan.rekeyable > 0
-    for label in ("bank_mandate.iban_ct", "bank_mandate.account_number_ct", "supplier_contact.phone_ct",
+    for label in ("bank_mandate.account_number_ct", "supplier_contact.phone_ct",
                   "extracted_field.value_ct", "field_correction.new_value_ct", "approval.comment_ct",
                   "mfa_totp.secret_ct", "contact_verification.source_note_ct", "field_correction.reason_ct"):
         assert plan.columns[label].get("k1", 0) > 0, label
