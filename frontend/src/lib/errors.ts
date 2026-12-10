@@ -39,6 +39,9 @@ export const FRIENDLY_MESSAGES: Readonly<Record<string, string>> = {
   REQUEST_TIMEOUT:
     'The request took too long to reach PayCheck, so it was not processed and nothing was changed. Check your network connection and try again.',
   CONFIGURATION_ERROR: 'The service is not configured correctly. Contact support and quote the reference below.',
+  // 503 from a server without an optional dependency (e.g. the cluster explorer without scikit-learn): not a
+  // fault, and retrying will not help. AnalyticsPage words this itself; this is the fallback elsewhere.
+  FEATURE_UNAVAILABLE: 'This feature is not available on this PayCheck installation. The rest of PayCheck is unaffected.',
   INVALID_RESPONSE: 'The server sent an unexpected response. Please try again.',
 };
 
