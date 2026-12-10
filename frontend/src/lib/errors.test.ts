@@ -15,7 +15,7 @@ afterEach(() => {
 describe('FEATURE_UNAVAILABLE', () => {
   it('maps the code to the friendly message and does not show the server text', () => {
     const error = new ApiError(503, 'FEATURE_UNAVAILABLE', SERVER_TEXT, 'r-feat');
-    expect(FRIENDLY_MESSAGES.FEATURE_UNAVAILABLE).toBe(FRIENDLY);
+    expect(FRIENDLY_MESSAGES['FEATURE_UNAVAILABLE']).toBe(FRIENDLY);
     expect(errorMessage(error)).toBe(FRIENDLY);
     expect(errorMessage(error)).not.toBe(SERVER_TEXT);
     expect(errorMessage(error)).not.toMatch(/sklearn|scikit-learn|optional dependency|busy|Traceback/i);
