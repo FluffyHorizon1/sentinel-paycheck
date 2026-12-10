@@ -22,14 +22,20 @@ and a different active id:
       after. The owner role could drop the triggers anyway; this is no new capability.
     * **Payment files** - decrypted, checked against ``file_sha256``, re-encrypted, stored under the new
       ciphertext digest and the batch's ``storage_name`` switched (the signed manifest does not name the file, it
-      names ``file_sha256``, which does not change). The old file is removed after commit.
-    * **Approval-key envelopes** - only the server (outer) layer is re-sealed
+      names ``file_sha256``, which does not change). The old file is removed after commit; files an
+      interrupted run leaves behind are removed by the next ``run`` or by ``cleanup``.
+    * **Approval-key envelopes** (revoked keys included) - only the server (outer) layer is re-sealed
       (:func:`paycheck.crypto.signing.rewrap_server_layer`); no password is needed and the key pair is unchanged.
     One ``keys.rekey.completed`` audit event records the counts (MAC'd under the active id).
+``cleanup`` (``paycheck rekey cleanup``)
+    Removes payment files no batch references: superseded files under the retiring id at once, any other
+    unreferenced file once it is older than ``--min-age-seconds`` (default one hour). Idempotent; ``run`` performs the
+    first part itself at the end, so an interrupted run is resumed by running it again.
 ``check`` (``paycheck rekey check``)
     Read-only, with the *retirement ring* (the ring minus the retiring id): every field ciphertext and payment
-    file must decrypt, every live envelope's outer layer must open, and there must be no blockers. Only then is it
-    safe to remove the id from ``PAYCHECK_ROOT_KEYS``.
+    file must decrypt and every envelope's outer layer (revoked keys included) must open. Blockers also include any
+    value, envelope or stored file that still names the retiring id, and any stored file no batch references. Only
+    with no failures and no blockers is it safe to remove the id from ``PAYCHECK_ROOT_KEYS``.
 
 Not moved yet (reported as ``blockers``; a follow-up must design each before an id that signed them can go):
 key **certificates** (``user_signing_key.cert_key_id``), ledger-import **activations**
@@ -46,6 +52,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -81,18 +90,26 @@ _BLOCKERS: tuple[tuple[str, sql.SQL], ...] = (
     ("audit_checkpoint.key_id", sql.SQL("SELECT count(*) AS n FROM audit_checkpoint WHERE key_id = %s")),
 )
 
-_LIVE_WRAPS = sql.SQL(
+# Every approval-key envelope, revoked keys included: each names the root key id of its outer layer.
+_WRAPS = sql.SQL(
     "SELECT k.signing_key_id, k.public_key, k.wrapped_private_key, k.kdf_salt, k.kdf_params, k.wrap_key_id, "
     "u.public_id::text AS owner_public_id FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
-    "WHERE k.revoked_at IS NULL AND k.wrap_key_id = %s ORDER BY k.signing_key_id LIMIT %s"
+    "WHERE k.wrap_key_id = %s ORDER BY k.signing_key_id LIMIT %s"
 )
-_LIVE_WRAP_COUNTS = sql.SQL(
-    "SELECT wrap_key_id AS key_id, count(*) AS n FROM user_signing_key WHERE revoked_at IS NULL GROUP BY 1 ORDER BY 1"
+_ALL_WRAPS = sql.SQL(
+    "SELECT k.public_key, k.wrapped_private_key, k.kdf_salt, k.kdf_params, k.wrap_key_id, "
+    "u.public_id::text AS owner_public_id FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
+    "ORDER BY k.signing_key_id"
 )
+_WRAP_COUNTS = sql.SQL("SELECT wrap_key_id AS key_id, count(*) AS n FROM user_signing_key GROUP BY 1 ORDER BY 1")
 _ENCRYPTED_FILES = sql.SQL(
     "SELECT batch_id, public_id::text AS public_id, file_sha256, storage_name FROM payment_batch "
     "WHERE file_purged_at IS NULL AND storage_name <> encode(file_sha256, 'hex') ORDER BY batch_id"
 )
+_REFERENCED_FILES = sql.SQL("SELECT storage_name FROM payment_batch WHERE file_purged_at IS NULL")
+_STORED_NAME = re.compile(r"[a-f0-9]{64}|\.tmp-[a-f0-9]{32}")  # ContentStore names and its temporary files
+_HEADER_BYTES = 128  # enough for any PCE1 header (magic, key id, nonce) plus the minimum ciphertext and tag
+CLEANUP_MIN_AGE_SECONDS = 3600  # unreferenced files younger than this may belong to an export still committing
 _UPDATE_FILE = sql.SQL("UPDATE payment_batch SET storage_name = %s WHERE batch_id = %s AND storage_name = %s")
 _USER_TRIGGERS = sql.SQL(
     "SELECT tgname FROM pg_trigger WHERE tgrelid = %s::regclass AND NOT tgisinternal AND tgenabled <> 'D' "
@@ -132,7 +149,7 @@ class Inventory:
     active_id: str
     columns: dict[str, dict[str, int]] = field(default_factory=dict)  # label -> key id ("?" = not PCE1) -> count
     payment_files: dict[str, int] = field(default_factory=dict)
-    signing_key_wraps: dict[str, int] = field(default_factory=dict)  # live keys only
+    signing_key_wraps: dict[str, int] = field(default_factory=dict)  # every key, revoked included
     blockers: dict[str, int] = field(default_factory=dict)  # label -> rows under the retiring id
 
     @property
@@ -164,11 +181,33 @@ class RunReport:
     def total(self) -> int:
         return sum(self.fields.values()) + self.payment_files + self.signing_key_wraps
 
+    @property
+    def complete(self) -> bool:
+        """``False`` while superseded payment files are still in storage (run ``rekey cleanup``)."""
+        return not self.old_files_left
+
     def as_dict(self) -> dict[str, Any]:
         return {"retire_id": self.retire_id, "active_id": self.active_id, "dry_run": self.dry_run,
                 "fields": self.fields, "payment_files": self.payment_files,
                 "signing_key_wraps": self.signing_key_wraps, "total": self.total,
-                "old_files_left": self.old_files_left}
+                "old_files_left": self.old_files_left, "complete": self.complete}
+
+
+@dataclass
+class CleanupReport:
+    retire_id: str
+    dry_run: bool
+    deleted: list[str] = field(default_factory=list)
+    kept_recent: list[str] = field(default_factory=list)  # unreferenced but younger than the minimum age
+    failed: list[str] = field(default_factory=list)  # could not be removed
+
+    @property
+    def complete(self) -> bool:
+        return not self.kept_recent and not self.failed
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"retire_id": self.retire_id, "dry_run": self.dry_run, "deleted": self.deleted,
+                "kept_recent": self.kept_recent, "failed": self.failed, "complete": self.complete}
 
 
 @dataclass
@@ -245,6 +284,82 @@ def _payment_files(conn: psycopg.Connection[Any], exports_dir: Path) -> Iterator
         yield row, sealed
 
 
+@dataclass(frozen=True)
+class StoredFile:
+    name: str
+    key_id: str  # key id in the PCE1 header; "?" when the file is not PCE1 or cannot be read
+    referenced: bool  # named by a payment batch whose file has not been purged
+    age_seconds: float
+
+
+def stored_files(exports_dir: Path, referenced: set[str], *, now: float | None = None) -> list[StoredFile]:
+    """Every payment file (and leftover temporary file) in ``exports_dir``, with its header key id."""
+    if not exports_dir.is_dir():
+        return []
+    clock = time.time() if now is None else now
+    found: list[StoredFile] = []
+    for path in sorted(exports_dir.iterdir()):
+        if path.is_symlink() or not path.is_file() or _STORED_NAME.fullmatch(path.name) is None:
+            continue
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(_HEADER_BYTES)
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        found.append(StoredFile(path.name, _header_key_id(head), path.name in referenced, clock - modified))
+    return found
+
+
+def _referenced(conn: psycopg.Connection[Any]) -> set[str]:
+    return {str(r["storage_name"]) for r in fetch_all(conn, _REFERENCED_FILES)}
+
+
+def deletable(file: StoredFile, retire_id: str, *, min_age_seconds: float) -> bool:
+    """An unreferenced file is removed at once if it names the retiring id (nothing writes new files under it) and
+    otherwise only after ``min_age_seconds`` (an export writes its file before its row commits)."""
+    if file.referenced:
+        return False
+    return file.key_id == retire_id or file.age_seconds >= min_age_seconds
+
+
+def _remove(directory: Path, name: str) -> bool:
+    try:
+        os.unlink(directory / name)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _sweep(conn: psycopg.Connection[Any], retire_id: str, exports_dir: Path, *, min_age_seconds: float,
+           dry_run: bool, report: CleanupReport) -> None:
+    """Delete unreferenced files that :func:`deletable` allows. The batch table is share-locked while the references
+    are read and the files removed, so a file cannot become referenced in between."""
+    with conn.transaction():
+        execute(conn, sql.SQL("LOCK TABLE payment_batch IN SHARE MODE"))
+        for file in stored_files(exports_dir, _referenced(conn)):
+            if file.referenced:
+                continue
+            if not deletable(file, retire_id, min_age_seconds=min_age_seconds):
+                report.kept_recent.append(file.name)
+            elif dry_run or _remove(exports_dir, file.name):
+                report.deleted.append(file.name)
+            else:
+                report.failed.append(file.name)
+
+
+def cleanup(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *, exports_dir: Path,
+            min_age_seconds: float = CLEANUP_MIN_AGE_SECONDS, dry_run: bool = False) -> CleanupReport:
+    """Remove payment files no batch references: superseded files under ``retire_id`` (left by a failed delete or an
+    interrupted ``run``) and, once older than ``min_age_seconds``, any other unreferenced file. Idempotent."""
+    validate_retirement(keyring, retire_id)
+    report = CleanupReport(retire_id=retire_id, dry_run=dry_run)
+    _sweep(conn, retire_id, exports_dir, min_age_seconds=min_age_seconds, dry_run=dry_run, report=report)
+    return report
+
+
 def _reseal(keyring: Keyring, blob: bytes, context: FieldContext) -> bytes:
     """Decrypt under the id the value names, encrypt under the active id, and prove the new value round-trips."""
     plaintext = decrypt_field_bytes(keyring, blob, context)
@@ -278,9 +393,26 @@ def inventory(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *
     for _row, sealed in _payment_files(conn, exports_dir):
         kid = _header_key_id(sealed) if sealed is not None else "missing"
         report.payment_files[kid] = report.payment_files.get(kid, 0) + 1
-    report.signing_key_wraps = {str(r["key_id"]): int(r["n"]) for r in fetch_all(conn, _LIVE_WRAP_COUNTS)}
+    report.signing_key_wraps = {str(r["key_id"]): int(r["n"]) for r in fetch_all(conn, _WRAP_COUNTS)}
     report.blockers = _blockers(conn, keyring, retire_id)
+    report.blockers.update(_remaining(conn, retire_id, exports_dir))
     return report
+
+
+def _remaining(conn: psycopg.Connection[Any], retire_id: str, exports_dir: Path) -> dict[str, int]:
+    """Anything that still names ``retire_id`` - every registered column, every envelope (revoked included) and every
+    stored file whether referenced or not - plus files no batch references."""
+    columns = 0
+    for column in COLUMNS:
+        columns += sum(int(r["n"]) for r in fetch_all(conn, column.count_sql()) if r["key_id"] == retire_id)
+    wraps = sum(int(r["n"]) for r in fetch_all(conn, _WRAP_COUNTS) if r["key_id"] == retire_id)
+    files = stored_files(exports_dir, _referenced(conn))
+    return {
+        "retiring_key.columns": columns,
+        "retiring_key.signing_key_wraps": wraps,
+        "retiring_key.payment_files": sum(1 for f in files if f.key_id == retire_id),
+        "payment_files.unreferenced": sum(1 for f in files if not f.referenced),
+    }
 
 
 # ===================================================================================== run
@@ -312,7 +444,7 @@ def _rekey_wraps(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str
     moved = 0
     while True:
         with conn.transaction():
-            rows = fetch_all(conn, _LIVE_WRAPS, (retire_id, None if dry_run else batch_size))
+            rows = fetch_all(conn, _WRAPS, (retire_id, None if dry_run else batch_size))
             if not rows:
                 return moved
             for row in rows:
@@ -353,8 +485,11 @@ def _rekey_files(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str
             if execute(conn, _UPDATE_FILE, (new_name, row["batch_id"], old_name)) != 1:
                 raise IntegrityFailure(detail="a payment batch changed during re-encryption; nothing written")
         report.payment_files += 1
-        if not store.delete(old_name):  # pragma: no cover - already gone
-            report.old_files_left.append(old_name)
+        _remove(exports_dir, old_name)  # anything left behind is swept below (and by ``rekey cleanup``)
+    if not dry_run:  # resume: superseded files under the retiring id that an earlier run could not remove
+        swept = CleanupReport(retire_id=retire_id, dry_run=False)
+        _sweep(conn, retire_id, exports_dir, min_age_seconds=float("inf"), dry_run=False, report=swept)
+        report.old_files_left.extend(swept.failed)
 
 
 def run(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *, exports_dir: Path,
@@ -403,10 +538,7 @@ def check(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *, ex
                 raise IntegrityFailure(detail="payment file digest mismatch")
         except (IntegrityFailure, ConfigurationError, UnicodeDecodeError):
             fail("payment_batch.file")
-    for row in fetch_all(conn, sql.SQL(
-            "SELECT k.public_key, k.wrapped_private_key, k.kdf_salt, k.kdf_params, k.wrap_key_id, "
-            "u.public_id::text AS owner_public_id FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
-            "WHERE k.revoked_at IS NULL ORDER BY k.signing_key_id")):
+    for row in fetch_all(conn, _ALL_WRAPS):
         report.checked += 1
         wrapped = crypto_signing.WrappedSigningKey(
             public_key=bytes(row["public_key"]), wrapped_private_key=bytes(row["wrapped_private_key"]),
