@@ -395,7 +395,6 @@ def inventory(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *
         report.payment_files[kid] = report.payment_files.get(kid, 0) + 1
     report.signing_key_wraps = {str(r["key_id"]): int(r["n"]) for r in fetch_all(conn, _WRAP_COUNTS)}
     report.blockers = _blockers(conn, keyring, retire_id)
-    report.blockers.update(_remaining(conn, retire_id, exports_dir))
     return report
 
 
@@ -548,4 +547,5 @@ def check(conn: psycopg.Connection[Any], keyring: Keyring, retire_id: str, *, ex
         except (IntegrityFailure, ConfigurationError):
             fail("user_signing_key.wrapped_private_key")
     report.blockers = _blockers(conn, keyring, retire_id)
+    report.blockers.update(_remaining(conn, retire_id, exports_dir))
     return report
