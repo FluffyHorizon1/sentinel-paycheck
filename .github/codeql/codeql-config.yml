@@ -1,0 +1,5 @@
+# Scope for the CodeQL workflow. Snippets under .semgrep/tests are inputs for the
+# project's own rule self-tests; they are not application code.
+name: PayCheck
+paths-ignore:
+  - ".semgrep/tests/**"
