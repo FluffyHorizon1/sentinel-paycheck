@@ -578,7 +578,9 @@ jobs:
           chmod 600 "$RUNNER_TEMP/secrets/db_app_password"
           .venv/bin/paycheck db set-role-password --role paycheck_app --password-file "$RUNNER_TEMP/secrets/db_app_password"
           app_password="$(tr -d '\n\r' < "$RUNNER_TEMP/secrets/db_app_password")"
+          echo "::add-mask::${app_password}"
           database_url="$(printf '%s%s:%s@%s' 'postgresql://' 'paycheck_app' "${app_password}" '127.0.0.1:5432/paycheck')"
+          echo "::add-mask::${database_url}"
           mkdir -p var
           export PAYCHECK_DATABASE_URL="${database_url}"
           .venv/bin/paycheck seed --ledger data/fixtures/ledger_seed.json --users-out var/seed-users.json
