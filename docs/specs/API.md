@@ -115,7 +115,8 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 
 | Method | Path | Roles | Request | Response | Notes |
 |---|---|---|---|---|---|
-| GET | `/api/health` | public | – | `{"status":"ok"}` | no DB details |
+| GET | `/api/health` | public | – | `{"status":"ok"}` | liveness only: never touches the database (container `HEALTHCHECK`) |
+| GET | `/api/ready` | public | – | `{"status":"ready","checks":{"database":"ok","audit_chain":"ok"}}` | readiness: `SELECT 1` and the audit-chain head (newest event's hash and link; not a chain walk), each bounded at 2 s; `503` with `"status":"not_ready"` and each check `ok`/`fail`/`skipped` - no error text, DSN or hash; `Cache-Control: no-store` |
 | GET | `/api/auth/session` | public | – | `SessionInfo` | `stage: anonymous` when no session |
 | POST | `/api/auth/login` | public | `LoginRequest` | `SessionInfo` | sets cookie; stage `password_verified` (authenticator enrolled, also with an administrator-set password), `mfa_enrolment` or `password_change_required` (administrator-set password, no authenticator); creates the user's approval signing key at the first password login (deferred to the password change when the password was set by an administrator); uniform error + timing for unknown users; per-IP rate limit; sign-in throttling per client, per trusted device and account-wide for untrusted clients (`423` + `Retry-After`, unknown usernames identical, existing sessions never affected); an administrator-issued credential expires after 24 h and a recovery code opens one sign-in only |
 | GET | `/api/auth/mfa/enrolment` | stage `mfa_enrolment` | – | `MfaEnrolment` | creates (unconfirmed) secret once |

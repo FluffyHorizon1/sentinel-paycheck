@@ -128,6 +128,7 @@ ROUTE_PERMISSIONS: dict[tuple[str, str], frozenset[Permission]] = {
 PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/health"),
+        ("GET", "/api/ready"),  # readiness probe: names failed checks only (paycheck.api.readiness)
         ("GET", "/api/auth/session"),
         ("POST", "/api/auth/login"),
         ("POST", "/api/auth/logout"),  # any stage, including none: logging out never needs authorisation
