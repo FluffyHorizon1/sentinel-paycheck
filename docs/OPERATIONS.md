@@ -770,6 +770,87 @@ Run `--dry-run` first after any change to the schedule. **There is no legal hold
 loses its `.eml` after 90 days like any other. Until a hold flag exists, export the evidence of an open case
 (original file, e-mail, audit events) to the case file before the purge date.
 
+### 7.1 Data-subject access, rectification and erasure
+
+This is the operator procedure for a request from a supplier contact or a staff user. It uses the jobs and guards
+that exist today. It does not add a command. The design reasons are in [`governance/DPIA.md`](governance/DPIA.md)
+§4.9 and [`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md). The data protection lead records
+the request, the decision and the date. The response is due within one calendar month. Do not put the subject's
+name, e-mail address, phone number or bank details in the ticket, the audit chain or a log line; keep an internal
+reference and the supplier or user id.
+
+**Find the person.** A supplier is located in the console by the name or company number they gave. The row's
+public id is the handle for everything else: `supplier_contact`, domains, sender addresses, `bank_mandate`,
+invoices that name that supplier, `extracted_field`, `field_correction`, `callback_verification`, and the stored
+document. A staff user is `app_user` looked up by username, then their sessions, MFA row and signing key.
+Approvals and activations they made stay as evidence; those rows point at the user id, they are not a second
+copy of the name. Free text that is not a ledger column lives in `email_message` (subject, from-address,
+display name), `callback_verification.spoke_to_ct` and `notes_ct`, `field_correction.reason_ct` and
+`approval.comment_ct`. Those values are encrypted. Read them through the application. Do not treat a ciphertext
+column as the answer, and do not try to reverse a blind index: it is a keyed equality token, not the account
+number (`paycheck/crypto/blind_index.py`).
+
+**Access.** There is no subject-access export command. An operator with the role that can already see the record
+collects it from the console. Audit events are listed by object (`GET /api/invoices/{id}/audit`). Say in the
+response that the chain is included as a list of events and that it does not contain the personal data: the PII
+guard (`paycheck/audit/pii.py`) refuses names, e-mail addresses, phone numbers, bank identifiers and full IP
+addresses, so a payload is ids, enums, counts and hashes. Actor display names are joined from `app_user` at read
+time; they are not stored in the payload.
+
+**Rectification.** An invoice field is corrected through the correction flow (`paycheck/policy/corrections.py`):
+the new value is validated, encrypted and audited. Bank details change by proposing a new mandate under dual
+control, not by editing an ACTIVE mandate in place. The application role may update `app_user.display_name` and
+may not change `username` (the grants in `db/migrations/0001_core.sql`). Record what was changed.
+
+**Erasure, when the law allows it.** VAT records and payment evidence are kept for six years
+(`RETENTION_SCHEDULE.md` R-2, R-3, R-7; Art. 17(3)(b) and (e)). If that exception applies, refuse the erasure,
+say why, and keep the decision. Do not delete the row to be helpful.
+
+**There is no per-subject erasure command.** `paycheck retention run` takes only `--dry-run`. It has no class or
+subject selector: each run purges every class below for every record that has passed its retention period
+(`paycheck/retention/service.py`), and it cannot remove one person's data early. Running it for a request does
+nothing for that subject's recent data. If early erasure of one of these classes is granted, record the request
+as blocked, exactly as for extracted values (R-7) and staff accounts (R-9) below, and tell the subject when the
+schedule will remove the data. Do not hand-write SQL. A per-subject erasure tool is a follow-up roadmap item
+("Per-subject erasure tool for DSAR early erasure" in the issue tracker).
+
+What the retention schedule removes, and when, so the response can say it:
+
+| Data | Removed by | When | What remains |
+|---|---|---|---|
+| Raw e-mail (subject, from-address, display name) and the `.eml` | `paycheck retention run` (`email_raw`) | 90 days after last use | The authentication verdict, which has no sender identity |
+| Invoice file, previews, redacted previews | `paycheck retention run` (`invoice_document`) | 2190 days (6 years) | The invoice row |
+| Name spoken to, and the call-back notes | `paycheck retention run` (`callback_notes`) | 2190 days (6 years) | Who, when, which number id, outcome, checks. `pii_purged_at` is set |
+| Ended sessions | `paycheck retention run` (`session`) | 30 days after the session ended | The authentication events in the chain |
+| Payment file | `paycheck retention run` (`payment_export`) | 90 days after the batch was created | Batch, items, signed manifest. A later download is refused |
+| Plaintext of a REJECTED mandate | `paycheck retention purge-rejected-mandates` with `PAYCHECK_ADMIN_DSN` | 730 days | The blind index, so mule detection still matches |
+
+The periods are the defaults; the live values are the `retention_rule` rows. Both commands act on every record
+past its period, never on one subject. Run `--dry-run` first. The owner DSN is not on the API container (§7).
+
+**What must not be done.**
+
+* Do not `DELETE` or `UPDATE` `audit_event`, `audit_checkpoint`, or the witness file. The chain is append-only
+  (DB-6) and holds no personal data, so erasing the business tables does not require editing it. A purge appends
+  `retention.purged`, which is a normal link. Deleting a link makes `paycheck audit verify` exit 3.
+* Do not null `supplier_contact` ciphertext or delete a contact. `supplier_contact_guard` refuses that for every
+  role, the owner included (R-12). The purge of a retired number is designed and not built. Tell the subject the
+  number stays encrypted until that purge exists, unless the six-year exception already applies. The privacy
+  notice must not promise otherwise (`RETENTION_SCHEDULE.md` §4).
+* Do not delete `app_user`. Audit, approval and activation rows reference it. There is no `user anonymise`
+  command (R-9). Deactivate the account (§3.5), which revokes sessions and the approval key. The username and
+  display name stay until that command exists.
+* Do not change `account_bidx`. `mandate_guard` forbids it on ACTIVE and PROPOSED mandates, and dropping it
+  disables mule detection.
+* Do not become a superuser to force an `UPDATE` the guard rejected. Extracted values, correction reasons and
+  approval comments have no erase command yet (R-7). Record the request as blocked.
+
+**After a purge the jobs above actually performed.** Run `paycheck audit verify` (§5.3). Exit 0 means the chain
+is intact. Exit 4 means the only problems are anomalies a checkpoint already recorded. Exit 3 means the chain
+was damaged; stop and follow §6.3. A retention purge does not by itself cause exit 3, because it does not rewrite
+the chain. The next backup still holds the pre-purge bytes until that set ages out (35 days, R-13). Say so in
+the response. After any restore, run `paycheck retention run` again (§8).
+
 ## 8. Backups and restore test
 
 ### 8.1 Backups (`scripts/backup.sh`)
