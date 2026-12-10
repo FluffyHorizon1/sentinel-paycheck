@@ -225,7 +225,7 @@ next completed sign-in), and the in-memory login throttle starts afresh. Plan th
 
 * **Retiring an old key id is only partly supported (`paycheck rekey`, issue #45).** `paycheck rekey plan|run|check
   --retire <id>` moves what it can to the active id: every field ciphertext (`paycheck/rekey/registry.py` lists each
-  column), encrypted payment files, and the server (outer) layer of live approval-key envelopes. The remaining
+  column), encrypted payment files, and the server (outer) layer of every approval-key envelope, revoked ones included. The remaining
   artefacts are **signed or MAC'd under the old id and cannot be moved yet**, and `plan`/`check` report them as
   blockers: key **certificates** (`user_signing_key.cert_key_id`), ledger-import **activations** and
   **number verifications** (`import_key_id`), payment **manifests** (`payment_batch.signing_key_id`), audit
@@ -238,15 +238,26 @@ next completed sign-in), and the in-memory login throttle starts afresh. Plan th
   ACTIVE mandates count as *no mandate* (§2.3 step 5). Keep every id that has ever been active, and escrow the ring
   (pre-flight item 13). The tool is the prerequisite for answering a suspected ring compromise
   ([`SECURITY.md`](SECURITY.md) §14, R16): it removes the *confidentiality* dependence on the old id (field data,
-  payment files, approval-key envelopes), which is the part a leaked root key would expose.
+  payment files, approval-key envelopes).
 * **Running it** (owner role; quiet period: each batch takes an exclusive table lock).
   1. Rotate first (§3.2): add the new id, make it active, restart. Keep the old id in the ring; the blind-index id stays.
   2. `paycheck rekey plan --retire OLD` - counts per column, file and envelope, and the blockers.
   3. `paycheck rekey run --retire OLD --dry-run` - decrypts everything and writes nothing; then `paycheck rekey run
      --retire OLD`. It is idempotent and resumable: a failed batch rolls back (triggers included) and the next run
      continues. A value that fails authentication stops the run - investigate it as a possible integrity incident.
-  4. `paycheck rekey check --retire OLD` - opens everything with the ring *minus* OLD; exit 3 while anything still
-     needs it. `paycheck audit verify` must still pass with the full ring. Record the output in the change ticket.
+     Each payment file is re-encrypted by writing the new file, committing the row that names it, then deleting the
+     old file; `run` ends by removing old-id files that no row names any more (left by an earlier interrupted run) and
+     exits 3 if an old file could not be removed.
+  4. `paycheck rekey cleanup --retire OLD [--dry-run] [--min-age-seconds 3600]` - removes stored payment files that no
+     batch names: at once if their header names OLD, otherwise only once older than the minimum age (an export writes
+     its file just before its row commits). It holds a share lock on `payment_batch` while it re-reads the references,
+     never touches a referenced file, treats an already-missing file as removed, and is safe to repeat after any
+     interruption. Exit 3 while a file was kept for age or could not be removed.
+  5. `paycheck rekey check --retire OLD` - opens everything with the ring *minus* OLD; exit 3 while anything still
+     needs it. Besides the blockers above it reports `retiring_key.columns`, `retiring_key.signing_key_wraps` and
+     `retiring_key.payment_files` (ciphertext anywhere, revoked envelopes and unreferenced files included, whose key
+     id is still OLD) and `payment_files.unreferenced` (stored files no batch names); each must be 0 - if not, rerun
+     step 3 or 4. `paycheck audit verify` must still pass with the full ring. Record the output in the change ticket.
   Each batch locks its table, disables that table's user triggers (the guards forbid in-place rewrites even for the
   owner), rewrites only the ciphertext column with a re-encryption of the same plaintext under the same associated data
   (verified by decrypting the new value, compare-and-swap on the old value), re-enables the triggers and commits, all in
