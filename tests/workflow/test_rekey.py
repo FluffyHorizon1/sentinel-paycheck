@@ -17,7 +17,7 @@ from paycheck.auth.core import SecurityCore
 from paycheck.config import settings_for_tests
 from paycheck.contracts import ApprovalDecision, FieldName
 from paycheck.crypto import signing as crypto_signing
-from paycheck.crypto.aead import ciphertext_key_id
+from paycheck.crypto.aead import FieldContext, ciphertext_key_id, encrypt_field
 from paycheck.db.repositories import fetch_all, fetch_one
 from paycheck.db.repositories import signing_keys as keys_repo
 from paycheck.errors import IntegrityFailure
@@ -26,7 +26,8 @@ from paycheck.ingest.service import ingest_invoice
 from paycheck.policy import approvals, corrections
 from paycheck.policy.context import WorkflowContext
 from paycheck.policy.invoice_state import get_invoice
-from paycheck.rekey import RekeyRefused, check, inventory, retirement_ring, run
+from paycheck.rekey import RekeyRefused, check, cleanup, inventory, retirement_ring, run
+from paycheck.rekey import service as rekey_service
 from paycheck.rekey.registry import COLUMNS
 from tests.workflow.workflow_kit import (
     KIT_PASSWORD,
@@ -40,6 +41,8 @@ from tests.workflow.workflow_kit import (
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
 KEYS = {"k1": b"\x11" * 32, "k2": b"\x22" * 32, "kb": b"\x33" * 32}
+RESIDUAL = ("retiring_key.columns", "retiring_key.signing_key_wraps", "retiring_key.payment_files",
+            "payment_files.unreferenced")
 BLOCKERS = {"user_signing_key.cert_key_id", "mandate_activation.import_key_id", "contact_verification.import_key_id",
             "payment_batch.signing_key_id", "audit_checkpoint.key_id", "audit_event.mac"}
 
@@ -103,12 +106,19 @@ def populated(workflow, db, owner_conn, keyring, clerk, approver, approver2, clo
 
 
 def test_run_moves_everything_it_can_and_those_columns_no_longer_need_the_id(
-        populated, workflow, rotated, db, owner_conn, settings, approver):
+        populated, workflow, rotated, db, owner_conn, settings, approver, approver2, clock):
     _ledger, batch_id = populated
     core2, workflow2 = rotated
     ring = core2.keyring
     exports = settings.exports_dir
     _name, before = download(workflow, approver.principal(), batch_id)
+    assert keys_repo.revoke_active(owner_conn, approver2.user_id, now=clock.now()) is not None  # covered too
+    revoked = fetch_one(owner_conn, "SELECT count(*) AS n FROM user_signing_key WHERE revoked_at IS NOT NULL")["n"]
+    assert revoked >= 1
+
+    early = check(owner_conn, ring, "k1", exports_dir=exports)  # before the run: every residual is reported
+    assert not early.ok and early.failures
+    assert all(early.blockers[label] > 0 for label in RESIDUAL[:3]) and early.blockers["payment_files.unreferenced"] == 0
 
     plan = inventory(owner_conn, ring, "k1", exports_dir=exports)
     assert plan.rekeyable > 0
@@ -135,7 +145,10 @@ def test_run_moves_everything_it_can_and_those_columns_no_longer_need_the_id(
     # Every value, the payment file and every live approval key opens with k1 gone from the ring.
     verdict = check(owner_conn, ring, "k1", exports_dir=exports)
     assert verdict.failures == {} and verdict.checked > 0
-    assert not verdict.ok and set(verdict.blockers) == BLOCKERS  # certificates, import activations, MACs: still k1
+    assert not verdict.ok and set(verdict.blockers) == BLOCKERS | set(RESIDUAL)  # certificates, activations, MACs
+    assert all(verdict.blockers[label] == 0 for label in RESIDUAL)
+    wraps = fetch_all(owner_conn, "SELECT wrap_key_id, revoked_at IS NOT NULL AS revoked FROM user_signing_key")
+    assert {r["wrap_key_id"] for r in wraps} == {"k2"} and any(r["revoked"] for r in wraps)
     only_new = retirement_ring(ring, "k1")
     with db.connection() as conn:
         for user in fetch_all(conn, "SELECT user_id FROM app_user"):
@@ -190,3 +203,104 @@ def test_a_payment_file_that_was_altered_stops_the_run(populated, rotated, owner
     with pytest.raises(IntegrityFailure):
         run(owner_conn, ring, "k1", exports_dir=settings.exports_dir)
     assert check(owner_conn, ring, "k1", exports_dir=settings.exports_dir).failures.get("payment_batch.file") == 1
+
+
+# ---------------------------------------------------------------------------------------------- payment-file storage
+def _files(exports):
+    return sorted(p.name for p in exports.iterdir() if not p.name.startswith("."))
+
+
+def _batch_file(owner_conn):
+    return fetch_one(owner_conn, "SELECT storage_name FROM payment_batch")["storage_name"]
+
+
+def test_check_reports_unreferenced_files_and_cleanup_removes_them(populated, rotated, owner_conn, settings):
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (original,) = _files(exports)
+    stray_old = exports / ("a" * 64)  # an unreferenced copy under the retiring id
+    stray_old.write_bytes((exports / original).read_bytes())
+    stray_new = exports / ("b" * 64)  # an unreferenced file under the active id (as an export still committing)
+    stray_new.write_bytes(encrypt_field(ring, b"x", FieldContext("payment_batch", "file", "unreferenced")))
+
+    verdict = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert verdict.blockers["payment_files.unreferenced"] == 2 and verdict.blockers["retiring_key.payment_files"] == 2
+
+    first = cleanup(owner_conn, ring, "k1", exports_dir=exports)  # default minimum age keeps the young active-id file
+    assert first.deleted == [stray_old.name] and first.kept_recent == [stray_new.name] and not first.complete
+    dry = cleanup(owner_conn, ring, "k1", exports_dir=exports, min_age_seconds=0, dry_run=True)
+    assert dry.deleted == [stray_new.name] and stray_new.exists()
+    second = cleanup(owner_conn, ring, "k1", exports_dir=exports, min_age_seconds=0)
+    assert second.deleted == [stray_new.name] and second.complete
+    assert cleanup(owner_conn, ring, "k1", exports_dir=exports, min_age_seconds=0).deleted == []  # idempotent
+    assert _files(exports) == [original] == [_batch_file(owner_conn)]
+    assert check(owner_conn, ring, "k1", exports_dir=exports).blockers["payment_files.unreferenced"] == 0
+
+
+def test_interruption_between_commit_and_delete_is_resumed_by_the_next_run(populated, rotated, owner_conn, settings,
+                                                                           monkeypatch):
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    real_remove = rekey_service._remove
+
+    def interrupted(directory, name):
+        raise RuntimeError("simulated interruption")
+
+    monkeypatch.setattr(rekey_service, "_remove", interrupted)
+    with pytest.raises(RuntimeError):
+        run(owner_conn, ring, "k1", exports_dir=exports)
+    new = _batch_file(owner_conn)
+    assert new != old and set(_files(exports)) == {old, new}  # the row points at the new file; the old one remains
+    stuck = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert stuck.blockers["retiring_key.payment_files"] == 1 and stuck.blockers["payment_files.unreferenced"] == 1
+
+    monkeypatch.setattr(rekey_service, "_remove", real_remove)
+    resumed = run(owner_conn, ring, "k1", exports_dir=exports)
+    assert resumed.complete and resumed.payment_files == 0
+    assert _files(exports) == [new]
+    after = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert after.blockers["retiring_key.payment_files"] == 0 and after.blockers["payment_files.unreferenced"] == 0
+
+
+def test_a_failed_delete_is_a_blocker_until_cleanup_succeeds(populated, rotated, owner_conn, settings, monkeypatch):
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    monkeypatch.setattr(rekey_service, "_remove", lambda directory, name: False)
+    report = run(owner_conn, ring, "k1", exports_dir=exports)
+    assert report.payment_files == 1 and report.old_files_left == [old] and not report.complete
+    assert check(owner_conn, ring, "k1", exports_dir=exports).blockers["retiring_key.payment_files"] == 1
+    failed = cleanup(owner_conn, ring, "k1", exports_dir=exports)
+    assert failed.failed == [old] and not failed.complete
+
+    monkeypatch.undo()
+    done = cleanup(owner_conn, ring, "k1", exports_dir=exports)
+    assert done.deleted == [old] and done.complete
+    assert check(owner_conn, ring, "k1", exports_dir=exports).blockers["retiring_key.payment_files"] == 0
+
+
+def test_interruption_before_commit_leaves_only_an_unreferenced_new_file(populated, rotated, owner_conn, settings,
+                                                                          monkeypatch):
+    ring = rotated[0].keyring
+    exports = settings.exports_dir
+    (old,) = _files(exports)
+    real_unguarded = rekey_service._unguarded
+
+    def failing(conn, table):
+        if table == "payment_batch":
+            raise RuntimeError("simulated interruption")
+        return real_unguarded(conn, table)
+
+    monkeypatch.setattr(rekey_service, "_unguarded", failing)
+    with pytest.raises(RuntimeError):
+        run(owner_conn, ring, "k1", exports_dir=exports)
+    assert _batch_file(owner_conn) == old and len(_files(exports)) == 2
+    assert check(owner_conn, ring, "k1", exports_dir=exports).blockers["payment_files.unreferenced"] == 1
+
+    monkeypatch.setattr(rekey_service, "_unguarded", real_unguarded)
+    assert cleanup(owner_conn, ring, "k1", exports_dir=exports, min_age_seconds=0).complete
+    assert _files(exports) == [old]
+    assert run(owner_conn, ring, "k1", exports_dir=exports).complete
+    final = check(owner_conn, ring, "k1", exports_dir=exports)
+    assert final.blockers["retiring_key.payment_files"] == 0 and final.blockers["payment_files.unreferenced"] == 0
