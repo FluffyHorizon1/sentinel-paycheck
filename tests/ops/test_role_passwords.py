@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import os
-
 import psycopg
 import pytest
 
@@ -12,19 +10,15 @@ from paycheck.db.migrate import LOGIN_ROLES, set_role_password
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
-ADMIN_DSN = os.environ.get(
-    "PAYCHECK_TEST_ADMIN_DSN", "postgresql://paycheck_dev:paycheck_dev_only@127.0.0.1:5432/postgres"
-)
 
-
-def test_login_roles_are_exactly_the_three_login_roles():
+def test_login_roles_are_exactly_the_three_login_roles(database):
     assert frozenset({"paycheck_app", "paycheck_auditor", "paycheck_migrator"}) == LOGIN_ROLES
-    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn, pytest.raises(ValueError):
+    with psycopg.connect(database.admin_dsn, autocommit=True) as conn, pytest.raises(ValueError):
         set_role_password(conn, "paycheck_owner", "x" * 24)  # NOLOGIN owner never gets a password
 
 
-def test_migrator_password_is_stored_as_a_scram_verifier_sent_by_the_client():
-    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+def test_migrator_password_is_stored_as_a_scram_verifier_sent_by_the_client(database):
+    with psycopg.connect(database.admin_dsn, autocommit=True) as conn:
         created = conn.execute("SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'paycheck_migrator')").fetchone()[0]
         if created:
             conn.execute("CREATE ROLE paycheck_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE")
