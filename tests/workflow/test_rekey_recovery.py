@@ -98,10 +98,14 @@ def _mandates(owner_conn):
 
 
 def _wraps(owner_conn):
-    return fetch_all(owner_conn,
-                     "SELECT k.signing_key_id, k.wrap_key_id, k.wrapped_private_key, u.public_id::text AS owner "
-                     "FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
-                     "WHERE k.revoked_at IS NULL ORDER BY k.signing_key_id")
+    """Every approval-key envelope, revoked rows included."""
+    return fetch_all(
+        owner_conn,
+        "SELECT k.signing_key_id, k.wrap_key_id, k.wrapped_private_key, "
+        "k.revoked_at IS NOT NULL AS revoked, u.public_id::text AS owner "
+        "FROM user_signing_key k JOIN app_user u ON u.user_id = k.user_id "
+        "ORDER BY k.signing_key_id",
+    )
 
 
 def _field(ring, blob, table: str, column: str, owner: str) -> str:
@@ -265,15 +269,17 @@ def test_interrupted_field_batch_resumes_without_rewriting_done_rows_or_skipping
 
 
 def test_interrupted_wrap_batch_resumes_without_rewrapping_the_key_already_moved(
-        clerk, approver, approver2, db, owner_conn, rotated, settings, monkeypatch):
-    """Three live approval keys, one per batch. The second re-wrap raises before its update commits.
+        clerk, approver, approver2, db, owner_conn, rotated, settings, monkeypatch, clock):
+    """One batch per envelope, including a revoked row. The second re-wrap raises before its update commits.
 
-    The first envelope stays byte-for-byte as the resumed run moves the other two. Each key still unwraps with the
-    user's password under the ring that no longer holds k1, and a further run wraps nothing.
+    The first envelope stays byte-for-byte as the resumed run moves the others, revoked row included. Each live key
+    still unwraps with the user's password under the ring that no longer holds k1, and a further run wraps nothing.
     """
     ring = rotated.keyring
+    assert keys_repo.revoke_active(owner_conn, approver2.user_id, now=clock.now()) is not None
     before = _wraps(owner_conn)
-    assert len(before) == 3 and all(row["wrap_key_id"] == "k1" for row in before)
+    assert len(before) == 3 and any(row["revoked"] for row in before)
+    assert all(row["wrap_key_id"] == "k1" for row in before)
     before_bytes = {row["signing_key_id"]: bytes(row["wrapped_private_key"]) for row in before}
 
     real = rekey_service.crypto_signing.rewrap_server_layer
@@ -299,8 +305,11 @@ def test_interrupted_wrap_batch_resumes_without_rewrapping_the_key_already_moved
     totp_mid = _column_bytes(owner_conn)["mfa_totp.secret_ct"]
     only_new = retirement_ring(ring, "k1")
     users = {user.public_id: user for user in (clerk, approver, approver2)}
-    _open_wrap(db, users[str(mid[0]["owner"])], only_new)
+    if not mid[0]["revoked"]:
+        _open_wrap(db, users[str(mid[0]["owner"])], only_new)
     for row in mid[1:]:
+        if row["revoked"]:
+            continue
         stayed = users[str(row["owner"])]
         _open_wrap(db, stayed, ring)
         with pytest.raises(ConfigurationError):
@@ -313,13 +322,16 @@ def test_interrupted_wrap_batch_resumes_without_rewrapping_the_key_already_moved
     assert resumed.signing_key_wraps == 2
     done = _wraps(owner_conn)
     assert all(row["wrap_key_id"] == "k2" for row in done)
+    assert any(row["revoked"] for row in done)
     assert bytes(done[0]["wrapped_private_key"]) == kept
     assert _column_bytes(owner_conn)["mfa_totp.secret_ct"] == totp_mid
-    for user in (clerk, approver, approver2):
-        assert _open_wrap(db, user, only_new) == "k2"
+    for row in done:
+        if not row["revoked"]:
+            assert _open_wrap(db, users[str(row["owner"])], only_new) == "k2"
     assert _rekey_events(owner_conn) == 1
-    assert "user_signing_key.wrapped_private_key" not in check(
-        owner_conn, ring, "k1", exports_dir=settings.exports_dir).failures
+    verdict = check(owner_conn, ring, "k1", exports_dir=settings.exports_dir)
+    assert "user_signing_key.wrapped_private_key" not in verdict.failures
+    assert verdict.blockers["retiring_key.signing_key_wraps"] == 0
 
     again = run(owner_conn, ring, "k1", exports_dir=settings.exports_dir, batch_size=1)
     assert again.signing_key_wraps == 0

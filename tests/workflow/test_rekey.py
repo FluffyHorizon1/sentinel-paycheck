@@ -346,7 +346,6 @@ def test_run_removes_previous_payment_files(populated, rotated, owner_conn, sett
     assert old not in _files(exports) and _files(exports) == [current]
 
 
-@pytest.mark.xfail(strict=True, reason="pending #91 update")
 def test_check_reports_leftover_files(populated, rotated, owner_conn, settings, monkeypatch):
     """When removing the previous file fails, check reports the leftover file."""
     ring = rotated[0].keyring
@@ -359,7 +358,6 @@ def test_check_reports_leftover_files(populated, rotated, owner_conn, settings, 
     assert _reported(verdict, "retiring_key.payment_files", "payment_files.unreferenced")
 
 
-@pytest.mark.xfail(strict=True, reason="pending #91 update")
 def test_uncommitted_payment_file_is_cleaned_or_reported(populated, rotated, owner_conn, settings, monkeypatch):
     """A file written and not committed is cleaned up on the next run, or check reports it."""
     ring = rotated[0].keyring
