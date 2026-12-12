@@ -43,8 +43,10 @@ class Database:
             yield conn
 
     @contextmanager
-    def connection(self) -> Iterator[psycopg.Connection]:
-        with self._pool.connection() as conn:
+    def connection(self, *, timeout: float | None = None) -> Iterator[psycopg.Connection]:
+        """A pooled connection; ``timeout`` bounds the wait for a free one (``psycopg_pool.PoolTimeout``), the
+        pool's default (30 s) otherwise."""
+        with self._pool.connection(timeout=timeout) as conn:
             yield conn
 
     def close(self) -> None:

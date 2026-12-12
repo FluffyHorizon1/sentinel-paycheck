@@ -16,6 +16,7 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "test:dist": "vitest run --config vitest.dist.config.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
@@ -28,24 +29,30 @@
     "react-router": "8.5.3"
   },
   "devDependencies": {
-    "@eslint/js": "9.39.5",
+    "@eslint/js": "10.0.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
-    "@testing-library/user-event": "14.6.13",
+    "@testing-library/user-event": "14.6.14",
     "@types/node": "22.20.7",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitest/coverage-v8": "5.1.2",
     "axe-core": "4.14.1",
-    "eslint": "9.39.5",
+    "eslint": "10.16.0",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react-hooks": "7.1.1",
     "jsdom": "31.0.1",
-    "playwright-core": "1.65.1",
+    "playwright-core": "1.65.2",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "eslint-plugin-jsx-a11y": {
+      "eslint": "$eslint"
+    }
   }
 }

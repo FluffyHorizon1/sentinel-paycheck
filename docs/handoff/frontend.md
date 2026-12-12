@@ -30,6 +30,11 @@ npm run verify               # lint + typecheck + tests + build (+ dist checks) 
 npm run test:e2e             # optional: real Chrome via playwright-core (PAYCHECK_CHROME, default /usr/bin/google-chrome)
 ```
 
+`frontend/.env.mock` is tracked so mock mode works on a clean checkout. It holds `VITE_*MOCK*` flags only
+(`VITE_USE_MOCKS=1`) and must never hold credentials (`tests/ops/test_frontend_env_mock.py`). The root
+`.gitignore` re-includes that path alone; every other `.env` file stays ignored. `.dockerignore` still
+excludes `**/.env*`, so the file does not enter an image.
+
 Mock accounts (password `paycheck-demo`, any fresh 6-digit code, `000000` always fails): `clerk.amy`, `clerk.dan`,
 `approver.ben`, `approver.cara`, `auditor.sam`, `admin.eve`, `new.starter` (admin-created: change password, then
 enrol), `reset.rita` (admin reset, authenticator kept: code, then change password), `locked.lee`, `former.fay`.

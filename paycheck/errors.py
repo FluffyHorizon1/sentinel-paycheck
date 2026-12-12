@@ -119,3 +119,12 @@ class ConfigurationError(PayCheckError):
     code = "CONFIGURATION_ERROR"
     http_status = 500
     public_message = "The service is misconfigured."
+
+
+class OptionalDependencyUnavailable(PayCheckError):
+    """A feature needs an optional package that this deployment does not ship (e.g. scikit-learn for the cluster
+    explorer, which the serving image leaves out). The rest of the API is unaffected."""
+
+    code = "FEATURE_UNAVAILABLE"
+    http_status = 503
+    public_message = "This feature is not available on this server: an optional dependency is not installed."

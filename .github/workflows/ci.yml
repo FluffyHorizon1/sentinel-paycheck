@@ -139,17 +139,89 @@ jobs:
         run: |
           mkdir -p reports
           .venv/bin/python -m pytest -p no:cacheprovider -m "not security" \
-            --cov=paycheck --cov-report= --junitxml=reports/junit-main.xml
+            --cov=paycheck --cov-branch --cov-report= --junitxml=reports/junit-main.xml
       - name: Security abuse-case tests (pytest -m security)
         if: ${{ !cancelled() }}
         run: |
           .venv/bin/python -m pytest -p no:cacheprovider -m security \
-            --cov=paycheck --cov-append --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
+            --cov=paycheck --cov-branch --cov-append \
+            --cov-report=xml:reports/coverage.xml --cov-report=term-missing:skip-covered \
             --junitxml=reports/junit-security.xml
       - name: Coverage summary
         if: ${{ !cancelled() }}
         run: |
           { echo "### Coverage"; .venv/bin/python -m coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY" || true
+      # Line and branch floors. With --cov-branch, pytest-cov's --cov-fail-under
+      # and `coverage report --fail-under` both compare coverage.py's combined
+      # line+branch total (Numbers.pc_covered, and the Cover column above).
+      # lines-covered / lines-valid and branches-covered / branches-valid on the
+      # combined Cobertura artefact are the statement and branch rates (#29, #62).
+      - name: Coverage floors (lines 94.1%, branches 85.8%)
+        if: ${{ !cancelled() }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          path = "reports/coverage.xml"
+          floor = 94.1
+          branch_floor = 85.8
+          try:
+              root = ET.parse(path).getroot()
+          except (OSError, ET.ParseError) as exc:
+              print(f"Could not read {path}: {exc}", file=sys.stderr)
+              sys.exit(1)
+          try:
+              lines_valid = int(root.attrib["lines-valid"])
+              lines_covered = int(root.attrib["lines-covered"])
+              branches_valid = int(root.attrib["branches-valid"])
+              branches_covered = int(root.attrib["branches-covered"])
+          except (KeyError, ValueError) as exc:
+              print(f"{path} is missing combined coverage counts: {exc}", file=sys.stderr)
+              sys.exit(1)
+          if lines_valid <= 0 or branches_valid <= 0:
+              print(
+                  f"{path} has lines-valid={lines_valid} branches-valid={branches_valid}; "
+                  "branch coverage was not collected",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          line_percent = 100.0 * lines_covered / lines_valid
+          branch_percent = 100.0 * branches_covered / branches_valid
+          # Four decimal places so a value just under a floor cannot print as that floor.
+          print(
+              f"Line coverage: {line_percent:.4f}% "
+              f"({lines_covered}/{lines_valid}, floor {floor}%)"
+          )
+          print(
+              f"Branch coverage: {branch_percent:.4f}% "
+              f"({branches_covered}/{branches_valid}, floor {branch_floor}%)"
+          )
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write(
+                      "\n"
+                      f"Line coverage **{line_percent:.4f}%** "
+                      f"({lines_covered}/{lines_valid}, floor {floor}%). "
+                      f"Branch coverage **{branch_percent:.4f}%** "
+                      f"({branches_covered}/{branches_valid}, floor {branch_floor}%). "
+                      "The table's Cover column is the combined line+branch total.\n"
+                  )
+          if lines_covered * 100 < lines_valid * floor:
+              print(
+                  f"Line coverage {line_percent:.4f}% is under the {floor}% floor",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          if branches_covered * 100 < branches_valid * branch_floor:
+              print(
+                  f"Branch coverage {branch_percent:.4f}% is under the {branch_floor}% floor",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -200,13 +272,36 @@ jobs:
           PAYCHECK_NATIVE_LIB: ${{ github.workspace }}/native/build/libpaycheck_scorer.so
         run: |
           mkdir -p reports
-          .venv/bin/python -m pytest -p no:cacheprovider -m native --junitxml=reports/junit-native.xml
+          # Measure paycheck/ml/native.py only. --cov=paycheck.ml.native cannot be used: coverage
+          # locates a dotted source by importing paycheck.ml (which imports numpy and cryptography)
+          # and then drops those modules from sys.modules. Their C extensions cannot be initialised
+          # again, and later collection fails inside cryptography (hashes.HashAlgorithm). An include
+          # filter measures the same file without that import.
+          #
+          # Tech Lead review: this coverage is reported on its own. It is not combined with test-python.
+          # Combining the two jobs' data files would need actions/download-artifact, which this workflow
+          # does not pin, and adding an action is out of scope for this change.
+          printf '%s\n' '[run]' 'include = paycheck/ml/native.py' > "$RUNNER_TEMP/native-coverage.ini"
+          .venv/bin/python -m pytest -p no:cacheprovider -m native \
+            --cov --cov-config="$RUNNER_TEMP/native-coverage.ini" \
+            --cov-report=xml:reports/coverage-native.xml --cov-report=term-missing \
+            --junitxml=reports/junit-native.xml
+      - name: Native binding coverage (paycheck.ml.native, not combined with test-python)
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Native job coverage (paycheck.ml.native)"
+            echo
+            echo "Separate from test-python. Combining would need actions/download-artifact (not used here). Tech Lead review."
+            .venv/bin/python -m coverage report --format=markdown --include='*/paycheck/ml/native.py'
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: native-reports
           path: |
             reports/junit-native.xml
+            reports/coverage-native.xml
             native/build/Testing/
           if-no-files-found: ignore
 
@@ -222,7 +317,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -233,7 +328,25 @@ jobs:
         run: npm audit signatures
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm test
+      - name: Unit tests with coverage (Vitest v8 provider; thresholds in vite.config.ts)
+        run: npm run test:coverage
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f coverage/coverage-summary.json ]; then
+            node -e '
+              const t = require("./coverage/coverage-summary.json").total;
+              const row = (k) => `| ${k} | ${t[k].pct}% | ${t[k].covered}/${t[k].total} |`;
+              console.log(["### Frontend coverage (Vitest v8)", "", "| Metric | Covered | Count |", "|---|---|---|",
+                ...["statements", "branches", "functions", "lines"].map(row)].join("\n"));
+            ' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          if-no-files-found: ignore
       - run: npm run build
       - name: Built-bundle checks (postbuild hook is skipped under ignore-scripts)
         run: npm run test:dist
