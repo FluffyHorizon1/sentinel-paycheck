@@ -9,9 +9,10 @@
 #   (security review stream B, INFO).
 # * Scanner images run in `docker run` steps are pinned by tag AND manifest-list digest in `env` below; Dependabot
 #   cannot see those, so bump tag and digest together in the same PR as action updates
-#   (digest: `docker buildx imagetools inspect <image>:<tag>`). Service containers (postgres) and the Dockerfile
-#   base images stay on patch-tracking tags on purpose, so rebuilds pick up distribution security fixes; Trivy
-#   scans the built images in this pipeline.
+#   (digest: `docker buildx imagetools inspect <image>:<tag>`). Dockerfile base images and the compose registry
+#   images are pinned the same way (tests/ops/test_image_digests.py); Dependabot's docker ecosystems update those
+#   tag and digest pairs. The postgres service container below stays on a patch-tracking tag so this job picks up
+#   database patch releases between digest bumps. Trivy scans the built images in this pipeline.
 # * Blast radius: the GITHUB_TOKEN is read-only, no job receives a repository secret, checkouts do not persist the
 #   token, and there is no pull_request_target trigger, so a malicious PR cannot reach privileged context.
 

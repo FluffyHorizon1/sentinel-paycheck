@@ -79,10 +79,9 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 * **Vulnerability gate:** `scripts/audit-locks.sh` (pip-audit `--strict --require-hashes --disable-pip`) with
   `requirements/audit-exceptions.txt`: per-lock, justified, and failing after the review-by date.
 * **npm:** exact pins, `ignore-scripts`, lockfile integrity, registry-signature verification, `npm audit`.
-* **Images:** official images pinned by tag (all tags verified to exist on Docker Hub on 2026-11-25:
+* **Images:** official images pinned by tag and manifest-list digest (tags checked on Docker Hub on 2026-11-25:
   `python:3.12-slim-bookworm`, `node:22-bookworm-slim`, `debian:bookworm-slim`, `postgres:16-bookworm`,
-  `nginx:1.30-trixie`; note `nginx:1.30-bookworm` does **not** exist). Digest-pinning procedure in `deploy/README.md`
-  §6; Dependabot `docker` and `docker-compose` ecosystems keep tags (and later digests) current.
+  `nginx:1.31-trixie`). Dependabot `docker` and `docker-compose` update the tag and the digest together.
 * **SBOMs:** CycloneDX for every lock, the npm lockfile, and both images (Trivy, OS packages included).
 * **Actions:** version tags with the SHA-pinning rationale in the workflow header; Dependabot `github-actions`.
 * **Secrets:** gitleaks (default rules + PayCheck root-key and PostgreSQL-URI rules; allow-list limited to
@@ -120,8 +119,8 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
   An attempt to build actionlint and gitleaks from the Go module proxy was **denied by this environment's permission
   policy** and not pursued: the workflow was checked structurally instead. Run `actionlint` and `gitleaks git` once
   locally, or rely on the first CI run.
-* Image digests are not pinned (Docker Hub rate-limited the sandbox; procedure documented). GitHub Action tags were
-  chosen from known releases but could not be checked against the GitHub API from here.
+* Registry image digests are pinned (`tests/ops/test_image_digests.py`). The original note that they were not
+  pinned described this sandbox, where Docker Hub rate-limited digest lookups.
 * The quarantine volume is **noexec only with the staging override** (README §5): Docker cannot express it on a
   named volume. The base file documents this rather than shipping a no-op option.
 * `requirements/audit-exceptions.txt` accepts 8 CVEs in Semgrep's pinned dependencies (`mcp`, `opentelemetry-api`,

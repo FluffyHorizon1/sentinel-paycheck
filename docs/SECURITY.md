@@ -1143,9 +1143,11 @@ weekly. Since round 3 (commit `608dfb1`) every third-party action in `.github/wo
 commit SHA with its version as a comment, and the scanner images run by the pipeline are pinned by digest: a tag can
 be moved to other code by whoever controls the action's repository, a commit cannot. The workflow token is read-only
 and there is no `pull_request_target` trigger. `tests/ops/test_ci_pinning.py` fails the build if a tag-only reference
-comes back. **The trade-off left on purpose:** the Dockerfile base images and the CI service container stay on
-patch-tracking tags, so that a rebuild picks up the distribution's security fixes; a rebuild therefore trusts the tag
-and is not reproducible bit for bit (§14, R30). Images are not signed.
+comes back. **Dockerfile and compose registry images are pinned by tag and manifest-list digest**
+(`tests/ops/test_image_digests.py`); Dependabot updates the tag and the digest together, so a re-pushed tag
+cannot change a build. **The remaining tag:** the CI postgres service container stays on `postgres:16-bookworm`
+so that job tracks patch releases between digest bumps. It is the test database, not an image this repository
+builds or ships. Built images are not signed.
 
 ## 10. Database least privilege and invariants
 
@@ -1395,7 +1397,7 @@ Consolidated from the handoffs and the analysis above; the threat model's own ta
 | R27 | A DENIED call-back pulls back every unpaid invoice of the rejected payee, all or nothing — AUTHORISED invoices can only become REJECTED | accepted: the genuine supplier's denial outweighs; genuine invoices are uploaded again once new details are verified |
 | R28 | An authenticated holder of `invoice.upload` can hold one upload slot for the 120 s body deadline (one per user since B3-7; users without the permission hold none); under load the Argon2 gate answers `503 SERVICE_BUSY` instead of queueing (about 2–4 credential checks per second per API instance with `cpus: 1.0`); a signed-in client reading an answer larger than the edge's buffers (a page preview above about 1 MiB, a JSON answer above 272 KiB) holds one API connection while it reads — bounded per client (30) and, for previews, overall (32 of the API's 100) | accepted: bounded and audited; scale API instances; nginx's 6 r/min per client on credential endpoints sits far below the gate's rate |
 | R29 | The edge configuration has never been parsed or run by nginx: `deploy/nginx/nginx.conf` is checked as text by Python tests only (C90, C40), and round 3 added directives that such a check cannot validate (`map` with named captures, `proxy_cache_path`, `proxy_buffers`, `limit_conn_zone $server_name`) | run `nginx -t` in the image, and `scripts/compose-smoke.sh`, before any release |
-| R30 | CI actions are pinned to commit SHAs and the scanner images to digests (round 3), but the Dockerfile base images and the CI service container deliberately stay on patch-tracking tags so that rebuilds pick up distribution security fixes: a compromised or mistaken tag update would be pulled | accepted trade-off; Dependabot and the image scan report changes; pin by digest with automated digest updates if the build must be reproducible |
+| R30 | CI actions are pinned to commit SHAs, scanner images to digests, and every registry `FROM` and compose `image:` to a tag plus manifest-list digest (`tests/ops/test_image_digests.py`; Dependabot updates the tag and digest together). The CI postgres service container still tracks `postgres:16-bookworm`, so a moved tag changes the test database and not the built image. Built images are not signed | accepted for the CI service container and the lack of image signatures; base-image bytes no longer follow a tag |
 | R31 | Retired call-back numbers cannot be erased: `supplier_contact_guard` refuses deletion and any change of the ciphertext columns for every role, the owner included, so retention rule R-12 cannot be executed for supplier contact data today | open action ([`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md), [`governance/DPIA.md`](governance/DPIA.md)): an owner-run purge that nulls the ciphertext columns of retired numbers past retention and stamps `pii_purged_at`, permitted by the guard once — designed, not implemented |
 
 ## 15. References
