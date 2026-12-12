@@ -9,10 +9,10 @@
 # from the hash-pinned lock, non-root uid 10001, root-owned immutable code, read-only-rootfs compatible, no
 # setuid/setgid binaries, health check, OCI provenance labels.
 #
-# Base images are pinned by tag (Dependabot proposes updates). For staging/production pin by digest as well so a
-# re-pushed tag cannot change what is built (NIST SP 800-190 §4.1.5 "use of untrusted images"):
+# Base images are pinned by tag and manifest-list digest (NIST SP 800-190 §4.1.5). The tag names the
+# intended release; the digest is the bytes. Dependabot's docker ecosystem updates the tag and the digest
+# together. Resolve a new digest with:
 #   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'
-#   FROM python:3.12-slim-bookworm@sha256:<digest>      <- keep the tag for readability; Dependabot updates both
 # No "# syntax=" directive on purpose: the BuildKit built-in Dockerfile front end is used, so the build does not
 # pull a front-end image from a registry at build time.
 
@@ -21,7 +21,7 @@ ARG PAYCHECK_VERSION=0.9.0
 # ===================================================================================================================
 # Stage 1 - web console (React/Vite). Build-only: nothing from node_modules reaches the runtime image.
 # ===================================================================================================================
-FROM node:22-bookworm-slim AS frontend
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS frontend
 WORKDIR /src/frontend
 # Lifecycle scripts of dependencies never run (malicious install scripts are the most common npm compromise path);
 # frontend/.npmrc sets the same, this makes it independent of that file.
@@ -42,7 +42,7 @@ RUN npm run build && npm run test:dist
 # Stage 2 - native scorer, built with the shared hardening profile (scripts/build-native.sh) and verified
 # (scripts/check-elf-hardening.sh). Toolchain = Debian bookworm, the same glibc as the runtime image.
 # ===================================================================================================================
-FROM debian:bookworm-slim AS native
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS native
 # Debian packages are not version-pinned: the archive drops superseded versions as security fixes land, so pins
 # would break rebuilds; reproducibility comes from the (digest-pinned) base image and the SBOM instead.
 # hadolint ignore=DL3008
@@ -67,7 +67,7 @@ COPY --from=native /src/native/build/libpaycheck_scorer.so /
 # --no-deps --only-binary=:all:, reviewed sdist allow-list, no build isolation). The runtime venv is created
 # --without-pip and never receives pip/setuptools/wheel.
 # ===================================================================================================================
-FROM python:3.12-slim-bookworm AS python-deps
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS python-deps
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -99,7 +99,7 @@ RUN /opt/venv/bin/python -I /tmp/install_app_shim.py --app-root /app \
 # ===================================================================================================================
 # Stage 5 - runtime
 # ===================================================================================================================
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 # bash with pipefail: a failing command on the left of a pipe fails the build instead of being masked.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG PAYCHECK_VERSION
@@ -115,7 +115,7 @@ LABEL org.opencontainers.image.title="sentinel-paycheck-api" \
       org.opencontainers.image.vendor="Team Sentinel (CITY2165)" \
       org.opencontainers.image.authors="Team Sentinel" \
       org.opencontainers.image.licenses="LicenseRef-Proprietary-Academic" \
-      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm"
+      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 
 # One layer, in this order:
 #  1. apply Debian security updates published since the base image was built (Trivy gate: fixable HIGH/CRITICAL);
