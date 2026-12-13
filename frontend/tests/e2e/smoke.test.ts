@@ -50,8 +50,8 @@ describe('dev server with the mock API', () => {
   let base = '';
 
   beforeAll(async () => {
-    // `.env.mock` is gitignored, so a clean checkout (and CI) has no VITE_USE_MOCKS. process.env wins
-    // over env files in Vite's loadEnv, which is what turns the in-browser mock on for this server.
+    // frontend/.env.mock sets VITE_USE_MOCKS for --mode mock. process.env wins over that file in
+    // Vite's loadEnv, so the in-browser mock stays on even if the file is absent.
     process.env.VITE_USE_MOCKS = '1';
     server = await createServer({ root: ROOT, mode: 'mock', logLevel: 'error', server: { port: 5791, strictPort: false } });
     await server.listen();

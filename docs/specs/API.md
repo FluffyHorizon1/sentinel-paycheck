@@ -100,7 +100,7 @@ All routes are under `/api`. The React console is served from `/` by the same or
 `REQUEST_TIMEOUT` 408, `VALIDATION_ERROR` 411 (edge: upload without `Content-Length`), `PAYLOAD_TOO_LARGE` 413,
 `UNSUPPORTED_MEDIA_TYPE` 415, `DOCUMENT_ANALYSIS_FAILED` 422, `ACCOUNT_LOCKED` 423 (sign-in blocks carry `Retry-After`),
 `RATE_LIMITED` 429 (with `Retry-After`), `INTERNAL_ERROR`/`INTEGRITY_FAILURE` 500, `SERVICE_BUSY` 503 (with
-`Retry-After`: retry shortly; nothing was attempted). Messages never contain personal
+`Retry-After`: retry shortly; nothing was attempted), `FEATURE_UNAVAILABLE` 503 (an optional feature this deployment does not ship; retrying will not help). Messages never contain personal
 data or internals; validation errors name field locations and error types, never submitted values.
 Unknown resources and resources the caller may not see both return `404` (no existence oracle). `423` is returned
 for unknown usernames exactly as for real ones, so lockout reveals nothing about which accounts exist. A `423` from
@@ -115,7 +115,8 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 
 | Method | Path | Roles | Request | Response | Notes |
 |---|---|---|---|---|---|
-| GET | `/api/health` | public | – | `{"status":"ok"}` | no DB details |
+| GET | `/api/health` | public | – | `{"status":"ok"}` | liveness only: never touches the database (container `HEALTHCHECK`) |
+| GET | `/api/ready` | public | – | `{"status":"ready","checks":{"database":"ok","audit_chain":"ok"}}` | readiness: `SELECT 1` and the audit-chain head (newest event's hash and link; not a chain walk), each bounded at 2 s; `503` with `"status":"not_ready"` and each check `ok`/`fail`/`skipped` - no error text, DSN or hash; `Cache-Control: no-store` |
 | GET | `/api/auth/session` | public | – | `SessionInfo` | `stage: anonymous` when no session |
 | POST | `/api/auth/login` | public | `LoginRequest` | `SessionInfo` | sets cookie; stage `password_verified` (authenticator enrolled, also with an administrator-set password), `mfa_enrolment` or `password_change_required` (administrator-set password, no authenticator); creates the user's approval signing key at the first password login (deferred to the password change when the password was set by an administrator); uniform error + timing for unknown users; per-IP rate limit; sign-in throttling per client, per trusted device and account-wide for untrusted clients (`423` + `Retry-After`, unknown usernames identical, existing sessions never affected); an administrator-issued credential expires after 24 h and a recovery code opens one sign-in only |
 | GET | `/api/auth/mfa/enrolment` | stage `mfa_enrolment` | – | `MfaEnrolment` | creates (unconfirmed) secret once |
@@ -152,7 +153,7 @@ Roles: **C** FINANCE_CLERK, **A** FINANCE_APPROVER, **S** SECURITY_AUDITOR, **X*
 | GET | `/api/audit/checkpoints` | S | – | `list[CheckpointView]` | |
 | POST | `/api/audit/checkpoints` | S | – | `CheckpointView` (201) | signs current head |
 | GET | `/api/analytics/summary` | C A S | – | `AnalyticsSummary` | |
-| GET | `/api/analytics/clusters` | A S | – | `ClusterExplorerView` | CITY2161 cluster explorer |
+| GET | `/api/analytics/clusters` | A S | – | `ClusterExplorerView` | CITY2161 cluster explorer; `503 FEATURE_UNAVAILABLE` when scikit-learn (optional, not in the API image) is not installed - the other analytics routes are unaffected |
 | GET | `/api/analytics/model` | A S | – | `ModelCardView` | |
 | GET | `/api/admin/users` | X | – | `list[AdminUserView]` | `locked_until`: the later of the in-session block and any sign-in block of the account (in this server process) |
 | POST | `/api/admin/users` | X | `UserCreateRequest` | `AdminUserView` (201) | toxic role pairs rejected; the user must change the initial password at first login |

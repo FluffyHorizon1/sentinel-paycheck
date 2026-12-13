@@ -25,7 +25,7 @@ pandas>=2.2
 
 # --- CI / supply-chain tooling not (yet) declared in pyproject (requested in docs/handoff/devsecops.md) -----------
 pytest-cov>=5          # coverage for the test-python CI job
-cyclonedx-bom>=4       # cyclonedx-py: CycloneDX SBOMs from the lock files
+cyclonedx-bom>=9.0.2       # cyclonedx-py: CycloneDX SBOMs from the lock files
 pre-commit>=3.7        # runs .pre-commit-config.yaml locally
 shellcheck-py>=0.10    # pinned shellcheck binary for `make lint` (scripts/*.sh)
 hadolint-py>=2.12      # pinned hadolint binary for `make lint` (deploy/Dockerfile.*)

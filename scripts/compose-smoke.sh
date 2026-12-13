@@ -56,6 +56,7 @@ has_flags() {   # service, mount point, flags...
 
 echo "== edge (nginx, TLS)"
 expect_code "GET /api/health through the proxy" 200 "$BASE/api/health"
+expect_code "GET /api/ready through the proxy (database + audit-chain head)" 200 "$BASE/api/ready"
 headers="$("${CURL[@]}" -D - -o /dev/null "$BASE/api/health" 2>/dev/null | tr -d '\r')"
 ok_if "HSTS header present" grep -qi '^strict-transport-security: max-age=' <<<"$headers"
 ok_if "X-Request-ID present exactly once" equals "$(grep -ciE '^x-request-id: [0-9a-f]{16,64}$' <<<"$headers")" 1

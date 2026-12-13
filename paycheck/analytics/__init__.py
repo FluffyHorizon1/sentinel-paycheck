@@ -5,7 +5,10 @@
 * :func:`cluster_explorer` - the most recent :data:`MAX_POINTS` current assessments (current feature schema only):
   features standardised (z-scores), projected with PCA(2), clustered with k-means and screened with an Isolation
   Forest - unsupervised views that need no labels. Seeds are fixed (reproducible) and the result is cached for
-  :data:`CACHE_SECONDS` keyed by the newest assessment id, so repeated page loads cost nothing;
+  :data:`CACHE_SECONDS` keyed by the newest assessment id, so repeated page loads cost nothing. scikit-learn is
+  an optional (training/evaluation) dependency that the serving image does not ship: it is imported only when the
+  explorer runs, and without it the explorer raises :class:`~paycheck.errors.OptionalDependencyUnavailable`
+  (``503 FEATURE_UNAVAILABLE``) while the summary and the model card keep working;
 * :func:`model_card` - identity, kind, scorer and hold threshold of the *verified, loaded* model with the metrics
   and training provenance from its signed manifest, plus feature importances measured on live traffic: the mean
   absolute Saabas contribution per feature over the most recent assessments scored by that model (split
@@ -26,6 +29,7 @@ import psycopg
 from paycheck.api.schemas import AnalyticsSummary, ClusterExplorerView, ClusterPoint, FeatureImportanceView, ModelCardView
 from paycheck.contracts import FEATURE_NAMES, FEATURE_SCHEMA_HASH, FEATURE_SPECS, InvoiceState, RiskBand
 from paycheck.db.repositories import fetch_all, fetch_one
+from paycheck.errors import OptionalDependencyUnavailable
 from paycheck.policy.context import WorkflowContext
 
 MAX_POINTS = 2000
@@ -89,12 +93,24 @@ def _feature_matrix(conn: psycopg.Connection[Any]) -> tuple[list[str], list[str 
     return complete, [bands[pid] for pid in complete], matrix, newest
 
 
-def _cluster(ids: list[str], bands: list[str | None], matrix: np.ndarray) -> ClusterExplorerView:
-    from sklearn.cluster import KMeans
-    from sklearn.decomposition import PCA
-    from sklearn.ensemble import IsolationForest
-    from sklearn.preprocessing import StandardScaler
+CLUSTERING_UNAVAILABLE = "Clustering unavailable: optional dependency not installed."
 
+
+def _sklearn() -> tuple[Any, Any, Any, Any]:
+    """``(KMeans, PCA, IsolationForest, StandardScaler)``, imported on first use only (scikit-learn is optional)."""
+    try:
+        from sklearn.cluster import KMeans
+        from sklearn.decomposition import PCA
+        from sklearn.ensemble import IsolationForest
+        from sklearn.preprocessing import StandardScaler
+    except ImportError as exc:
+        detail = f"cluster explorer: scikit-learn import failed ({type(exc).__name__})"
+        raise OptionalDependencyUnavailable(CLUSTERING_UNAVAILABLE, detail=detail) from exc
+    return KMeans, PCA, IsolationForest, StandardScaler
+
+
+def _cluster(ids: list[str], bands: list[str | None], matrix: np.ndarray) -> ClusterExplorerView:
+    KMeans, PCA, IsolationForest, StandardScaler = _sklearn()  # noqa: N806 - class names
     n = matrix.shape[0]
     if n < 3:
         return ClusterExplorerView(method="Not enough analysed invoices for the cluster explorer (need 3).",

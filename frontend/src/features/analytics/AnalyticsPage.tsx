@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { INVOICE_STATES, RISK_BANDS } from '../../api/contracts';
+import { isApiError } from '../../api/client';
 import { api } from '../../api/endpoints';
 import { featureLabel } from '../../api/features';
 import type { ClusterExplorerView } from '../../api/types';
@@ -10,7 +11,7 @@ import { BandBadge } from '../../components/Badges';
 import { BarList } from '../../components/charts/BarList';
 import { ClusterScatter, ShapeSwatch } from '../../components/charts/ClusterScatter';
 import { ContributionChart } from '../../components/charts/ContributionChart';
-import { ErrorAlert, Loading } from '../../components/Feedback';
+import { Alert, ErrorAlert, Loading } from '../../components/Feedback';
 import { SelectField } from '../../components/Form';
 import { DefinitionList, PageHeader, Section, TableRegion } from '../../components/Misc';
 import { formatDateTime, formatInteger, formatMoney } from '../../lib/format';
@@ -233,6 +234,14 @@ function ClusterExplorer() {
   const load = useCallback((signal: AbortSignal) => api.clusters(signal), []);
   const view = useApi(load);
   const [highlight, setHighlight] = useState<number | null>(null);
+  if (isApiError(view.error) && view.error.code === 'FEATURE_UNAVAILABLE') {
+    // 503 from a server without the optional clustering dependency: not a fault, and retrying will not help.
+    return (
+      <Alert tone="info" title="The cluster explorer is not available on this server">
+        <p>Clustering needs an optional component that this installation does not include. The rest of the analytics page is unaffected.</p>
+      </Alert>
+    );
+  }
   if (view.error) return <ErrorAlert error={view.error} title="The cluster explorer could not be loaded" onRetry={view.reload} />;
   if (!view.data) return <Loading />;
   const data = view.data;
