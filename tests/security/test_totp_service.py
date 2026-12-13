@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import threading
 from datetime import UTC, datetime, timedelta
 
@@ -24,7 +25,7 @@ def test_codes_interoperate_with_reference_implementation():
 
 def test_rfc6238_sha1_test_vector():
     # RFC 6238 Appendix B, T = 59 s, secret "12345678901234567890" -> 94287082 (8 digits) -> 287082 (6 digits)
-    secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # gitleaks:allow - RFC 6238 test vector
+    secret = base64.b32encode(b"12345678901234567890").decode()
     assert code_for_step(secret, 59 // 30) == "287082"
 
 

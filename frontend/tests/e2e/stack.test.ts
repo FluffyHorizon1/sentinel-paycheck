@@ -135,9 +135,33 @@ async function stopTrace(context: BrowserContext, path: string, started: boolean
   await context.tracing.stop({ path });
 }
 
+/**
+ * RFC 4648 base32, no padding. Twenty bytes are 32 characters, the same encoding as
+ * Python `base64.b32encode` (the accumulator stays under JavaScript's 32-bit shift).
+ */
+function encodeBase32(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let buffer = 0;
+  let bits = 0;
+  let encoded = '';
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      encoded += alphabet.charAt((buffer >> bits) & 31);
+      buffer &= (1 << bits) - 1;
+    }
+  }
+  if (bits > 0) {
+    encoded += alphabet.charAt((buffer << (5 - bits)) & 31);
+  }
+  return encoded;
+}
+
 describe('TOTP matches RFC 6238 (HMAC-SHA1, 6 digits, 30 s)', () => {
   // Appendix B. The seed is the ASCII string "12345678901234567890".
-  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  const secret = encodeBase32(Buffer.from('12345678901234567890', 'ascii'));
 
   it.each([
     [59, '287082'],
