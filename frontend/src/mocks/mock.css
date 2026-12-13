@@ -5,6 +5,9 @@
   padding: 0.5rem 1rem;
   font-weight: 600;
   text-align: center;
+  /* The select's longest option is wider than a 320px content box on some fonts. Keep that
+     inside the banner so the dev-only strip does not force page-level horizontal scrolling. */
+  max-width: 100%;
 }
 
 .mock-banner code {
@@ -14,14 +17,19 @@
 }
 
 .mock-banner__control {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 0.25rem;
+  max-width: 100%;
+  min-width: 0;
   font-weight: 400;
 }
 
 .mock-banner__control select {
+  flex: 1 1 12rem;
+  min-width: 0;
   max-width: 100%;
   font: inherit;
 }

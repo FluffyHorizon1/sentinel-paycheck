@@ -33,6 +33,12 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.staging.yml
 PAYCHECK_REQUIRE_NOEXEC=1 PAYCHECK_COMPOSE_FILES=deploy/docker-compose.staging.yml scripts/compose-smoke.sh
 ```
 
+CI job `frontend-e2e` starts this stack on the runner with `deploy/docker-compose.e2e.yml` (profile `e2e`) and seeds
+`data/fixtures/ledger_seed.json` only. That overlay is not a staging configuration: do not combine it with
+`docker-compose.staging.yml`, do not publish the proxy off loopback, and do not point it at live DNS or any
+third-party system. The seed writes throwaway passwords into `PAYCHECK_E2E_USERS_DIR` (git-ignored); delete that
+directory when the suite finishes.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `PAYCHECK_BIND_ADDRESS` | `127.0.0.1` | host interface for the proxy's published port (loopback = Rules of Engagement, `SECURITY.md`) |

@@ -11,22 +11,21 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
 import type { Browser, ConsoleMessage, Page } from 'playwright-core';
 import { createServer, preview } from 'vite';
 import type { PreviewServer, ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PRODUCTION_CSP } from '../../vite.config';
+import { horizontalOverflow, launchChrome } from './chrome';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SHOTS = join(ROOT, 'test-results', 'screenshots');
-const CHROME = process.env.PAYCHECK_CHROME ?? '/usr/bin/google-chrome';
 
 let browser: Browser;
 
 beforeAll(async () => {
   mkdirSync(SHOTS, { recursive: true });
-  browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  browser = await launchChrome();
 });
 
 afterAll(async () => {
@@ -51,6 +50,9 @@ describe('dev server with the mock API', () => {
   let base = '';
 
   beforeAll(async () => {
+    // frontend/.env.mock sets VITE_USE_MOCKS for --mode mock. process.env wins over that file in
+    // Vite's loadEnv, so the in-browser mock stays on even if the file is absent.
+    process.env.VITE_USE_MOCKS = '1';
     server = await createServer({ root: ROOT, mode: 'mock', logLevel: 'error', server: { port: 5791, strictPort: false } });
     await server.listen();
     base = (server.resolvedUrls?.local[0] ?? 'http://127.0.0.1:5791/').replace(/\/$/, '');
@@ -146,7 +148,7 @@ describe('dev server with the mock API', () => {
     await shot(page, '20-change-password');
     // Reflow (WCAG 1.4.10) for the new page, with the strength meter and error summary present.
     await page.setViewportSize({ width: 320, height: 720 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
     await shot(page, '21-change-password-320px');
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.getByRole('button', { name: 'Save and continue' }).click();
@@ -196,13 +198,13 @@ describe('dev server with the mock API', () => {
     await page.getByLabel('6-digit code').fill('975310');
     await page.getByRole('button', { name: 'Verify and sign in' }).click();
     await page.getByRole('table', { name: /Invoices/ }).waitFor();
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflow = await horizontalOverflow(page);
     await shot(page, '10-queue-320px');
     expect(overflow).toBeLessThanOrEqual(1);
 
     await page.getByRole('link', { name: 'BWC-0309' }).click();
     await page.getByRole('heading', { level: 1, name: 'Invoice BWC-0309' }).waitFor();
-    const overflowInvoice = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const overflowInvoice = await horizontalOverflow(page);
     await shot(page, '11-invoice-320px');
     expect(overflowInvoice).toBeLessThanOrEqual(1);
     await page.close();
