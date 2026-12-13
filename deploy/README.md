@@ -120,7 +120,7 @@ or crash reports.
 | Trust-zone dependency split: no PDF/OCR decoders in the API image; no DB driver, crypto or web framework in the parser image; no scikit-learn/joblib in either | hostile-document decoders never load in the process that holds the key ring; CWE-502 model loading is impossible, not merely forbidden | "...unnecessary packages are not installed..." | 4.1.2, 4.3.4 |
 | Python packages only from the hash-pinned lock: `--require-hashes --no-deps --only-binary=:all:`, reviewed sdist allow-list (`dkimpy`), `--no-build-isolation` with a hash-pinned build back end, `pip check` | dependency confusion, compromised index or mirror, re-uploaded releases, unreviewed transitive dependencies, unverified build-time downloads (T37) | "Ensure only verified packages are installed" | 4.1.1, 4.1.3, 4.1.5 |
 | `npm ci --ignore-scripts` against the integrity-checked lockfile; `npm audit signatures` in CI | malicious install scripts (the most common npm compromise path), lockfile drift | "Ensure only verified packages are installed" | 4.1.3 |
-| Official base images by tag (`python:3.12-slim-bookworm`, `debian:bookworm-slim`, `node:22-bookworm-slim`), digest pinning for staging/production (section 6), `trustedRegistries: docker.io` in hadolint | untrusted or swapped base images | "Ensure that containers use only trusted base images" | 4.1.5, 4.2.1 |
+| Official base images by tag and manifest-list digest (`python:3.12-slim-bookworm`, `debian:bookworm-slim`, `node:22-bookworm-slim`, and the compose `postgres` / `nginx` images), `trustedRegistries: docker.io` in hadolint | untrusted or swapped base images | "Ensure that containers use only trusted base images" | 4.1.5, 4.2.1 |
 | `apt-get upgrade` at build time + weekly scheduled CI rebuild and Trivy scan | known-vulnerable OS packages between base-image releases | "Ensure images are scanned and rebuilt to include security patches"; "Ensure update instructions are not used alone in Dockerfiles" (upgrade, install and list clean-up share one `RUN`) | 4.1.1, 4.2.2 |
 | `USER 10001:10001` (API), `10002:10003` (parser), numeric | a compromised process is not root inside the container, nor host root after an escape | "Ensure that a user for the container has been created" | 4.4.3, 4.5.4 |
 | Distinct uids for API and parser | an escape from the most exposed component does not land as the uid that owns the key-holding process (no ptrace or `/proc/<pid>/mem` access to it) | - | 4.3.4, 4.5.2 |
@@ -251,14 +251,15 @@ enforces the full property.
   `scripts/pip-install-locked.sh` (images, CI, `make install`).
 * **npm:** exact pins (`save-exact`), integrity hashes in `package-lock.json`, `npm ci --ignore-scripts`,
   `npm audit --audit-level=high`, `npm audit signatures`.
-* **Images:** pin by digest for staging/production. Resolve the digest, then write both tag and digest:
+* **Images:** every registry `FROM` and every registry compose `image:` is `tag@sha256:<manifest-list digest>`.
+  The tag names the release; the digest fixes the bytes. Dependabot's `docker` and `docker-compose` ecosystems
+  update the tag and the digest together (a digest-only pin would hide which release moved). The CI postgres
+  service container stays on `postgres:16-bookworm` so that job still tracks patch releases between digest bumps;
+  it is not the image that gets built or shipped. Resolve a replacement digest with:
   ```bash
   docker buildx imagetools inspect python:3.12-slim-bookworm --format '{{json .Manifest.Digest}}'
-  # or: docker pull python:3.12-slim-bookworm && docker inspect --format '{{index .RepoDigests 0}}' python:3.12-slim-bookworm
   ```
-  `FROM python:3.12-slim-bookworm@sha256:<digest>` (and `image: postgres:16-bookworm@sha256:<digest>` in compose).
-  The tag documents intent, the digest fixes the bytes; Dependabot updates both. (Digests were not pinned in this
-  commit because they are resolved against a registry at release time.)
+  `tests/ops/test_image_digests.py` fails the build if a registry `FROM` or compose `image:` drops its digest.
 * **Scanning:** pip-audit (every lock), npm audit, Trivy (OS + language packages + secrets in both images; fails on
   fixable HIGH/CRITICAL), gitleaks (full history), Semgrep (`.semgrep/`), bandit, hadolint, shellcheck.
 * **SBOMs:** CycloneDX for every Python lock (`cyclonedx-py`), the npm lockfile (`npm sbom`) and both built images

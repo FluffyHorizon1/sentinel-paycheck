@@ -8,14 +8,14 @@
 # Inside it, paycheck.document.service additionally runs each document in a short-lived worker process under
 # rlimits (CPU, address space, file size, open files) and a wall-clock timeout.
 #
-# Base image pinning: see deploy/Dockerfile.api and deploy/README.md (tag here, tag@digest for staging/production).
+# Base image pinning: tag and manifest-list digest, same as deploy/Dockerfile.api. Dependabot updates both.
 
 ARG PAYCHECK_VERSION=0.9.0
 
 # ===================================================================================================================
 # Stage 1 - Python dependencies from the hash-pinned lock (requirements/parser.txt)
 # ===================================================================================================================
-FROM python:3.12-slim-bookworm AS python-deps
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS python-deps
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -39,7 +39,7 @@ RUN /opt/venv/bin/python -I /tmp/install_app_shim.py --app-root /app \
 # ===================================================================================================================
 # Stage 3 - runtime
 # ===================================================================================================================
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 # bash with pipefail: a failing command on the left of a pipe fails the build instead of being masked.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG PAYCHECK_VERSION
@@ -55,7 +55,7 @@ LABEL org.opencontainers.image.title="sentinel-paycheck-parser" \
       org.opencontainers.image.vendor="Team Sentinel (CITY2165)" \
       org.opencontainers.image.authors="Team Sentinel" \
       org.opencontainers.image.licenses="LicenseRef-Proprietary-Academic" \
-      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm"
+      org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 
 # tesseract-ocr + English data are the only OS packages added (pdfium, libjpeg/png/tiff/webp ship inside the
 # pypdfium2/Pillow wheels). Then, as in the API image: security updates, no pip, no setuid/setgid bits, a dedicated
