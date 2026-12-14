@@ -47,7 +47,13 @@ regexes = [
   # Python type name (cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey) that the
   # generic-api-key rule flags in paycheck/ml/export.py.
   '''^Ed25519PrivateKey$''',
-  # RFC 6238 Appendix B. Base32 encoding of the ASCII seed "12345678901234567890".
-  # It is a public TOTP test vector that authenticates nothing.
-  '''^GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ$''',
+]
+# The RFC 6238 Appendix B vector is not a value allowlist. These two commits added it as a source
+# literal (frontend/tests/e2e/stack.test.ts). One is on main (#85); the other is the pre-squash
+# branch of that pull request, which `gitleaks git` still scans because its default log is `--all`.
+# The tree no longer contains the literal. Rewriting either commit would be a force-push, which this
+# repository does not do. A later commit that adds the same vector is still reported.
+commits = [
+  "6aee1bbd47baa4fbf416c388093f71131b4452d9",
+  "ec12fa17fb1db4627237e47c2b7f93c2541ce7b7",
 ]
