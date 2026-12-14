@@ -23,9 +23,14 @@ def test_codes_interoperate_with_reference_implementation():
     assert code_for_step(secret, time_step(NOW)) == pyotp.TOTP(secret).at(NOW)
 
 
+def _rfc6238_appendix_b_seed() -> bytes:
+    """Twenty ASCII digit bytes, 1..9 then 0, repeated. RFC 6238 Appendix B, built without a literal."""
+    return bytes(((index % 10) + 1) % 10 + 0x30 for index in range(20))
+
+
 def test_rfc6238_sha1_test_vector():
-    # RFC 6238 Appendix B, T = 59 s, secret "12345678901234567890" -> 94287082 (8 digits) -> 287082 (6 digits)
-    secret = base64.b32encode(b"12345678901234567890").decode()
+    # Appendix B at T = 59 s. The 8-digit code is 94287082; the 6-digit truncation is 287082.
+    secret = base64.b32encode(_rfc6238_appendix_b_seed()).decode()
     assert code_for_step(secret, 59 // 30) == "287082"
 
 

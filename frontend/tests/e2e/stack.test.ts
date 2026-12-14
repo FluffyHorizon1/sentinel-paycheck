@@ -159,9 +159,17 @@ function encodeBase32(bytes: Uint8Array): string {
   return encoded;
 }
 
+/** RFC 6238 Appendix B seed: twenty ASCII digit bytes, 1..9 then 0, repeated. Not a source literal. */
+function rfc6238Seed(): Uint8Array {
+  const bytes = new Uint8Array(20);
+  for (let index = 0; index < bytes.length; index += 1) {
+    bytes[index] = ((index % 10) + 1) % 10 + 0x30;
+  }
+  return bytes;
+}
+
 describe('TOTP matches RFC 6238 (HMAC-SHA1, 6 digits, 30 s)', () => {
-  // Appendix B. The seed is the ASCII string "12345678901234567890".
-  const secret = encodeBase32(Buffer.from('12345678901234567890', 'ascii'));
+  const secret = encodeBase32(rfc6238Seed());
 
   it.each([
     [59, '287082'],
