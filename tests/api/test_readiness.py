@@ -127,6 +127,19 @@ def test_select_failure_is_a_database_failure():
     assert readiness(database) == {"database": "fail", "audit_chain": "skipped"}
 
 
+def test_a_transaction_error_on_the_way_out_is_not_ready(monkeypatch):
+    """A commit or close error after both reads must not leave the checks at ok (#107)."""
+
+    class _ClosingConn(_FakeConn):
+        @contextmanager
+        def transaction(self) -> Iterator[None]:
+            yield
+            raise psycopg.OperationalError("consuming input failed: server closed the connection unexpectedly")
+
+    _script(monkeypatch, {"last_seq": 0, "last_hash": GENESIS_HASH}, None)
+    assert readiness(_FakeDatabase(conn=_ClosingConn())) == {"database": "ok", "audit_chain": "fail"}
+
+
 # ------------------------------------------------------------------------------------------------- API (database)
 @contextmanager
 def superuser(database) -> Iterator[psycopg.Connection]:
