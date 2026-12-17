@@ -1,3 +1,5 @@
 # Semgrep runs from its own lock: it pins many transitive dependencies tightly and must not constrain the
 # application's versions (or be constrained by them).
-semgrep>=1.100
+# Floor is 1.189: that release requires opentelemetry-api~=1.45.2, the same line as requirements/api.txt.
+# 1.187 required ~=1.37.0, and Dependabot's pip resolver could not install this file.
+semgrep>=1.189

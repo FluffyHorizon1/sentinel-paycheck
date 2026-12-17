@@ -126,3 +126,19 @@ def test_the_workflow_token_is_read_only_and_there_is_no_privileged_trigger(work
             label=f"{workflow.name} job {name}",
             allow_security_events_write=allow_codeql_upload,
         )
+
+
+def test_apt_update_drops_the_unsigned_microsoft_prod_list():
+    """GitHub-hosted Ubuntu 24.04 lists packages.microsoft.com. Its InRelease is unsigned and
+    answers 403, so ``apt-get update`` exits 100 before tesseract or ninja can be installed.
+    """
+    for workflow in WORKFLOWS:
+        lines = workflow.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, start=1):
+            if "apt-get update" not in line or line.lstrip().startswith("#"):
+                continue
+            window = "\n".join(lines[max(0, number - 4) : number])
+            assert "microsoft-prod.list" in window, (
+                f"{workflow.name}:{number}: drop /etc/apt/sources.list.d/microsoft-prod.list "
+                "before apt-get update"
+            )
