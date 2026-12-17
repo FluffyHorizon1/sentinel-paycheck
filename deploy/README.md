@@ -283,6 +283,15 @@ enforces the full property.
   to bound the unsigned window after the last checkpoint (T12); `paycheck audit verify` exits 3 on any integrity
   problem.
 * **Re-initialising the database** needs an empty volume (`docker compose down -v`): the init script runs once.
+* **Major-version moves** need `pg_dump` from the old server and a restore into a fresh volume, or
+  `pg_upgrade`. Changing the image tag does not migrate the data directory. PostgreSQL refuses to start a
+  cluster created by a newer major. The database entrypoint (`deploy/postgres/check-pg-major.sh`) reads
+  `PG_VERSION` and exits before `postgres` if that major is newer than the image. A missing `PG_VERSION` is a
+  new volume and is left for initdb. Issue #37 rolled the image back from 19 to 16 (the version CI tests;
+  the forward path is #24, 16 to 17, staged). This repository holds no data directory, and no staging host
+  is defined here (#51), so there is no in-repo volume from the brief period main was on 19. Any machine
+  that did `docker compose up` against that main with a fresh or upgraded volume must dump it with a 19
+  server if the data is worth keeping, or delete the volume and start again on 16.
 * **Logs:** every service logs to stdout/stderr (JSON from nginx); ship the Docker log stream to the SIEM.
 
 ## 8. Host prerequisites and residual risks

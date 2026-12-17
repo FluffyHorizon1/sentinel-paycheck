@@ -131,6 +131,9 @@ jobs:
           cache-dependency-path: requirements/*.txt
       - name: OCR engine (tesseract + English data, as in the parser image)
         run: |
+          # ubuntu-24.04 images ship packages.microsoft.com, whose InRelease is unsigned and
+          # answers 403. apt-get update then exits 100 before tesseract is installed.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
       - name: Install the hash-pinned dev lock
@@ -241,6 +244,8 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: |
+          # Same unsigned packages.microsoft.com source as the tesseract step.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ninja-build
           g++ --version | head -1 && cmake --version | head -1
@@ -672,6 +677,9 @@ jobs:
           cache-dependency-path: requirements/*.txt
       - name: OCR engine
         run: |
+          # ubuntu-24.04 images ship packages.microsoft.com, whose InRelease is unsigned and
+          # answers 403. apt-get update then exits 100 before tesseract is installed.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
       - name: Install the hash-pinned dev lock
