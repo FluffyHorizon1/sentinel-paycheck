@@ -73,6 +73,14 @@ def test_types_node_and_react_router_majors_are_fenced_and_patches_are_not() -> 
         assert all("versions" not in rule for rule in _ignores(npm, name)), name
 
 
+def test_scikit_learn_minor_and_major_updates_wait_for_export_reverification() -> None:
+    """1.10 changes the gradient-boosting bundle. Re-verify before lifting this (#129)."""
+    pip = _ecosystem("pip")
+    kinds = {kind for rule in _ignores(pip, "scikit-learn") for kind in rule.get("update-types", [])}
+    assert kinds == {"version-update:semver-major", "version-update:semver-minor"}
+    assert all("versions" not in rule for rule in _ignores(pip, "scikit-learn"))
+
+
 def test_grouped_updates_are_minor_and_patch_only() -> None:
     for ecosystem in ("pip", "npm"):
         groups = _ecosystem(ecosystem)["groups"]
