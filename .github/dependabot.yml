@@ -21,6 +21,15 @@ updates:
     labels: [dependencies, python]
     commit-message:
       prefix: "deps(python)"
+    # scikit-learn 1.10.0 changes the gradient-boosting export: the isotonic
+    # calibration has fewer knots and the leaf values move (#129). Ignore minor
+    # and major updates until that export is re-verified against 1.9.1.
+    # update-types still allows a 1.9.x patch and a security update.
+    ignore:
+      - dependency-name: "scikit-learn"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     groups:
       python-minor-and-patch:
         update-types: [minor, patch]
