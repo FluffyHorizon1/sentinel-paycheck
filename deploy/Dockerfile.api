@@ -118,7 +118,8 @@ LABEL org.opencontainers.image.title="sentinel-paycheck-api" \
       org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 
 # One layer, in this order:
-#  1. apply Debian security updates published since the base image was built (Trivy gate: fixable HIGH/CRITICAL);
+#  1. no apt-get upgrade (#119): OS packages are exactly those of the digest-pinned base image, so the image is
+#     reproducible from the pin; Debian security updates arrive as Dependabot digest bumps (deploy/README.md §3);
 #  2. remove pip from the base interpreter - no package manager at runtime;
 #  3. strip setuid/setgid bits (CIS "Ensure setuid and setgid permissions are removed"); no-new-privileges at run
 #     time already neutralises them, this removes them from the image itself;
@@ -126,11 +127,7 @@ LABEL org.opencontainers.image.title="sentinel-paycheck-api" \
 #     allowed to connect to the parser's Unix socket;
 #  5. volume mount points owned by the service user (new named volumes copy this ownership);
 #  6. fail the build if any compiler or toolchain is present.
-# hadolint ignore=DL3005
 RUN set -eu; \
-    apt-get update; \
-    apt-get upgrade -y --no-install-recommends; \
-    rm -rf /var/lib/apt/lists/*; \
     python -m pip uninstall --yes --quiet pip; \
     find / -xdev -type f -perm /6000 -exec chmod a-s {} +; \
     groupadd --system --gid 10001 paycheck; \
