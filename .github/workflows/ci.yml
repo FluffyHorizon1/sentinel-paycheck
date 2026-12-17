@@ -120,6 +120,11 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U paycheck_dev -d postgres"
           --health-interval 5s --health-timeout 5s --health-retries 20
+    # #120: this job's pytest run is the one that needs PostgreSQL. A refused connection must fail
+    # the job instead of skipping database tests. Local runs leave the variable unset and still skip.
+    # The native job's pytest selection is -m native and has no database service.
+    env:
+      PAYCHECK_REQUIRE_PG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
