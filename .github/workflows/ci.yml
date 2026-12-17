@@ -667,6 +667,8 @@ jobs:
     env:
       CORPUS_SEED: ${{ inputs.corpus_seed || '20261125' }}
     steps:
+      - name: Mask connection strings
+        run: echo "::add-mask::${PAYCHECK_TEST_ADMIN_DSN}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -721,6 +723,9 @@ jobs:
           print(make_conninfo(**params), end="")
           PY
           )"
+          echo "::add-mask::${paycheck_admin_dsn}"
+          printf '%s' "${paycheck_admin_dsn}" > "$RUNNER_TEMP/secrets/admin_dsn"
+          chmod 600 "$RUNNER_TEMP/secrets/admin_dsn"
           export PAYCHECK_ADMIN_DSN="${paycheck_admin_dsn}"
           .venv/bin/paycheck db migrate
           openssl rand -hex 32 > "$RUNNER_TEMP/secrets/db_app_password"
@@ -734,7 +739,8 @@ jobs:
           export PAYCHECK_DATABASE_URL="${database_url}"
           .venv/bin/paycheck seed --ledger data/fixtures/ledger_seed.json --users-out var/seed-users.json
           {
-            printf 'PAYCHECK_ADMIN_DSN=%s\n' "${paycheck_admin_dsn}"
+            # Later steps read the owner DSN from a 0600 file; the DSN itself never goes into GITHUB_ENV.
+            printf 'PAYCHECK_ADMIN_DSN_FILE=%s\n' "$RUNNER_TEMP/secrets/admin_dsn"
             printf 'PAYCHECK_DATABASE_URL=%s\n' "${database_url}"
           } >> "$GITHUB_ENV"
       - name: Replay corpus through the workflow
@@ -748,7 +754,8 @@ jobs:
       - name: Compare metrics and scorer parity with the committed baseline
         run: |
           git show HEAD:reports/evaluation.json > "$RUNNER_TEMP/evaluation-baseline.json"
-          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json
+          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json \
+            reports/evaluation-reference.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
