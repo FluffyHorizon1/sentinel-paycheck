@@ -77,6 +77,11 @@ def readiness(database: Database) -> dict[str, CheckState]:
     except _NotReady as exc:
         logger.error("readiness: audit chain check failed: %s", exc)
     except Exception as exc:  # any failure means "not ready"; never let it escape as a 500
+        # A commit or close error happens after the body has already marked both checks ok.
+        # Record the failure here, or the probe returns 200 for a database that just dropped.
         failed = "database" if checks["database"] != "ok" else "audit_chain"
+        checks[failed] = "fail"
+        if failed == "database":
+            checks["audit_chain"] = "skipped"
         logger.warning("readiness: %s check failed (%s)", failed, type(exc).__name__)
     return checks

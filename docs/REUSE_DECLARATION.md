@@ -95,9 +95,9 @@ The production bundle contains **8 packages, all MIT**: `react` 19.3.1, `react-d
 | Other notable | pathspec 1.1.1; fqdn 1.6.0 | **MPL-2.0**; **MPL-2.0** |
 
 **Semgrep lock** (`requirements/semgrep.txt`):
-- semgrep 1.187.0: **LGPL-2.1-or-later** (PyPI metadata).
+- semgrep 1.189.0: **LGPL-2.1-or-later** (PyPI metadata).
 - face 26.0.1 and peewee 3.19.0: no licence stated in PyPI metadata; **not verified**.
-- 8 CVEs in Semgrep's pinned dependencies are accepted until 2027-02-28 as unreachable (`requirements/audit-exceptions.txt`).
+- 6 CVEs in Semgrep's pinned dependencies are accepted until 2027-02-28 as unreachable (`requirements/audit-exceptions.txt`). The opentelemetry-api ReDoS advisories cleared when the pin moved to 1.45.3.
 
 **Build and lock tools.** setuptools 84.2.1 (MIT), wheel 0.48.0 (MIT), pip-tools 7.7.0 (BSD-3-Clause), build 1.6.1 (MIT).
 

@@ -58,6 +58,9 @@ jobs:
       - name: Build native/
         if: matrix.build-mode == 'manual'
         run: |
+          # ubuntu-24.04 images ship packages.microsoft.com, whose InRelease is unsigned and
+          # answers 403. apt-get update then exits 100 and the traced C/C++ build never starts.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ninja-build
           bash scripts/build-native.sh release
