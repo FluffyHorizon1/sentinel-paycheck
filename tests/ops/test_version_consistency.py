@@ -1,9 +1,9 @@
 """Release hygiene: every declaration of the PayCheck application version must agree.
 
-The version is declared in nine places (pyproject, the package ``__version__``, the console's package.json and its
-lockfile, both Dockerfile ``PAYCHECK_VERSION`` ARGs, the Compose defaults, deploy/README.md and README.md). A version
-bump that misses one of them ships images, OpenAPI metadata or docs that disagree about what is running. This test
-reads each file as text so it needs no build, network or database.
+The version is declared in ten places (pyproject, the package ``__version__``, the console's package.json and its
+lockfile, both Dockerfile ``PAYCHECK_VERSION`` ARGs, the Compose defaults, the e2e overlay's seed image,
+deploy/README.md and README.md). A version bump that misses one of them ships images, OpenAPI metadata or docs that
+disagree about what is running. This test reads each file as text so it needs no build, network or database.
 
 Deliberately excluded: ``native/CMakeLists.txt`` declares ``project(paycheck_scorer VERSION 1.0.0)``. That is the
 native scorer library's own version (its C ABI and ``.pctree`` loader), versioned independently of the application
@@ -45,6 +45,9 @@ def _declarations() -> dict[str, list[str]]:
         "deploy/docker-compose.yml ${PAYCHECK_VERSION:-…}": _all(
             rf"\$\{{PAYCHECK_VERSION:-({SEMVER})\}}", "deploy/docker-compose.yml"
         ),
+        "deploy/docker-compose.e2e.yml ${PAYCHECK_VERSION:-…}": _all(
+            rf"\$\{{PAYCHECK_VERSION:-({SEMVER})\}}", "deploy/docker-compose.e2e.yml"
+        ),
         "deploy/README.md PAYCHECK_VERSION row": _all(rf"^\| `PAYCHECK_VERSION` \| `({SEMVER})` \|", "deploy/README.md"),
         "README.md 'version X.Y.Z'": _all(rf"\bversion ({SEMVER})\.", "README.md"),
     }
@@ -59,4 +62,8 @@ def test_all_version_declarations_agree() -> None:
 
 def test_compose_declares_the_version_in_every_expected_place() -> None:
     # Two build args and three image tags; a new service should not silently skip the shared default.
-    assert len(_declarations()["deploy/docker-compose.yml ${PAYCHECK_VERSION:-…}"]) == 5
+    # The e2e overlay's seed image is a sixth default (#108). CI sets PAYCHECK_VERSION, so only this
+    # check notices a drift in the file.
+    declarations = _declarations()
+    assert len(declarations["deploy/docker-compose.yml ${PAYCHECK_VERSION:-…}"]) == 5
+    assert len(declarations["deploy/docker-compose.e2e.yml ${PAYCHECK_VERSION:-…}"]) == 1
