@@ -223,9 +223,11 @@ next completed sign-in), and the in-memory login throttle starts afresh. Plan th
 
 ### 3.3 What cannot be rotated yet
 
-* **Retiring an old key id is not supported.** There is no re-encryption command (`paycheck/crypto/aead.py` has a
-  `reencrypt_field` helper, but nothing calls it), and the column grants and `mandate_guard` prevent the application
-  from rewriting most ciphertext columns in place. Removing an id from the ring therefore makes every value encrypted
+* **Retiring an old key id is not supported.** Field ciphertext can be rewritten onto the active id with
+  `paycheck.crypto.field_rotation.reencrypt_to_active`, and `drop_root_key` refuses a ring that omits an id a field
+  blob still names, or the active id, or the blind-index id (#45, field step only). Payment files, key certificates,
+  checkpoints and audit-event MACs are not rewritten, and the column grants and `mandate_guard` still prevent the
+  application from rewriting most ciphertext columns in place. Removing an id from the ring therefore makes every value encrypted
   under it undecryptable (payment files included: their download fails), every checkpoint signed under it fail
   verification (`checkpoint_invalid`), every audit event MAC'd under it fail (`mac_invalid`) and every payment
   manifest signed under it unverifiable. It also silently withdraws trust the security-review fixes rest on: every
