@@ -25,9 +25,10 @@ the corpus, e.g. "2,519.82" -> "2,919.82"). Outcomes per field:
 * **unconfirmed** - otherwise (reads disagree, or nothing parseable is visible): confidence is capped at 0.3 and
   ``text-layer-not-visible:<field>`` is reported, so ``OCR_LOW_CONFIDENCE`` forces an eyes-on check.
 
-Each outcome is also reported structurally in ``ExtractedField.visual_check``. When tesseract is unavailable the
-check is skipped (``visual_check="skipped"``, warning ``visual-check-unavailable``) and confidences are reduced
-by 10 %.
+Each outcome is also reported structurally in ``ExtractedField.visual_check``. A missing tesseract never gets
+this far: the parser service refuses to start (:func:`paycheck.document.ocr.require`) and the worker refuses a PDF
+with ``ocr_failed`` (#127). If OCR still fails here, the check is skipped (``visual_check="skipped"``, warning
+``visual-check-unavailable``) and confidences are reduced by 10 %.
 
 The crops above only look where the text layer put a value. What a page draws *elsewhere* without text - a pasted
 image, an annotation appearance - is read by :mod:`paycheck.document.unaccounted`; a value read there that

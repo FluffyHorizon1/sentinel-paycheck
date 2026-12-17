@@ -81,6 +81,21 @@ def available() -> bool:
     return True
 
 
+def require() -> None:
+    """Raise :class:`OcrUnavailable` unless tesseract and its English model can be used (#127).
+
+    The parser service calls this before it accepts any document, so a mis-built image or a changed PATH stops the
+    service instead of quietly turning off the visual check. The message names the missing part only.
+    """
+    engine = _engine()
+    try:
+        languages = engine.get_languages(config="")
+    except Exception as exc:  # pytesseract wraps every engine error differently; any of them means unusable
+        raise OcrUnavailable("tesseract did not list its language models") from exc
+    if "eng" not in languages:
+        raise OcrUnavailable("tesseract English model (eng) not installed")
+
+
 def estimate_skew(gray: Image.Image, *, max_angle: float = 5.0) -> float:
     """Return the rotation (degrees, counter-clockwise) that best levels the text lines."""
     from PIL import Image as PILImage

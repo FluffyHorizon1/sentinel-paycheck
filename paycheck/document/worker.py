@@ -205,6 +205,9 @@ def _analyse_pdf(
     from paycheck.document.textlayer import BudgetExceeded, TextLayerError, read_text_layer
     from paycheck.document.triage import DecompressionBomb, triage
 
+    if not ocr.available():
+        # Fail closed (#127): without OCR the visual check cannot run, and the text layer alone is what it guards.
+        raise WorkerError(WorkerExit.OCR_FAILED)
     triage_deadline = min(deadline, time.monotonic() + max(1.0, 0.3 * request.budget_s))
     try:
         report = triage(data, deadline=triage_deadline)
