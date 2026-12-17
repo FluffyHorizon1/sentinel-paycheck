@@ -10,7 +10,7 @@
 * every router listed in :data:`paycheck.api.routes.ROUTERS`, mounted under ``/api``;
 * ``GET /api/health`` - liveness only, never touches the database;
 * ``GET /api/ready`` - readiness: database and audit-chain head (:mod:`paycheck.api.readiness`); ``503`` when not
-  ready, naming the failed check and nothing else;
+  ready; the body is the status only (per-check states are logged server-side);
 * the React build from ``frontend/dist`` (when present) at ``/`` with an SPA fallback route that never matches
   ``/api`` paths - API routes always win and unknown ``/api`` paths stay JSON ``404``;
 * OpenAPI (``/api/openapi.json``) and Swagger UI (``/api/docs``) only when ``settings.env != "prod"``
@@ -45,7 +45,7 @@ from paycheck import __version__
 from paycheck.api.deps import verify_route_guards
 from paycheck.api.errors import install_exception_handlers
 from paycheck.api.middleware import SecurityMiddleware
-from paycheck.api.readiness import readiness
+from paycheck.api.readiness import probe
 from paycheck.api.routes import load_routers
 from paycheck.auth.argon2gate import allocator_warnings, memory_budget_problems
 from paycheck.auth.clock import Clock
@@ -131,9 +131,8 @@ def create_app(
 
     @app.get("/api/ready", include_in_schema=False)
     def ready() -> JSONResponse:
-        checks = readiness(db)
-        is_ready = all(state == "ok" for state in checks.values())
-        return JSONResponse({"status": "ready" if is_ready else "not_ready", "checks": checks},
+        is_ready = probe(db)  # per-check states go to the server log only
+        return JSONResponse({"status": "ready" if is_ready else "not_ready"},
                             status_code=200 if is_ready else 503)  # Cache-Control: no-store (middleware)
 
     for router in load_routers():
