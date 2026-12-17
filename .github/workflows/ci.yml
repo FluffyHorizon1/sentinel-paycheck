@@ -372,7 +372,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0              # gitleaks scans every commit, not just the tip
+          fetch-depth: 0              # gitleaks scans every commit, not just the tip (all refs on the weekly run)
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -383,10 +383,18 @@ jobs:
       - name: Known vulnerabilities in every lock (pip-audit, reviewed time-boxed exceptions)
         run: PIP_AUDIT=.venv/bin/pip-audit bash scripts/audit-locks.sh
       - name: Secret scan of the full history (gitleaks)
+        # Scope (#118): pull requests and pushes scan every commit reachable from the commit under test (for a PR,
+        # its merge commit: main's history plus the PR's commits), so a PR and its merge see the same commits and
+        # an unrelated branch cannot turn either red. The weekly scheduled run scans every ref (--all), so commits
+        # that are only on other branches are still covered. Documented in docs/handoff/devsecops.md section 4.
         run: |
           mkdir -p reports
+          log_opts="HEAD"
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            log_opts="--all"
+          fi
           docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo" -w /repo "$GITLEAKS_IMAGE" \
-            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 \
+            git --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1 --log-opts="${log_opts}" \
             --report-format sarif --report-path /repo/reports/gitleaks.sarif /repo
       - name: CycloneDX SBOMs (Python locks + npm lockfile)
         run: make sbom
