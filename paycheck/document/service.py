@@ -235,6 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allowed-uid", dest="allowed_uids", type=int, action="append", default=None, metavar="UID",
                         help="peer uid allowed to connect (SO_PEERCRED); repeatable; default: settings, else own uid")
     args = parser.parse_args(argv)
+    from paycheck.document import ocr
+
+    try:
+        ocr.require()
+    except ocr.OcrUnavailable as exc:  # fail closed (#127): no document is analysed without the visual check
+        print(f"parser service: OCR engine unavailable ({exc}); refusing to start", file=sys.stderr)
+        return 3
     service = ParserService(args.socket, settings=settings_from_env(), concurrency=args.concurrency,
                             allowed_uids=args.allowed_uids)
 

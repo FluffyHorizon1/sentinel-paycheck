@@ -251,3 +251,21 @@ def test_cli_allowed_uid_option(monkeypatch, socket_dir: Path) -> None:
     assert service_module.main(["--socket", str(socket_dir / "x.sock"), "--allowed-uid", "10001", "--allowed-uid", "10003",
                                 "--concurrency", "4"]) == 0
     assert captured == {"uids": frozenset({10001, 10003}), "concurrency": 4}
+
+
+def test_the_service_refuses_to_start_without_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#127: a parser without tesseract (or its eng model) stops before it binds the socket."""
+    from paycheck.document import ocr
+
+    def missing() -> None:
+        raise ocr.OcrUnavailable("tesseract not found")
+
+    monkeypatch.setattr(ocr, "require", missing)
+    path = tmp_path / "parser.sock"
+    assert service_module.main(["--socket", str(path)]) == 3
+    assert not path.exists()
+    err = capsys.readouterr().err
+    assert "OCR engine unavailable" in err
+    assert "tesseract not found" in err
