@@ -977,40 +977,40 @@ request id (`request_id`, `api_request_id`), not by host address; the full addre
 the API's rate limiters, in memory. The security auditor can query the audit trail directly
 (`GET /api/audit/events?action=…&since=…`).
 
-| Signal | Source | Alert when | Points to |
-|---|---|---|---|
-| `security.callback_denied` | audit | any | §6.1 |
-| `security.signature_invalid` (`stage` export, download, `ingestion`, `approval` or `contact`) | audit | any | §6.2; `contact`: §4.4 |
-| `supplier.contact.verification_denied` (`reason: proposer` or `repeat_verifier`); `supplier.contact.proposed` for a supplier with open invoices | audit | repeated attempts by one user to verify their own numbers or to verify twice; new numbers for suppliers being paid | ghost-supplier attempts (T58) |
-| `security.callback_number_retired` (critical; `supplier.contact.retired` with `last_verified: true`) | audit | any | a supplier's last verified number was retired: ask who retired it and why before any payee change for that supplier (§4.4; T58, R3-1) |
-| Invoices held with the reason `CALLBACK_NUMBER_RECENTLY_CHANGED`; `supplier.contact.verified` (`verifications`, `verifications_required`, `complete`) shortly before a payee change | console queue, audit | every one — the checker must acknowledge it; the auditor samples them | "call our new number", then new bank details (§4.4; T58) |
-| Invoices held with `DMARC_TEMPERROR` (known sender, DMARC lookup failed) or `DMARC_FAIL` from a DMARC permanent error | console queue; resolver health | a rise — with the resolver failing, every e-mailed invoice from a known sender is held for a call-back and stays held after it recovers | resolver outage, or a spoof from a supplier (sub)domain whose policy lookup fails (T01; [`SECURITY.md`](SECURITY.md) §8) |
-| `callback.invalidated` / `approval.invalidated` with `cause: signer_key_revoked`; log `… revoked … without a workflow context` | audit, API log | after any revocation: check the restated invoices (§3.5); the log line means a process revoked a key without the listener (not the API or the CLI since round 3) | T60 |
-| `security.model_absent`, `security.model_break_glass` (critical), CRITICAL log `BREAK-GLASS` | audit, API log | any in production; break-glass at every start until unset | §6.4 (T61) |
-| `auth.signing_key.revoked` with `reason: certificate_invalid` | audit | any outside an upgrade (§2.3 step 5) | a key row written without the server: database credentials used directly (§3.6; ADV10, T44) |
-| `security.model_rejected`, model card in rules-only mode | audit, log, `GET /api/analytics/model` | any | §6.4 |
-| `paycheck audit verify` exit 3 (`status: integrity_problem`); `audit.verified` with `unrecorded` > 0 | cron, audit | any — **critical** | §6.3: classify first; any structural kind → B (sign nothing, preserve, escalate) |
-| `paycheck audit verify` exit 4 (`known_anomalies`) | cron | no new alert: only anomalies already recorded and alerted on | the incident record (§6.3 A step 5); alert if `unrecorded_total` rises |
-| `security.audit_event_forged` (`seq`…`last_seq`, `problem`, `checkpoint_seq`); log `audit event(s) … fail authentication` | audit, API log | any — **critical** | §6.3 A: keep checkpointing, rotate the `paycheck_app` password, investigate database access; no restore |
-| `paycheck audit checkpoint` exit 1 with `INTEGRITY_FAILURE`; log `audit checkpoint refused`, `audit auto-checkpoint skipped` | cron, API log | any — **critical** | §6.3 B: chain-structural damage — sign nothing, preserve, escalate; a restore follows |
-| log `audit checkpoint row … is not authentic`; `… holds no authentic row` | API log | any — **high** | forged checkpoint rows: app-role credentials (§6.3 A); a deleted row: superuser (§6.3 B) |
-| log `audit witness read failed` / `witness write failed`; `audit.witness.rotated` | API log, audit | any — **high**; a rotation outside a recorded restore or reset is an incident | witness volume (§5.2); unplanned rotation: §6.3 B |
-| Age of the newest checkpoint | `GET /api/audit/checkpoints` | > 15 min while events are written | the schedule has stopped (§5.2) |
-| `auth.login.failed`, `auth.lockout`, `auth.mfa.failed`, `auth.stepup.failed` | audit | bursts per user or per client network (`client_net`). **Sum the counts, do not count the events:** since round 3 refused (throttled) logins are aggregated — the first refusal of an account at once, then at most one `auth.login.failed` with `reason: throttled` per account per minute carrying `refused: <count>`, at most 30 such events per minute overall, the remainder as `refused_before` on the account's next audited attempt. `code_shaped: true` marks a failed attempt in the form of a recovery code | password spraying, credential stuffing, lockout abuse (T05, T30, T62) |
-| `access.denied`, `admin.sod.denied`, `approval.denied`, `mandate.activation_denied` | audit | any repeated pattern | probing of access control or segregation of duties (T35, T36) |
-| `bank_details.revealed`, `bank_details.reveal_refused`, `bank_details.page_revealed`, `bank_details.page_reveal_refused` | audit | refusals; a user revealing far more than peers | snooping (T21) |
-| `admin.role.granted`, `admin.user.created`, `admin.password.reset`, `admin.mfa.reset` | audit | outside change windows | privileged changes (T19, T36) |
-| `auth.recovery_code.redeemed` | audit | a redemption the user did not expect (they also see it in their notices) | a code intercepted in delivery (T63) |
-| `invoice.analysis_failed` by reason (`timeout`, `resource_limit`, `schema_violation`, `bad_preview`, …) | audit | a rise, or any `schema_violation`/`bad_preview` | hostile documents or a sandbox problem (T28, T33) |
-| `latency_ms`, `parser_ms` in `invoice.analysed` | audit | p95 > 3 s | DNS, sandbox or database pressure ([`ARCHITECTURE.md`](ARCHITECTURE.md) §7) |
-| `export.download_refused` | audit | unexpected | attempts to fetch a purged payment file |
-| `network-isolation-unavailable` warning | API log | any, in `subprocess` mode | the sandbox runs without its own network namespace |
-| HTTP 429 and 413 at the proxy; `415` and `access.denied` on `POST /api/invoices` | nginx JSON log, audit | sustained | flooding (T29); multipart sent to another route, or by a user without `invoice.upload` (T65, B3-7) |
-| HTTP 503 `SERVICE_BUSY`, 408 `REQUEST_TIMEOUT`, 411 at the proxy, `423` with `Retry-After`; log `argon2 gate is refusing computations lane=…` (at most every 10 s per lane) | API and nginx logs | sustained | Argon2 or upload-slot exhaustion, trickling bodies, password spraying (T62, T64, T65). `lane=anonymous` is a login flood: those refusals write **no** audit event by design, so the logs are the only signal; new devices may be unable to sign in meanwhile (§4.3) |
-| `/api/health`, container health, restarts | Docker | failing | availability (A5) |
-| TLS certificate and backup-certificate expiry (recipient and signing) | host | < 30 days | outage; `backup.sh` refuses an expired certificate. Restores of sets signed before the expiry keep working as long as the retired signer certificate stays in the pinned bundle (§8.2) |
-| Free space on the data and backup volumes; witness file growth | host | < 20 % free; witness not growing | storage exhaustion; stopped checkpoints |
-| Backup job and monthly restore test | cron, records | missed or failed (non-zero exit, `REFUSED`) | §8 |
+| Signal | Source | Alert when | Points to | Severity |
+|---|---|---|---|---|
+| `security.callback_denied` | audit | any | §6.1 | urgent |
+| `security.signature_invalid` (`stage` export, download, `ingestion`, `approval` or `contact`) | audit | any | §6.2; `contact`: §4.4 | urgent |
+| `supplier.contact.verification_denied` (`reason: proposer` or `repeat_verifier`); `supplier.contact.proposed` for a supplier with open invoices | audit | repeated attempts by one user to verify their own numbers or to verify twice; new numbers for suppliers being paid | ghost-supplier attempts (T58) | routine |
+| `security.callback_number_retired` (critical; `supplier.contact.retired` with `last_verified: true`) | audit | any | a supplier's last verified number was retired: ask who retired it and why before any payee change for that supplier (§4.4; T58, R3-1) | urgent |
+| Invoices held with the reason `CALLBACK_NUMBER_RECENTLY_CHANGED`; `supplier.contact.verified` (`verifications`, `verifications_required`, `complete`) shortly before a payee change | console queue, audit | every one — the checker must acknowledge it; the auditor samples them | "call our new number", then new bank details (§4.4; T58) | routine |
+| Invoices held with `DMARC_TEMPERROR` (known sender, DMARC lookup failed) or `DMARC_FAIL` from a DMARC permanent error | console queue; resolver health | a rise — with the resolver failing, every e-mailed invoice from a known sender is held for a call-back and stays held after it recovers | resolver outage, or a spoof from a supplier (sub)domain whose policy lookup fails (T01; [`SECURITY.md`](SECURITY.md) §8) | routine |
+| `callback.invalidated` / `approval.invalidated` with `cause: signer_key_revoked`; log `… revoked … without a workflow context` | audit, API log | after any revocation: check the restated invoices (§3.5); the log line means a process revoked a key without the listener (not the API or the CLI since round 3) | T60 | routine |
+| `security.model_absent`, `security.model_break_glass` (critical), CRITICAL log `BREAK-GLASS` | audit, API log | any in production; break-glass at every start until unset | §6.4 (T61) | urgent |
+| `auth.signing_key.revoked` with `reason: certificate_invalid` | audit | any outside an upgrade (§2.3 step 5) | a key row written without the server: database credentials used directly (§3.6; ADV10, T44) | urgent |
+| `security.model_rejected`, model card in rules-only mode | audit, log, `GET /api/analytics/model` | any | §6.4 | urgent |
+| `paycheck audit verify` exit 3 (`status: integrity_problem`); `audit.verified` with `unrecorded` > 0 | cron, audit | any — **critical** | §6.3: classify first; any structural kind → B (sign nothing, preserve, escalate) | urgent |
+| `paycheck audit verify` exit 4 (`known_anomalies`) | cron | no new alert: only anomalies already recorded and alerted on | the incident record (§6.3 A step 5); alert if `unrecorded_total` rises | none |
+| `security.audit_event_forged` (`seq`…`last_seq`, `problem`, `checkpoint_seq`); log `audit event(s) … fail authentication` | audit, API log | any — **critical** | §6.3 A: keep checkpointing, rotate the `paycheck_app` password, investigate database access; no restore | urgent |
+| `paycheck audit checkpoint` exit 1 with `INTEGRITY_FAILURE`; log `audit checkpoint refused`, `audit auto-checkpoint skipped` | cron, API log | any — **critical** | §6.3 B: chain-structural damage — sign nothing, preserve, escalate; a restore follows | urgent |
+| log `audit checkpoint row … is not authentic`; `… holds no authentic row` | API log | any — **high** | forged checkpoint rows: app-role credentials (§6.3 A); a deleted row: superuser (§6.3 B) | urgent |
+| log `audit witness read failed` / `witness write failed`; `audit.witness.rotated` | API log, audit | any — **high**; a rotation outside a recorded restore or reset is an incident | witness volume (§5.2); unplanned rotation: §6.3 B | urgent |
+| Age of the newest checkpoint | `GET /api/audit/checkpoints` | > 15 min while events are written | the schedule has stopped (§5.2) | routine |
+| `auth.login.failed`, `auth.lockout`, `auth.mfa.failed`, `auth.stepup.failed` | audit | bursts per user or per client network (`client_net`). **Sum the counts, do not count the events:** since round 3 refused (throttled) logins are aggregated — the first refusal of an account at once, then at most one `auth.login.failed` with `reason: throttled` per account per minute carrying `refused: <count>`, at most 30 such events per minute overall, the remainder as `refused_before` on the account's next audited attempt. `code_shaped: true` marks a failed attempt in the form of a recovery code | password spraying, credential stuffing, lockout abuse (T05, T30, T62) | routine |
+| `access.denied`, `admin.sod.denied`, `approval.denied`, `mandate.activation_denied` | audit | any repeated pattern | probing of access control or segregation of duties (T35, T36) | routine |
+| `bank_details.revealed`, `bank_details.reveal_refused`, `bank_details.page_revealed`, `bank_details.page_reveal_refused` | audit | refusals; a user revealing far more than peers | snooping (T21) | routine |
+| `admin.role.granted`, `admin.user.created`, `admin.password.reset`, `admin.mfa.reset` | audit | outside change windows | privileged changes (T19, T36) | routine |
+| `auth.recovery_code.redeemed` | audit | a redemption the user did not expect (they also see it in their notices) | a code intercepted in delivery (T63) | routine |
+| `invoice.analysis_failed` by reason (`timeout`, `resource_limit`, `schema_violation`, `bad_preview`, …) | audit | a rise, or any `schema_violation`/`bad_preview` | hostile documents or a sandbox problem (T28, T33) | routine |
+| `latency_ms`, `parser_ms` in `invoice.analysed` | audit | p95 > 3 s | DNS, sandbox or database pressure ([`ARCHITECTURE.md`](ARCHITECTURE.md) §7) | routine |
+| `export.download_refused` | audit | unexpected | attempts to fetch a purged payment file | routine |
+| `network-isolation-unavailable` warning | API log | any, in `subprocess` mode | the sandbox runs without its own network namespace | urgent |
+| HTTP 429 and 413 at the proxy; `415` and `access.denied` on `POST /api/invoices` | nginx JSON log, audit | sustained | flooding (T29); multipart sent to another route, or by a user without `invoice.upload` (T65, B3-7) | routine |
+| HTTP 503 `SERVICE_BUSY`, 408 `REQUEST_TIMEOUT`, 411 at the proxy, `423` with `Retry-After`; log `argon2 gate is refusing computations lane=…` (at most every 10 s per lane) | API and nginx logs | sustained | Argon2 or upload-slot exhaustion, trickling bodies, password spraying (T62, T64, T65). `lane=anonymous` is a login flood: those refusals write **no** audit event by design, so the logs are the only signal; new devices may be unable to sign in meanwhile (§4.3) | routine |
+| `/api/health`, container health, restarts | Docker | failing | availability (A5) | urgent |
+| TLS certificate and backup-certificate expiry (recipient and signing) | host | < 30 days | outage; `backup.sh` refuses an expired certificate. Restores of sets signed before the expiry keep working as long as the retired signer certificate stays in the pinned bundle (§8.2) | routine |
+| Free space on the data and backup volumes; witness file growth | host | < 20 % free; witness not growing | storage exhaustion; stopped checkpoints | routine |
+| Backup job and monthly restore test | cron, records | missed or failed (non-zero exit, `REFUSED`) | §8 | routine |
 
 ### 9.1 Alert rules and who answers
 
@@ -1018,31 +1018,24 @@ Nothing in this repository ships logs to a SIEM or raises a page; the only alert
 would run a collector is not chosen (issue #51). Do not add a log vendor, a paging service or an account here until that decision is made. Until then the
 detectors that actually run are the daily `paycheck audit verify` cron (§5.2), the container health checks, and a
 person reading `GET /api/audit/events` or `docker compose logs`. The table above is the rule list. Each row is one
-alert, named by the text in the Signal column. This subsection is the severity and the person who answers, which the
-table does not state.
+alert, named by the text in the Signal column. The Severity column is the classification. Do not infer it by
+searching the Alert-when cell for "any", "critical", or "high": those words also appear inside routine
+instructions (`after any revocation`, `any repeated pattern`, `or any schema_violation`).
 
-| Severity | When the table says | Answer |
-|---|---|---|
-| Urgent, same day | **any**, **critical**, or **high** | E-mail the security contact in the repository-root [`SECURITY.md`](../SECURITY.md), `finnian.bond@sc-solutions.co.uk`, with "URGENT" in the subject. Acknowledge the same day. |
-| Routine, same day | a rise, a burst, "repeated", "outside change windows", "unexpected", "sustained", or a threshold (checkpoint older than 15 minutes, p95 over 3 s, certificate under 30 days, disk under 20 % free, a missed or failed backup or restore test, witness not growing) | E-mail the same contact without the URGENT marker, and open a ticket. |
-| No new alert | `paycheck audit verify` exit 4 (`known_anomalies`) | Nothing to send. Send an urgent e-mail only if `unrecorded_total` rises (§6.3). |
+| Severity | Answer |
+|---|---|
+| urgent | E-mail the security contact in the repository-root [`SECURITY.md`](../SECURITY.md), with "URGENT" in the subject. Acknowledge the same day. |
+| routine | E-mail the same contact without the URGENT marker, and open a ticket, the same day. |
+| none | Nothing to send. This is only `paycheck audit verify` exit 4. Send an urgent e-mail if `unrecorded_total` rises (§6.3). |
+
+A failed `/api/health` check or a container restart is urgent: the service is down. Certificate expiry under 30
+days, free space under 20%, and a missed or failed backup are routine, because those thresholds leave time to act.
+A revocation, an access-denied pattern, a `schema_violation` or `bad_preview`, and a recovery-code redemption the
+user did not expect are routine. The Points-to column is the runbook.
 
 A privacy signal (`bank_details.revealed` and its refusals, or a data-subject complaint recorded under
 [`governance/DPIA.md`](governance/DPIA.md) §4.9) is also sent to the data protection lead, the role given in
 [`governance/RETENTION_SCHEDULE.md`](governance/RETENTION_SCHEDULE.md) §4. There is no separate rota and no paging vendor.
-
-These rows are the ones marked any, critical or high, and the availability rows the table asks to watch. The Points-to
-column is the runbook.
-
-* Any: `security.callback_denied`, `security.signature_invalid`, `security.callback_number_retired`,
-  `security.model_absent`, `security.model_break_glass`, `security.model_rejected`,
-  `auth.signing_key.revoked` with `reason: certificate_invalid`, `network-isolation-unavailable`.
-* Critical: `paycheck audit verify` exit 3, `security.audit_event_forged`, `paycheck audit checkpoint` exit 1,
-  and break-glass above.
-* High: an unauthentic or missing checkpoint row, a witness read or write failure, an unplanned
-  `audit.witness.rotated`.
-* Availability: `/api/health` and container restarts failing; certificate expiry under 30 days; free space under
-  20 % or a witness file that stops growing; a missed or failed backup or monthly restore test.
 
 A fault-injection rehearsal (a forged audit event, a denied call-back, the model removed) is not done here. It needs
 a staging host, which is the same open hosting decision. Until that rehearsal exists, treat this catalogue as the
