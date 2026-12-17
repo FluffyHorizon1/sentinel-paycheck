@@ -160,7 +160,8 @@ def _fill(db, settings, keyring, n: int) -> None:
                        details={"n": i})
 
 
-READY = {"status": "ready", "checks": {"database": "ok", "audit_chain": "ok"}}
+READY = {"status": "ready"}
+NOT_READY = {"status": "not_ready"}
 
 
 @pytest.mark.db
@@ -186,7 +187,7 @@ def test_not_ready_when_the_newest_event_or_head_is_tampered(client, db, setting
         stored = conn.execute("SELECT encode(hash, 'hex') AS h FROM audit_event ORDER BY seq DESC LIMIT 1").fetchone()
     response = client.get("/api/ready")
     assert response.status_code == 503
-    assert response.json() == {"status": "not_ready", "checks": {"database": "ok", "audit_chain": "fail"}}
+    assert response.json() == NOT_READY
     assert stored is not None and stored["h"] not in response.text and "abab" not in response.text
     assert client.get("/api/health").status_code == 200  # liveness does not depend on readiness
 
@@ -201,7 +202,7 @@ def test_not_ready_without_a_database_and_nothing_leaks(client, db, monkeypatch)
     monkeypatch.setattr(db, "connection", unreachable)
     response = client.get("/api/ready")
     assert response.status_code == 503
-    assert response.json() == {"status": "not_ready", "checks": {"database": "fail", "audit_chain": "skipped"}}
+    assert response.json() == NOT_READY
     for fragment in ("hunter2", "10.9.8.7", "dbname", "OperationalError", "Traceback"):
         assert fragment not in response.text
     assert client.get("/api/health").json() == {"status": "ok"}  # never touches the database

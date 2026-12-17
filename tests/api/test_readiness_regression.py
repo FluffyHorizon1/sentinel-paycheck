@@ -1,10 +1,10 @@
 """Regression for ``GET /api/ready`` (#94).
 
 Readiness is public: ``PUBLIC_ROUTES`` lists ``GET /api/ready`` and the handler takes no session
-dependency (unlike ``GET /api/analytics/clusters``). A ready process answers ``200``
-``{"status": "ready", "checks": {"database": "ok", "audit_chain": "ok"}}``. Anything else is ``503``
-``not_ready`` with each check ``ok``, ``fail`` or ``skipped``. The body is only those fields: no
-exception text, DSN, password or hash. ``GET /api/health`` stays liveness and does not follow readiness.
+dependency (unlike ``GET /api/analytics/clusters``). A ready process answers ``200 {"status": "ready"}``;
+anything else is ``503 {"status": "not_ready"}`` (#117). The body is only the status: no check names,
+exception text, DSN, password or hash. Probes are single-flight, so concurrent callers share one database
+connection. ``GET /api/health`` stays liveness and does not follow readiness.
 
 The scripted cases build the real application around a stand-in database, so they run without
 PostgreSQL. The live case uses the ``db`` fixtures and skips when the server is down.
@@ -13,7 +13,10 @@ PostgreSQL. The live case uses the ``db`` fixtures and skips when the server is 
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -39,7 +42,9 @@ LEAK_FRAGMENTS = (
     "Traceback",
     "OperationalError",
 )
-READY = {"status": "ready", "checks": {"database": "ok", "audit_chain": "ok"}}
+READY = {"status": "ready"}
+NOT_READY = {"status": "not_ready"}
+CHECK_WORDS = ("checks", "database", "audit_chain", "skipped", "fail")
 
 
 class _FakeConn:
@@ -101,9 +106,11 @@ def _assert_probe(response, *, status: int, body: dict[str, object]) -> None:
     assert "retry-after" not in response.headers
     for fragment in LEAK_FRAGMENTS:
         assert fragment not in response.text
+    for word in CHECK_WORDS:  # which check failed is for the server log, not the public body
+        assert word not in response.text
 
 
-def test_ready_is_public_and_the_body_is_only_check_names(probe, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ready_is_public_and_the_body_is_only_the_status(probe, monkeypatch: pytest.MonkeyPatch) -> None:
     # Design, read from the route table: the probe is public; the cluster explorer is not.
     assert ("GET", "/api/ready") in PUBLIC_ROUTES
     assert ("GET", "/api/analytics/clusters") not in PUBLIC_ROUTES
@@ -144,7 +151,7 @@ def test_database_outage_is_503_and_leaks_no_config(probe, caplog: pytest.LogCap
         _assert_probe(
             response,
             status=503,
-            body={"status": "not_ready", "checks": {"database": "fail", "audit_chain": "skipped"}},
+            body=NOT_READY,
         )
         assert LEAK_DSN not in caplog.text
         assert "paycheck_test_only" not in caplog.text
@@ -161,7 +168,7 @@ def test_select_failure_and_a_broken_audit_head_are_not_ready(probe, monkeypatch
         _assert_probe(
             select_failed,
             status=503,
-            body={"status": "not_ready", "checks": {"database": "fail", "audit_chain": "skipped"}},
+            body=NOT_READY,
         )
 
     database.conn = _FakeConn()
@@ -171,7 +178,7 @@ def test_select_failure_and_a_broken_audit_head_are_not_ready(probe, monkeypatch
         _assert_probe(
             broken,
             status=503,
-            body={"status": "not_ready", "checks": {"database": "ok", "audit_chain": "fail"}},
+            body=NOT_READY,
         )
         assert "audit_chain_head" not in broken.text
         assert GENESIS_HASH.hex() not in broken.text
@@ -206,7 +213,7 @@ def test_live_database_is_ready_without_a_session_and_an_outage_stays_opaque(
     _assert_probe(
         down,
         status=503,
-        body={"status": "not_ready", "checks": {"database": "fail", "audit_chain": "skipped"}},
+        body=NOT_READY,
     )
     assert "synthetic-outage-marker" not in down.text
     assert settings.database_url not in down.text
@@ -217,3 +224,66 @@ def test_live_database_is_ready_without_a_session_and_an_outage_stays_opaque(
     assert forged.status_code == 503
     assert forged.json()["status"] == "not_ready"
     assert "not-a-session" not in forged.text
+
+
+def test_failed_checks_are_logged_server_side_only(probe, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    app, _database = probe
+    _script(monkeypatch, None)  # audit_chain_head row missing
+    caplog.set_level(logging.WARNING, logger="paycheck.api.readiness")
+    with new_client(app) as client:
+        caplog.clear()
+        response = client.get("/api/ready")
+        _assert_probe(response, status=503, body=NOT_READY)
+    assert "database=ok" in caplog.text
+    assert "audit_chain=fail" in caplog.text
+    assert LEAK_DSN not in caplog.text
+
+
+def test_concurrent_probes_share_one_database_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class _SlowDatabase(_FakeDatabase):
+        @contextmanager
+        def connection(self, *, timeout: float | None = None) -> Iterator[_FakeConn]:
+            self.timeouts.append(timeout)
+            started.set()
+            assert release.wait(5)
+            yield self.conn
+
+    database = _SlowDatabase()
+    _script(monkeypatch, {"last_seq": 0, "last_hash": GENESIS_HASH}, None)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        first = pool.submit(readiness_module.probe, database)
+        assert started.wait(5)
+        followers = [pool.submit(readiness_module.probe, database) for _ in range(5)]
+        time.sleep(0.2)  # let the followers reach the running probe
+        release.set()
+        results = [first.result(timeout=5)] + [item.result(timeout=5) for item in followers]
+    assert results == [True] * 6
+    assert database.timeouts == [readiness_module.TIMEOUT_SECONDS]  # one connection for all six callers
+
+    # Once the probe has finished, the next caller runs a fresh one.
+    _script(monkeypatch, None)
+    assert readiness_module.probe(database) is False
+    assert len(database.timeouts) == 2
+
+
+def test_a_waiter_gives_up_as_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readiness_module, "TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    class _StuckDatabase(_FakeDatabase):
+        @contextmanager
+        def connection(self, *, timeout: float | None = None) -> Iterator[_FakeConn]:
+            assert release.wait(5)
+            raise psycopg.OperationalError(LEAK_DSN)
+            yield self.conn  # pragma: no cover
+
+    database = _StuckDatabase()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(readiness_module.probe, database)
+        time.sleep(0.05)
+        assert readiness_module.probe(database) is False  # waited 2 x TIMEOUT_SECONDS, then gave up
+        release.set()
+        assert first.result(timeout=5) is False
