@@ -6,7 +6,8 @@
 # paycheck.document.pillow_limits, and the entry expires on its review-by date.
 #
 # lock          vulnerability     review-by   justification
-# -- semgrep 1.189.0 pins mcp==1.29.0 and wcmatch~=8.5, so those fixed versions cannot be installed.
+# -- semgrep 1.189.0 pins mcp==1.29.0. Its declared requirement is wcmatch~=8.3 (1.190.0 is the same),
+# -- so wcmatch 13.0.0 cannot be installed. Semgrep is a CI/developer tool and never ships.
 # -- opentelemetry-api/sdk are 1.45.3, which clears the 1.37 ReDoS advisories. Semgrep is a CI/developer
 # -- tool, runs only against this repository, and never ships.
 semgrep.txt     CVE-2026-59951    2027-02-28  mcp: Streamable HTTP *server* session exhaustion - we never run `semgrep mcp`
@@ -15,5 +16,6 @@ semgrep.txt     CVE-2026-116684   2027-02-28  mcp: server bearer-token audience 
 semgrep.txt     CVE-2026-116686   2027-02-28  mcp: client fetches remote $ref in tool schemas - no MCP client is used
 semgrep.txt     CVE-2026-115563   2027-02-28  mcp: client OAuth credential routing - no MCP client is used
 semgrep.txt     CVE-2026-132276   2027-02-28  wcmatch: O(n^k) matching for patterns with k>1 '*' - our path patterns have at most one; worst case a CI timeout
+semgrep.txt     CVE-2026-141598   2027-01-05  wcmatch GLOBSTAR with 3+ '**' (GHSA-5fhc-4v76-7q52, fixed in 13.0.0): semgrep calls globmatch with GLOBSTAR, but only on this repo. Rule paths have no '**' of their own and semgrep adds at most a leading and a trailing one, so the 3+ '**' case is not reached. CI-only, trusted tree; worst case a slow job
 parser.txt      CVE-2026-137940   2027-01-05  pillow ImageMath DIV_I/MOD_I (GHSA-rr9w-vmjp-9cg9): no fixed release (0 through 13.0.0). TIFF opener unregistered and ImageMath.unsafe_eval/lambda_eval refused by paycheck.document.pillow_limits; uploads open PNG/JPEG only and mode I is rejected
 dev.txt         CVE-2026-137940   2027-01-05  same pillow CVE and the same pillow_limits mitigation; dev installs the parser stack
