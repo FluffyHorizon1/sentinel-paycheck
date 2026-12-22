@@ -1,6 +1,9 @@
 # Reviewed, time-boxed exceptions for scripts/audit-locks.sh (pip-audit). An entry applies to ONE lock file only,
 # and the audit FAILS once its review-by date has passed, so an exception cannot silently become permanent.
 # Runtime locks (api.txt, parser.txt) must never appear here: fix or replace the dependency instead.
+# The one exception is CVE-2026-137940: every Pillow release through 13.0.0 is affected and none is fixed.
+# parser.txt and dev.txt (which installs the parser stack) ignore that CVE only, behind
+# paycheck.document.pillow_limits, and the entry expires on its review-by date.
 #
 # lock          vulnerability     review-by   justification
 # -- semgrep 1.189.0 pins mcp==1.29.0 and wcmatch~=8.5, so those fixed versions cannot be installed.
@@ -12,3 +15,5 @@ semgrep.txt     CVE-2026-116684   2027-02-28  mcp: server bearer-token audience 
 semgrep.txt     CVE-2026-116686   2027-02-28  mcp: client fetches remote $ref in tool schemas - no MCP client is used
 semgrep.txt     CVE-2026-115563   2027-02-28  mcp: client OAuth credential routing - no MCP client is used
 semgrep.txt     CVE-2026-132276   2027-02-28  wcmatch: O(n^k) matching for patterns with k>1 '*' - our path patterns have at most one; worst case a CI timeout
+parser.txt      CVE-2026-137940   2027-01-05  pillow ImageMath DIV_I/MOD_I (GHSA-rr9w-vmjp-9cg9): no fixed release (0 through 13.0.0). TIFF opener unregistered and ImageMath.unsafe_eval/lambda_eval refused by paycheck.document.pillow_limits; uploads open PNG/JPEG only and mode I is rejected
+dev.txt         CVE-2026-137940   2027-01-05  same pillow CVE and the same pillow_limits mitigation; dev installs the parser stack

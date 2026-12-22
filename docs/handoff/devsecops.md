@@ -125,7 +125,8 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 * The quarantine volume is **noexec only with the staging override** (README §5): Docker cannot express it on a
   named volume. The base file documents this rather than shipping a no-op option.
 * `requirements/audit-exceptions.txt` accepts 8 CVEs in Semgrep's pinned dependencies (`mcp`, `opentelemetry-api`,
-  `wcmatch`), justified as not reachable, until 2027-02-28.
+  `wcmatch`), justified as not reachable, until 2027-02-28. `CVE-2026-137940` (Pillow ImageMath, no fixed release
+  through 13.0.0) is ignored on `parser.txt` and `dev.txt` until 2027-01-05, behind `pillow_limits`.
 * Semgrep 1.187.0 partially fails to parse `paycheck/api/middleware.py` and `paycheck/features/history.py`
   (internal `String.sub` error, warning level): rules may miss findings in those two files (ruff/bandit still cover them).
 
