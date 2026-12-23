@@ -37,6 +37,7 @@ from paycheck.document.extract import find_candidates
 from paycheck.document.glyphs import GlyphCheck
 from paycheck.document.layout import PageText
 from paycheck.document.limits import MAX_REQUEST_HEADER_BYTES, TRIAGE_MAX_STREAM_DECOMPRESSED
+from paycheck.document.pillow_limits import restore_pillow_limits
 from paycheck.document.protocol import WORKER_REQUEST_MAGIC, WorkerExit, WorkerRequest, encode_worker_request
 from paycheck.document.render import RenderError
 from paycheck.document.sandbox import worker_command
@@ -113,6 +114,7 @@ def _preserved_worker_runtime() -> Iterator[None]:
             else:
                 sys.modules[name] = module
         overwrite_configuration(saved_config)
+        restore_pillow_limits()
 
 
 @contextlib.contextmanager
