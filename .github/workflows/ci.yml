@@ -120,6 +120,11 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U paycheck_dev -d postgres"
           --health-interval 5s --health-timeout 5s --health-retries 20
+    # #120: this job's pytest run is the one that needs PostgreSQL. A refused connection must fail
+    # the job instead of skipping database tests. Local runs leave the variable unset and still skip.
+    # The native job's pytest selection is -m native and has no database service.
+    env:
+      PAYCHECK_REQUIRE_PG: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -579,11 +584,9 @@ jobs:
           install -d -m 1777 "$PAYCHECK_E2E_USERS_DIR"
           mkdir -p frontend/test-results
           docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml \
-            --profile e2e run --rm --no-deps seed > frontend/test-results/seed-report.json
-          if grep -E -i 'password|totp_secret|BEGIN ' frontend/test-results/seed-report.json; then
-            echo "seed stdout contained credential material" >&2
-            exit 1
-          fi
+            --profile e2e run --rm --no-deps seed > "$RUNNER_TEMP/seed-report.json"
+          # Quiet check: prints pass or a match count only, and the report reaches test-results only when clean.
+          scripts/check-seed-report.sh "$RUNNER_TEMP/seed-report.json" frontend/test-results/seed-report.json
           sudo -n cat "$PAYCHECK_E2E_USERS_DIR/users.json" > "$PAYCHECK_E2E_USERS"
           chmod 600 "$PAYCHECK_E2E_USERS"
           sudo -n rm -rf "$PAYCHECK_E2E_USERS_DIR"
@@ -667,6 +670,8 @@ jobs:
     env:
       CORPUS_SEED: ${{ inputs.corpus_seed || '20261125' }}
     steps:
+      - name: Mask connection strings
+        run: echo "::add-mask::${PAYCHECK_TEST_ADMIN_DSN}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -721,6 +726,9 @@ jobs:
           print(make_conninfo(**params), end="")
           PY
           )"
+          echo "::add-mask::${paycheck_admin_dsn}"
+          printf '%s' "${paycheck_admin_dsn}" > "$RUNNER_TEMP/secrets/admin_dsn"
+          chmod 600 "$RUNNER_TEMP/secrets/admin_dsn"
           export PAYCHECK_ADMIN_DSN="${paycheck_admin_dsn}"
           .venv/bin/paycheck db migrate
           openssl rand -hex 32 > "$RUNNER_TEMP/secrets/db_app_password"
@@ -734,7 +742,8 @@ jobs:
           export PAYCHECK_DATABASE_URL="${database_url}"
           .venv/bin/paycheck seed --ledger data/fixtures/ledger_seed.json --users-out var/seed-users.json
           {
-            printf 'PAYCHECK_ADMIN_DSN=%s\n' "${paycheck_admin_dsn}"
+            # Later steps read the owner DSN from a 0600 file; the DSN itself never goes into GITHUB_ENV.
+            printf 'PAYCHECK_ADMIN_DSN_FILE=%s\n' "$RUNNER_TEMP/secrets/admin_dsn"
             printf 'PAYCHECK_DATABASE_URL=%s\n' "${database_url}"
           } >> "$GITHUB_ENV"
       - name: Replay corpus through the workflow
@@ -748,7 +757,8 @@ jobs:
       - name: Compare metrics and scorer parity with the committed baseline
         run: |
           git show HEAD:reports/evaluation.json > "$RUNNER_TEMP/evaluation-baseline.json"
-          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json
+          .venv/bin/python scripts/check_eval_baseline.py "$RUNNER_TEMP/evaluation-baseline.json" reports/evaluation.json \
+            reports/evaluation-reference.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

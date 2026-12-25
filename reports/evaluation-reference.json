@@ -1,0 +1,19 @@
+{
+  "comment": "Pinned long-term reference for scripts/check_eval_baseline.py (#116). Each metric may move at most CUMULATIVE_TOLERANCE from these values, however often reports/evaluation.json is refreshed. Change only in a reviewed commit that records the reason.",
+  "pinned_from": "reports/evaluation.json at main b3824e4",
+  "metrics": {
+    "system.rules_plus_ml.metrics.precision.point": 0.888889,
+    "system.rules_plus_ml.metrics.pr_auc.point": 0.965669,
+    "system.rules_plus_ml.metrics.recall.point": 0.923077,
+    "system.rules_plus_ml.metrics.fpr.point": 0.024194,
+    "system.rules_plus_ml.bundle_probability_parity_max_abs_diff": 0.0,
+    "classifiers.rf.metrics.precision.point": 0.923077,
+    "classifiers.rf.metrics.pr_auc.point": 0.969527,
+    "classifiers.rf.metrics.recall.point": 0.923077,
+    "classifiers.rf.metrics.fpr.point": 0.016129,
+    "classifiers.gb.metrics.precision.point": 0.862069,
+    "classifiers.gb.metrics.pr_auc.point": 0.969264,
+    "classifiers.gb.metrics.recall.point": 0.961538,
+    "classifiers.gb.metrics.fpr.point": 0.032258
+  }
+}

@@ -42,6 +42,7 @@ from paycheck.document.limits import (
     PREVIEW_TOTAL_MAX_BYTES,
     TRIAGE_MAX_STREAM_DECOMPRESSED,
 )
+from paycheck.document.pillow_limits import install_pillow_limits
 from paycheck.document.protocol import (
     OUTPUT_PROTOCOL,
     PARSER_VERSION,
@@ -85,6 +86,8 @@ def quiet_libraries() -> None:
     for blocked in ("pandas", "numpy"):
         if blocked not in sys.modules:
             sys.modules[blocked] = None  # type: ignore[assignment]
+    # CVE-2026-137940: no Pillow release is fixed. Refuse TIFF and ImageMath before any upload is decoded.
+    install_pillow_limits()
     import pypdf
 
     # pypdf 7 removed the module-level cap constants: assigning them makes PdfReader
@@ -391,6 +394,7 @@ def _analyse_image(
     from paycheck.document.regions import collect, finalise_regions
     from paycheck.document.render import RenderError, encode_preview_image
 
+    install_pillow_limits()
     Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
     fmt = "PNG" if media is MediaType.PNG else "JPEG"
     try:
@@ -402,6 +406,10 @@ def _analyse_image(
             if getattr(image, "n_frames", 1) != 1 or getattr(image, "is_animated", False):
                 raise WorkerError(WorkerExit.IMAGE_REJECTED)
             image.load()
+            # Mode I is the signed 32-bit pixel type ImageMath's DIV_I/MOD_I trap on. PNG and JPEG do not
+            # produce it; refuse it if a decoder ever does.
+            if image.mode == "I":
+                raise WorkerError(WorkerExit.IMAGE_REJECTED)
             upright: Image.Image = ImageOps.exif_transpose(image)
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise WorkerError(WorkerExit.IMAGE_REJECTED) from exc
