@@ -424,9 +424,9 @@ dnspython==2.9.2 \
     # via
     #   -r requirements/api.in
     #   dkimpy
-fastapi==0.168.0 \
-    --hash=sha256:7f7f382445916c61eea70106ba4929099f661c17caf63f4e1d05e8013ec4e78d \
-    --hash=sha256:9f16e57ab409c564c4e344bc40630150a37777f68166e83cac170ec23617bc98
+fastapi==0.168.3 \
+    --hash=sha256:8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb \
+    --hash=sha256:cf94ae7ed632d1aefcd67c57367eef87550e553be913298775648f731fcc6c02
     # via -r requirements/api.in
 filelock==4.3.1 \
     --hash=sha256:4c5ee627c401f1863ac6a0de9a14a28d3bb5f8c730b45e2fd6e5dbc79cf34b9e \
@@ -748,9 +748,9 @@ pyotp==2.12.5 \
     --hash=sha256:523736bbde58bfed2dc08876dbd58fceca051bf8f48ca553063b73f033cda54c \
     --hash=sha256:c1048a63b47a22bf59baa322f7799f0cac8fcf509d411fd1ca92dce0b087c827
     # via -r requirements/api.in
-python-multipart==0.0.34 \
-    --hash=sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a \
-    --hash=sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91
+python-multipart==0.0.36 \
+    --hash=sha256:3468d7e9f2d72ccd7d649b99318df3253de0b4c67f2a6db83fd5f40a01d63dcd \
+    --hash=sha256:e6d7a974551954caacf5ac128d33f7908a36c75e703eeb532a2a65184ed17e80
     # via -r requirements/api.in
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
@@ -797,7 +797,7 @@ urllib3==2.8.0 \
     --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3 \
     --hash=sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63
     # via requests
-uvicorn==0.56.0 \
-    --hash=sha256:060a22a20146effda0dc29a84b500504a5645f357b796f2e53c075b39c3ca440 \
-    --hash=sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d
+uvicorn==0.58.0 \
+    --hash=sha256:438461e63406d4d7688c70cfe5b83ac9bbb3dae0554e653fe4d154c64665603e \
+    --hash=sha256:fa388b2da85283ab6fe2d656cff2c5e067c510b10db907ef71b5903deca4c62f
     # via -r requirements/api.in
