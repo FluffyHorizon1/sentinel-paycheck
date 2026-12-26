@@ -58,15 +58,14 @@ LABEL org.opencontainers.image.title="sentinel-paycheck-parser" \
       org.opencontainers.image.base.name="docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 
 # tesseract-ocr + English data are the only OS packages added (pdfium, libjpeg/png/tiff/webp ship inside the
-# pypdfium2/Pillow wheels). Then, as in the API image: security updates, no pip, no setuid/setgid bits, a dedicated
+# pypdfium2/Pillow wheels; no apt-get upgrade, #119). Then, as in the API image: no pip, no setuid/setgid bits, a dedicated
 # uid (10002 - deliberately different from the API's 10001, so that a container escape from the most exposed
 # component does not land as the uid that owns the process holding the key ring), group paycheck-ipc (10003) as
 # the primary group so the socket it creates is group-owned by the only group the API shares with it, and a
 # compiler check. Debian packages are not version-pinned (see Dockerfile.api).
-# hadolint ignore=DL3005,DL3008
+# hadolint ignore=DL3008
 RUN set -eu; \
     apt-get update; \
-    apt-get upgrade -y --no-install-recommends; \
     apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng; \
     rm -rf /var/lib/apt/lists/*; \
     python -m pip uninstall --yes --quiet pip; \
