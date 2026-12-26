@@ -13,14 +13,23 @@ and its head is consistent. The checks are cheap and bounded, so an orchestrator
   problems are deliberately not checked here, so events forged with the application role's credentials cannot
   take the service out of rotation (the full verification reports them).
 
-The body names each check as ``ok``, ``fail`` or ``skipped`` (``audit_chain`` is skipped when the database is
-unreachable) and nothing else: no exception text, DSN, hash or sequence number leaves the process. Failures are
-logged server-side with the exception type only.
+The route (:func:`probe`) answers ``200 {"status": "ready"}`` or ``503 {"status": "not_ready"}`` and nothing
+else (#117): which check failed, exception text, DSN, hash or sequence number never leave the process. Per-check
+states (``ok``, ``fail`` or ``skipped``; ``audit_chain`` is skipped when the database is unreachable) and failures
+are logged server-side, with the exception type only. Detailed audit state is for ``GET /api/audit/verify``,
+which needs a session.
+
+The route is public, so a probe is single-flight per database: while one is running, other callers wait for its
+answer instead of taking another pool connection, and the edge rate-limits the route on its own
+(``deploy/nginx/nginx.conf``, zone ``ready``).
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Literal
 
 import psycopg
@@ -33,6 +42,9 @@ logger = logging.getLogger("paycheck.api.readiness")
 
 TIMEOUT_SECONDS = 2.0
 CheckState = Literal["ok", "fail", "skipped"]
+
+_flight_lock = threading.Lock()
+_in_flight: dict[int, Future[bool]] = {}
 
 
 class _NotReady(Exception):
@@ -85,3 +97,33 @@ def readiness(database: Database) -> dict[str, CheckState]:
             checks["audit_chain"] = "skipped"
         logger.warning("readiness: %s check failed (%s)", failed, type(exc).__name__)
     return checks
+
+
+def probe(database: Database) -> bool:
+    """True when every check is ``ok``. One probe per database runs at a time; concurrent callers share its answer.
+
+    A caller that waits longer than twice :data:`TIMEOUT_SECONDS` for the running probe is answered not ready.
+    """
+    key = id(database)
+    with _flight_lock:
+        running = _in_flight.get(key)
+        if running is None:
+            mine: Future[bool] = Future()
+            _in_flight[key] = mine
+    if running is not None:
+        try:
+            return running.result(timeout=2 * TIMEOUT_SECONDS)
+        except FutureTimeout:
+            logger.warning("readiness: timed out waiting for the running probe")
+            return False
+    ready = False
+    try:
+        checks = readiness(database)
+        ready = all(state == "ok" for state in checks.values())
+        if not ready:
+            logger.warning("readiness: not ready (%s)", ", ".join(f"{name}={state}" for name, state in checks.items()))
+        return ready
+    finally:
+        with _flight_lock:
+            _in_flight.pop(key, None)
+        mine.set_result(ready)
