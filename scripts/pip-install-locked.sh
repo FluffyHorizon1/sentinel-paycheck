@@ -78,4 +78,22 @@ wheels=("$WHEELHOUSE"/*.whl)
 [[ ${#wheels[@]} -gt 0 ]] || { echo "error: no wheels produced" >&2; exit 1; }
 # --no-index: the install step cannot reach any index; it consumes only the verified wheelhouse.
 "${BPIP[@]}" --python "$TARGET" install --quiet --no-index --no-deps "${wheels[@]}"
-"${BPIP[@]}" --python "$TARGET" check
+# Semgrep 1.189/1.190 still require mcp==1.29.0 and wcmatch~=8.3. requirements/semgrep.txt
+# overrides those to the patched releases (mcp 1.30.0, wcmatch 13.x) and installs with --no-deps.
+# pip check reports only those two mismatches; any other broken requirement still fails.
+check_out=""
+if ! check_out="$("${BPIP[@]}" --python "$TARGET" check 2>&1)"; then
+  unexpected=0
+  while IFS= read -r line; do
+    [[ -z "$line" || "$line" == "No broken requirements found." ]] && continue
+    if [[ "$line" =~ ^semgrep\ .*\ has\ requirement\ mcp==1\.29\.0,\ but\ you\ have\ mcp\ 1\.(3[0-9]|[4-9][0-9])\. ]] \
+      || [[ "$line" =~ ^semgrep\ .*\ has\ requirement\ wcmatch~=8\.3,\ but\ you\ have\ wcmatch\ 13\. ]]; then
+      continue
+    fi
+    echo "$line" >&2
+    unexpected=1
+  done <<< "$check_out"
+  if [[ "$unexpected" -ne 0 ]]; then
+    exit 1
+  fi
+fi
