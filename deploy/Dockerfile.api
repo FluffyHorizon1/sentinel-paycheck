@@ -42,7 +42,7 @@ RUN npm run build && npm run test:dist
 # Stage 2 - native scorer, built with the shared hardening profile (scripts/build-native.sh) and verified
 # (scripts/check-elf-hardening.sh). Toolchain = Debian bookworm, the same glibc as the runtime image.
 # ===================================================================================================================
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS native
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS native
 # Debian packages are not version-pinned: the archive drops superseded versions as security fixes land, so pins
 # would break rebuilds; reproducibility comes from the (digest-pinned) base image and the SBOM instead.
 # hadolint ignore=DL3008
