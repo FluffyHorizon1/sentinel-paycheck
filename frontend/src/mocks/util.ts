@@ -103,3 +103,12 @@ export function isoDaysAgo(now: number, days: number): string {
 export function dateDaysAgo(now: number, days: number): string {
   return new Date(now - days * 86_400_000).toISOString().slice(0, 10);
 }
+
+/**
+ * Case-insensitive equality for bank fields. A missing value never matches anything, including another
+ * missing value: two absent fields must not show as "unchanged" in the mandate diff.
+ */
+export function sameIgnoringCase(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return false;
+  return a.toUpperCase() === b.toUpperCase();
+}
