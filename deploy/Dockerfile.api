@@ -21,7 +21,7 @@ ARG PAYCHECK_VERSION=0.9.0
 # ===================================================================================================================
 # Stage 1 - web console (React/Vite). Build-only: nothing from node_modules reaches the runtime image.
 # ===================================================================================================================
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend
 WORKDIR /src/frontend
 # Lifecycle scripts of dependencies never run (malicious install scripts are the most common npm compromise path);
 # frontend/.npmrc sets the same, this makes it independent of that file.
@@ -42,7 +42,7 @@ RUN npm run build && npm run test:dist
 # Stage 2 - native scorer, built with the shared hardening profile (scripts/build-native.sh) and verified
 # (scripts/check-elf-hardening.sh). Toolchain = Debian bookworm, the same glibc as the runtime image.
 # ===================================================================================================================
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS native
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS native
 # Debian packages are not version-pinned: the archive drops superseded versions as security fixes land, so pins
 # would break rebuilds; reproducibility comes from the (digest-pinned) base image and the SBOM instead.
 # hadolint ignore=DL3008
