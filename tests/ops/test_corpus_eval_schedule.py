@@ -205,3 +205,90 @@ def test_the_checker_imports_from_the_scripts_package() -> None:
     assert (ROOT / "scripts" / "__init__.py").is_file()
     assert baseline_check.__name__ == "scripts.check_eval_baseline"
     assert baseline_check.METRICS
+
+
+REFERENCE = {"metrics": {path: baseline_check._lookup(BASE, path) for path, _higher in baseline_check.METRICS}}
+
+
+def test_small_drops_that_add_up_past_the_cumulative_limit_fail() -> None:
+    # Four refreshed baselines, each 0.008 lower than the last: every step is inside the per-run tolerance,
+    # but the total drop of 0.032 is past the cumulative limit against the pinned reference.
+    path = "system.rules_plus_ml.metrics.recall.point"
+    step = 0.008
+    previous = copy.deepcopy(BASE)
+    found: list[str] = []
+    for _run in range(4):
+        candidate = copy.deepcopy(previous)
+        _set(candidate, path, baseline_check._lookup(previous, path) - step)
+        assert baseline_check.regressions(previous, candidate) == []
+        found = baseline_check.regressions(previous, candidate, REFERENCE)
+        previous = candidate
+    assert step * 4 > baseline_check.CUMULATIVE_TOLERANCE > baseline_check.SCORE_TOLERANCE
+    assert any(path in line and "pinned reference" in line for line in found)
+
+
+def test_a_cumulative_rise_in_fpr_fails_and_a_move_inside_the_limit_passes() -> None:
+    path = "classifiers.gb.metrics.fpr.point"
+    worse = copy.deepcopy(BASE)
+    _set(worse, path, 0.03 + baseline_check.CUMULATIVE_TOLERANCE + 0.001)
+    assert any(path in line for line in baseline_check.reference_regressions(REFERENCE, worse))
+    nudged = copy.deepcopy(BASE)
+    _set(nudged, path, 0.03 + baseline_check.CUMULATIVE_TOLERANCE - 0.001)
+    assert baseline_check.reference_regressions(REFERENCE, nudged) == []
+
+
+def test_a_reference_without_a_metric_fails() -> None:
+    partial = {"metrics": dict(REFERENCE["metrics"])}
+    del partial["metrics"]["classifiers.rf.metrics.recall.point"]
+    found = baseline_check.reference_regressions(partial, copy.deepcopy(BASE))
+    assert any("missing from the pinned reference" in line for line in found)
+    assert baseline_check.reference_regressions({}, copy.deepcopy(BASE)) == ["reference: no metrics map"]
+
+
+def test_the_committed_report_is_within_the_pinned_reference() -> None:
+    document = json.loads((ROOT / "reports" / "evaluation.json").read_text(encoding="utf-8"))
+    reference = json.loads((ROOT / "reports" / "evaluation-reference.json").read_text(encoding="utf-8"))
+    assert set(reference["metrics"]) == {path for path, _higher in baseline_check.METRICS}
+    assert baseline_check.reference_regressions(reference, document) == []
+
+
+def test_the_command_takes_the_pinned_reference(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline.json"
+    reference = tmp_path / "reference.json"
+    candidate = tmp_path / "candidate.json"
+    drifted = copy.deepcopy(BASE)
+    _set(drifted, "classifiers.rf.metrics.pr_auc.point", 0.97 - 0.025)
+    previous = copy.deepcopy(drifted)
+    _set(previous, "classifiers.rf.metrics.pr_auc.point", 0.97 - 0.018)
+    baseline.write_text(json.dumps(previous), encoding="utf-8")
+    reference.write_text(json.dumps(REFERENCE), encoding="utf-8")
+    candidate.write_text(json.dumps(drifted), encoding="utf-8")
+    script = ROOT / "scripts" / "check_eval_baseline.py"
+    args = [sys.executable, str(script), str(baseline), str(candidate)]
+    assert subprocess.run(args, check=False, capture_output=True, text=True).returncode == 0
+    failed = subprocess.run([*args, str(reference)], check=False, capture_output=True, text=True)
+    assert failed.returncode == 1
+    assert "pinned reference" in failed.stderr
+    assert "classifiers.rf.metrics.pr_auc.point" in failed.stderr
+
+
+def test_the_workflow_passes_the_pinned_reference() -> None:
+    runs = "\n".join(_runs())
+    assert "reports/evaluation-reference.json" in runs
+
+
+def test_no_connection_string_is_written_to_github_env_in_clear() -> None:
+    steps = _job()["steps"]
+    assert steps[0]["run"].strip() == 'echo "::add-mask::${PAYCHECK_TEST_ADMIN_DSN}"'
+    bootstrap = next(step for step in steps if step.get("name") == "Bootstrap the throwaway database and seed the ledger")
+    run = bootstrap["run"]
+    env_block = run[run.index("{\n", run.index("--users-out")) : run.index('>> "$GITHUB_ENV"')]
+    assert "PAYCHECK_ADMIN_DSN=" not in env_block
+    assert "PAYCHECK_ADMIN_DSN_FILE=" in env_block
+    # Every connection string that reaches GITHUB_ENV, or any later command, is masked before it is used.
+    mask_admin = run.index('echo "::add-mask::${paycheck_admin_dsn}"')
+    assert mask_admin < run.index('export PAYCHECK_ADMIN_DSN="${paycheck_admin_dsn}"')
+    assert run.index('echo "::add-mask::${database_url}"') < run.index("export PAYCHECK_DATABASE_URL=")
+    assert 'chmod 600 "$RUNNER_TEMP/secrets/admin_dsn"' in run
+    upload = next(step for step in steps if "upload-artifact" in step.get("uses", ""))
+    assert "admin_dsn" not in upload["with"]["path"]

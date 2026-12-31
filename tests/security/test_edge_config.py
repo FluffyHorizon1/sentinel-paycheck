@@ -161,7 +161,7 @@ def test_every_limit_is_keyed_on_the_client_key():
     assert dict((name, variable) for variable, name in zones) == {
         "login": "$client_key", "auth": "$client_key", "uploads": "$post_client", "stepup": "$post_client",
         "api": "$client_key", "perip": "$client_key", "authconn": "$post_client", "uploadconn": "$post_client",
-        "pageconn": "$client_key", "pagesall": "$server_name",
+        "pageconn": "$client_key", "pagesall": "$server_name", "ready": "$client_key",
     }
     assert "$binary_remote_addr" not in CODE
     post_client = _block(CODE, "map $request_method $post_client {")
@@ -248,8 +248,19 @@ def test_locations_with_their_own_connection_limit_repeat_the_per_client_one():
     assert re.search(r"^        limit_conn perip 30;", server, re.M)
     locations = re.findall(r"^        location [^\n]*\{\n(.*?)^        \}", server, re.M | re.S)
     with_limits = [body for body in locations if "limit_conn " in body]
-    assert len(with_limits) == 4 and all("limit_conn perip 30;" in body for body in with_limits)
+    assert len(with_limits) == 5 and all("limit_conn perip 30;" in body for body in with_limits)
     for body in locations:  # the same rule holds for proxy_hide_header and add_header
         assert "add_header" not in body
         if "proxy_hide_header" in body:
             assert "proxy_hide_header X-Powered-By;" in body
+
+
+def test_the_readiness_probe_has_its_own_tight_limit():
+    """#117: the public probe is limited on its own, tighter than the general API zone."""
+    zone = re.search(r"limit_req_zone\s+\$client_key\s+zone=ready:\w+\s+rate=(\d+)r/s;", CODE)
+    api = re.search(r"limit_req_zone\s+\$client_key\s+zone=api:\w+\s+rate=(\d+)r/s;", CODE)
+    assert zone and api and int(zone.group(1)) < int(api.group(1))
+    block = _block(CODE, "location = /api/ready {")
+    assert re.search(r"limit_req zone=ready burst=\d+ nodelay;", block)
+    assert "limit_conn perip 30;" in block
+    assert "proxy_pass http://paycheck_api;" in block

@@ -45,7 +45,7 @@ import type { MockContact, MockDatabase, MockInvoice, MockMandate, MockSupplier,
 import { renderPageSvg, svgDataUrl } from './pageImage';
 import { mockQrSvg } from './qr';
 import type { FullBank } from './util';
-import { hexFrom, maskBank, maskEmail, maskName, maskPhone, MOCK_SENTINEL, prng, revealBank, uuidFrom } from './util';
+import { hexFrom, maskBank, maskEmail, maskName, maskPhone, MOCK_SENTINEL, prng, revealBank, sameIgnoringCase, uuidFrom } from './util';
 
 export interface MockServerOptions {
   /** Artificial latency per request (ms). 0 in tests. */
@@ -349,7 +349,7 @@ export function createMockServer(options: MockServerOptions = {}) {
       const i = iv?.[name] ?? null;
       const rawL = ledger?.[name] ?? null;
       const rawI = invoice.incoming?.[name] ?? null;
-      const equal = rawL !== null && rawI !== null && rawL.toUpperCase() === rawI.toUpperCase();
+      const equal = sameIgnoringCase(rawL, rawI);
       return { field: name, ledger: l, incoming: i, equal, segments: l !== null && i !== null ? alignedSegments(l, i) : [] };
     });
     return { changed: bankChanged(invoice), ledger: lv, incoming: iv, fields, ledger_mandate_since: mandate?.activated_at ?? null };

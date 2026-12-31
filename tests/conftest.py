@@ -7,6 +7,9 @@ would test nothing). A migrated *template* database is built once per test sessi
 Environment:
   PAYCHECK_TEST_ADMIN_DSN  superuser / CREATEDB+CREATEROLE DSN
                            (default postgresql://paycheck_dev:paycheck_dev_only@127.0.0.1:5432/postgres)
+  PAYCHECK_REQUIRE_PG      ``1``, ``true`` or ``yes`` (any case; surrounding space ignored) fails the run
+                           when PostgreSQL is unreachable. Unset or any other value skips database tests,
+                           which is what a local run without a server expects. CI sets ``1`` on test-python (#120).
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -54,6 +58,24 @@ def _admin_connect(dbname: str = "postgres"):
     return psycopg.connect(_dsn_for(dbname), autocommit=True)
 
 
+# CI sets these. Anything else, including unset, keeps the local skip.
+_REQUIRE_PG_VALUES = frozenset({"1", "true", "yes"})
+
+
+def _postgres_required() -> bool:
+    return os.environ.get("PAYCHECK_REQUIRE_PG", "").strip().lower() in _REQUIRE_PG_VALUES
+
+
+def _unavailable_postgres(exc: BaseException) -> NoReturn:
+    """Fail when CI requires PostgreSQL; otherwise skip, as a local run without a server does."""
+    detail = f"PostgreSQL not available: {exc}"
+    if _postgres_required():
+        pytest.fail(
+            f"{detail}. PAYCHECK_REQUIRE_PG is set, so database tests must run instead of being skipped."
+        )
+    pytest.skip(detail)
+
+
 @pytest.fixture(scope="session")
 def _template_database() -> Iterator[str]:
     psycopg = pytest.importorskip("psycopg")
@@ -63,8 +85,8 @@ def _template_database() -> Iterator[str]:
 
     try:
         admin = _admin_connect()
-    except psycopg.OperationalError as exc:  # pragma: no cover - environment without PostgreSQL
-        pytest.skip(f"PostgreSQL not available: {exc}")
+    except psycopg.OperationalError as exc:
+        _unavailable_postgres(exc)
     name = f"paycheck_tpl_{uuid.uuid4().hex[:10]}"
     with admin:
         bootstrap_roles(admin)

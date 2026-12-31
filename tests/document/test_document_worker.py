@@ -37,6 +37,7 @@ from paycheck.document.extract import find_candidates
 from paycheck.document.glyphs import GlyphCheck
 from paycheck.document.layout import PageText
 from paycheck.document.limits import MAX_REQUEST_HEADER_BYTES, TRIAGE_MAX_STREAM_DECOMPRESSED
+from paycheck.document.pillow_limits import restore_pillow_limits
 from paycheck.document.protocol import WORKER_REQUEST_MAGIC, WorkerExit, WorkerRequest, encode_worker_request
 from paycheck.document.render import RenderError
 from paycheck.document.sandbox import worker_command
@@ -113,6 +114,7 @@ def _preserved_worker_runtime() -> Iterator[None]:
             else:
                 sys.modules[name] = module
         overwrite_configuration(saved_config)
+        restore_pillow_limits()
 
 
 @contextlib.contextmanager
@@ -952,3 +954,59 @@ def _load_prctl() -> Callable[..., int]:
     prctl.restype = ctypes.c_int
     prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
     return prctl
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# #127: without OCR a PDF is refused, never answered from its text layer alone.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _no_engine() -> Any:
+    raise ocr.OcrUnavailable("tesseract not found")
+
+
+@pytest.mark.security
+def test_a_pdf_is_refused_when_tesseract_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocr, "_engine", _no_engine)
+    assert ocr.available() is False
+    with pytest.raises(worker.WorkerError) as info:
+        _analyse(one_page(["Sort code 60-16-13", "Account 55779911"]))
+    assert info.value.code is WorkerExit.OCR_FAILED
+    assert "60-16-13" not in str(info.value)
+    assert "55779911" not in str(info.value)
+
+
+def test_require_names_the_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocr, "_engine", _no_engine)
+    with pytest.raises(ocr.OcrUnavailable, match="tesseract not found"):
+        ocr.require()
+
+
+class _FakeEngine:
+    def __init__(self, languages: list[str] | None = None, error: BaseException | None = None) -> None:
+        self.languages = languages or []
+        self.error = error
+
+    def get_languages(self, config: str = "") -> list[str]:
+        if self.error is not None:
+            raise self.error
+        return self.languages
+
+
+@pytest.mark.parametrize(
+    ("engine", "message"),
+    [
+        (_FakeEngine(["osd"]), "English model"),
+        (_FakeEngine(error=RuntimeError("tessdata missing")), "language models"),
+    ],
+)
+def test_require_needs_the_english_model(monkeypatch: pytest.MonkeyPatch, engine: _FakeEngine, message: str) -> None:
+    monkeypatch.setattr(ocr, "_engine", lambda: engine)
+    with pytest.raises(ocr.OcrUnavailable, match=message) as info:
+        ocr.require()
+    assert "tessdata missing" not in str(info.value)
+
+
+def test_require_passes_with_the_english_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ocr, "_engine", lambda: _FakeEngine(["eng", "osd"]))
+    ocr.require()

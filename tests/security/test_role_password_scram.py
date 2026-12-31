@@ -12,7 +12,7 @@ import pytest
 from psycopg import sql
 
 from paycheck.db.migrate import SCRAM_ITERATIONS, saslprep, scram_sha256_verifier, set_role_password
-from tests.conftest import AUDITOR_PASSWORD, _admin_connect, _dsn_for
+from tests.conftest import AUDITOR_PASSWORD, _admin_connect, _dsn_for, _unavailable_postgres
 
 pytestmark = pytest.mark.security
 
@@ -66,8 +66,8 @@ def test_matches_libpq_including_saslprep(password):
     pytest.importorskip("psycopg")
     try:
         conn = _admin_connect()
-    except psycopg.OperationalError as exc:  # pragma: no cover
-        pytest.skip(f"PostgreSQL not available: {exc}")
+    except psycopg.OperationalError as exc:
+        _unavailable_postgres(exc)
     with conn:
         theirs = conn.pgconn.encrypt_password(password.encode(), b"paycheck_auditor", b"scram-sha-256").decode()
     iterations, salt, _, _ = _parse(theirs)

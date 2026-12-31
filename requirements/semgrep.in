@@ -3,3 +3,9 @@
 # Floor is 1.189: that release requires opentelemetry-api~=1.45.2, the same line as requirements/api.txt.
 # 1.187 required ~=1.37.0, and Dependabot's pip resolver could not install this file.
 semgrep>=1.189
+# Semgrep 1.189/1.190 still declare mcp==1.29.0 and wcmatch~=8.3. Those pins carry
+# published advisories (mcp CVEs fixed in 1.30.0; wcmatch GLOBSTAR fixed in 13.0.0).
+# CI installs this lock with --no-deps --require-hashes, so these overrides are what
+# actually get installed. Semgrep is a CI/developer tool and never ships.
+mcp>=1.30.0
+wcmatch>=13

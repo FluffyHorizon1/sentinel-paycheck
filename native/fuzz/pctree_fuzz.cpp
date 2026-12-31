@@ -192,18 +192,37 @@ std::string mutate(const std::string& seed, std::uint64_t& rng) {
   return s;
 }
 
+// cpp/path-injection: collect() opens paths taken from argv. pctree_fuzz_replay is a
+// local developer and CI driver, not a network service and not part of the shipped
+// scorer library. The operator who starts it already has filesystem access; the
+// arguments are the corpus files or directories they asked to replay. Each path is
+// canonicalised before use, and only a regular file is opened, so a relative or
+// symlink argument cannot be read until it has been resolved.
+std::filesystem::path resolved_operator_path(const std::filesystem::path& raw) {
+  std::error_code ec;
+  if (raw.empty()) {
+    return {};
+  }
+  const std::filesystem::path resolved = std::filesystem::weakly_canonical(raw, ec);
+  return ec ? raw.lexically_normal() : resolved;
+}
+
 void collect(const std::filesystem::path& p, std::vector<std::string>& inputs) {
   std::error_code ec;
-  if (std::filesystem::is_directory(p, ec)) {
+  const std::filesystem::path resolved = resolved_operator_path(p);
+  if (std::filesystem::is_directory(resolved, ec)) {
     std::vector<std::filesystem::path> files;
-    for (const auto& entry : std::filesystem::directory_iterator(p, ec)) {
+    for (const auto& entry : std::filesystem::directory_iterator(resolved, ec)) {
       if (entry.is_regular_file()) files.push_back(entry.path());
     }
     std::sort(files.begin(), files.end());
     for (const auto& f : files) collect(f, inputs);
     return;
   }
-  std::ifstream in(p, std::ios::binary);
+  if (!std::filesystem::is_regular_file(resolved, ec)) {
+    return;
+  }
+  std::ifstream in(resolved, std::ios::binary);
   inputs.emplace_back(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
