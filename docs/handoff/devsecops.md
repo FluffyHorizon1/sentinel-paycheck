@@ -61,7 +61,7 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 | `native` | hardened release build + ctest + ELF hardening check; ASan/UBSan build + ctest; 60 s libFuzzer run (clang, if the runtime exists); `pytest -m native` parity | any failure |
 | `frontend` | `npm ci --ignore-scripts`, `npm audit signatures`, lint, typecheck, test, build, `test:dist`, `npm audit --audit-level=high` | any failure |
 | `frontend-e2e` | ephemeral `docker-compose.yml` + `docker-compose.e2e.yml` (profile `e2e`, loopback, fixture DNS); `paycheck seed` of `data/fixtures/ledger_seed.json` only; `npm run test:e2e` against `https://localhost:8443`; JUnit report and Playwright traces uploaded; `compose down -v` always | any failure |
-| `supply-chain` | pip-audit on every lock (time-boxed exceptions), gitleaks over full history (pinned image), CycloneDX SBOMs (Python locks + npm lockfile) | vulnerability, expired exception or leaked secret |
+| `supply-chain` | pip-audit on every lock (time-boxed exceptions), gitleaks over full history (pinned image; scope below), CycloneDX SBOMs (Python locks + npm lockfile) | vulnerability, expired exception or leaked secret |
 | `container` (needs `lint`) | hadolint (hash-pinned); build both images (BuildKit + GHA cache, OCI labels); hardened `docker run` smoke tests; Trivy vuln+secret scan of both images (HIGH/CRITICAL, ignore-unfixed) + image SBOMs; full stack `docker compose up --wait` + `scripts/compose-smoke.sh` | any failure |
 | `corpus-eval` | Monday 04:23 UTC on this repository's default branch, and manual dispatch on any ref of this repository, after every other job has succeeded (`success()`): integer corpus seed (default 20261125) from the job environment; bootstrap the throwaway database, seed the ledger, then corpus → replay → train (ephemeral signing key and app password in the runner temp directory, never uploaded) → evaluate; fails if precision, PR-AUC, recall, false-positive rate, or Python/C++ probability parity regress against the committed `reports/evaluation.json`; uploads `reports/` and model manifests | a failed run, including a metric or parity regression. A skipped or failed needed job does not start it |
 
@@ -88,6 +88,13 @@ Triggers: push to `main`, pull requests, weekly schedule (re-audits unchanged de
 * **Secrets:** gitleaks (default rules + PayCheck root-key and PostgreSQL-URI rules; allow-list limited to
   `data/fixtures/keys/`, the Semgrep fixtures and `paycheck_*_{dev,test}_only` throwaway passwords), pre-commit
   `detect-private-key`, Trivy secret scanning of image layers, deny-by-default `.dockerignore`.
+* **gitleaks scope (#118):** on `pull_request` and `push` the CI scan covers every commit reachable from the
+  commit under test (`--log-opts=HEAD`). For a pull request that is its merge commit, so main's history plus the
+  PR's commits; after the squash merge, the push run covers the same content. PR-time and push-time therefore see
+  the same commits, and a commit on an unrelated branch can no longer turn a PR or its merge commit red (the #82
+  case). The weekly scheduled run scans every fetched ref (`--all`), so commits that exist only on other branches
+  are still scanned, at most a week later. The pre-commit hook scans staged changes only. The allow-list in
+  `.gitleaks.toml` (including the two pinned commits) applies to both scopes.
 
 ## 5. What was validated, and how
 
