@@ -518,8 +518,10 @@ keys of its own (R16).
 | User sees what is signed on trusted hardware | no | no | no (authenticators do not display the statement; W3C Secure Payment Confirmation adds browser-mediated display) |
 | Extra hardware / enrolment | none | none | authenticator per approver |
 
-FIDO2/WebAuthn with the statement digest as the challenge is the recommended production upgrade
-([ADR-005](adr/ADR-005-password-bound-approval-keys.md)).
+If WebAuthn is adopted for step-up, the challenge is a single-use expiring value
+`H(domain ‖ statement hash ‖ random nonce)`, not the bare statement digest
+([ADR-012](adr/ADR-012-webauthn-for-approvers.md), proposed). ADR-005 is why the approval key itself stays
+password-bound.
 
 ### 5.4 Signed mandate activations (C58, F1)
 
