@@ -50,7 +50,9 @@ regexes = [
 ]
 # The RFC 6238 Appendix B vector is not a value allowlist. These two commits added it as a source
 # literal (frontend/tests/e2e/stack.test.ts). One is on main (#85); the other is the pre-squash
-# branch of that pull request, which `gitleaks git` still scans because its default log is `--all`.
+# branch of that pull request, which the weekly scheduled scan still reaches because it passes
+# `--log-opts=--all`. Pull requests, pushes and workflow_dispatch pass `--log-opts=HEAD`, so they scan
+# only the history of the commit under test (#118).
 # The tree no longer contains the literal. Rewriting either commit would be a force-push, which this
 # repository does not do. A later commit that adds the same vector is still reported.
 commits = [
