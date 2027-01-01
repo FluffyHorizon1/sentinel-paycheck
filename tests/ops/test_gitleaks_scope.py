@@ -43,10 +43,18 @@ def test_pr_and_push_scan_the_history_of_the_commit_under_test(tmp_path: Path, e
     assert "--log-opts=--all" not in args
     assert "--config" in args and "/repo/.gitleaks.toml" in args
     assert "--redact" in args
+    assert _has_exit_code_1(args)
+
+
+def _has_exit_code_1(args: list[str]) -> bool:
+    """gitleaks exits 1 on findings only when `--exit-code 1` is passed; without it a finding would not fail CI."""
+    return any(args[i : i + 2] == ["--exit-code", "1"] for i in range(len(args) - 1))
 
 
 def test_the_weekly_run_scans_every_ref(tmp_path: Path) -> None:
-    assert "--log-opts=--all" in _docker_args(tmp_path, "schedule")
+    args = _docker_args(tmp_path, "schedule")
+    assert "--log-opts=--all" in args
+    assert _has_exit_code_1(args)
 
 
 def test_full_history_is_fetched_and_the_scope_is_documented() -> None:
