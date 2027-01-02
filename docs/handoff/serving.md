@@ -183,6 +183,25 @@ changes any of them fails there first.
     future scikit-learn therefore makes the export fail instead of shipping a different model. Pass the
     evaluation corpus as `x` to extend the check to real data.
 
+### Before a scikit-learn minor update (#129)
+
+The version pins (`test_sklearn_internals.py::test_version_under_test` and the `training.sklearn` prefix in
+`test_bundle.py`) move only together with a recorded comparison, and Dependabot ignores scikit-learn minor and
+major updates until then (patches still open):
+
+1. With the same corpus seed, numpy and scipy, generate the corpus, replay it and train once per scikit-learn
+   version (`make corpus replay train` in two virtual environments). `export_bundle` runs the parity probes
+   (item 11 above) on each side.
+2. Compare the two signed bundles on the evaluation feature CSV:
+   `python -m paycheck.ml.compare --a models/<old> --b models/<new> --public-key <pub.b64> --csv features.csv`.
+   It reports whether the model files are byte-identical, the largest and mean probability and anomaly-score
+   differences, ML hold and anomaly decisions that flip (each bundle with its own signed thresholds), and the
+   calibration knot counts. It exits 1 on any difference unless `--max-probability-diff` / `--max-hold-flips`
+   are raised.
+3. An accepted difference is a reviewed decision. Record the report in the PR that moves both pins and this
+   note. For the 1.9.1 to 1.10.0 step, the random-forest and isolation-forest files were byte-identical on the
+   test fixture, while gradient boosting differed: isotonic knots 22 vs 20, and leaf values moved.
+
 ## 4. Threat analysis
 
 Assets: the integrity of the hold/approve decision; the confidentiality of the model, since knowing its
