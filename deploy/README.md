@@ -127,7 +127,7 @@ or crash reports.
 | Python packages only from the hash-pinned lock: `--require-hashes --no-deps --only-binary=:all:`, reviewed sdist allow-list (`dkimpy`), `--no-build-isolation` with a hash-pinned build back end, `pip check` | dependency confusion, compromised index or mirror, re-uploaded releases, unreviewed transitive dependencies, unverified build-time downloads (T37) | "Ensure only verified packages are installed" | 4.1.1, 4.1.3, 4.1.5 |
 | `npm ci --ignore-scripts` against the integrity-checked lockfile; `npm audit signatures` in CI | malicious install scripts (the most common npm compromise path), lockfile drift | "Ensure only verified packages are installed" | 4.1.3 |
 | Official base images by tag and manifest-list digest (`python:3.12-slim-bookworm`, `debian:bookworm-slim`, `node:22-bookworm-slim`, and the compose `postgres` / `nginx` images), `trustedRegistries: docker.io` in hadolint | untrusted or swapped base images | "Ensure that containers use only trusted base images" | 4.1.5, 4.2.1 |
-| `apt-get upgrade` at build time + weekly scheduled CI rebuild and Trivy scan | known-vulnerable OS packages between base-image releases | "Ensure images are scanned and rebuilt to include security patches"; "Ensure update instructions are not used alone in Dockerfiles" (upgrade, install and list clean-up share one `RUN`) | 4.1.1, 4.2.2 |
+| OS packages only from the digest-pinned base image: no `apt-get upgrade` (#119); security updates through Dependabot digest bumps, plus the weekly scheduled CI rebuild and Trivy scan | known-vulnerable OS packages between base-image releases; images that differ between two builds of the same commit | "Ensure images are scanned and rebuilt to include security patches"; "Ensure update instructions are not used alone in Dockerfiles" (the parser's install and list clean-up share one `RUN`) | 4.1.1, 4.2.2 |
 | `USER 10001:10001` (API), `10002:10003` (parser), numeric | a compromised process is not root inside the container, nor host root after an escape | "Ensure that a user for the container has been created" | 4.4.3, 4.5.4 |
 | Distinct uids for API and parser | an escape from the most exposed component does not land as the uid that owns the key-holding process (no ptrace or `/proc/<pid>/mem` access to it) | - | 4.3.4, 4.5.2 |
 | Application code root-owned, not writable by the service uid | code modification even if the root filesystem were writable | - | 4.4.4 |
@@ -140,6 +140,14 @@ or crash reports.
 | Thread pools capped (`OMP_*`, `OPENBLAS_NUM_THREADS=1`) | libraries spawning one thread per host CPU exhaust `pids_limit` (threads count) and crash under load | - | 4.4.3 |
 | OCI labels (`org.opencontainers.image.*`: version, revision, created, source, base.name) | provenance: which commit and base an image came from during incident response | - | 4.2.2 |
 | Native scorer built by `scripts/build-native.sh` (FORTIFY_SOURCE=3, `_GLIBCXX_ASSERTIONS`, stack protector, stack-clash protection, CET/BTI, full RELRO, NX stack, `-ftrivial-auto-var-init=zero`, `-ffp-contract=off`) and verified by `scripts/check-elf-hardening.sh` | memory-corruption exploitation of the C++ parser of model files; silent FP divergence from the Python scorer | - | 4.4.4 |
+
+**Base-image update policy (#119).** The Dockerfiles do not run `apt-get upgrade`: a build is reproducible from
+the pinned digests, and OS security fixes reach the images only when the digest moves. Dependabot's `docker` and
+`docker-compose` ecosystems cover every Dockerfile and compose file under `deploy/` (checked by
+`tests/ops/test_image_digests.py`) and open digest bumps every Monday. Review and merge those PRs within the week;
+the weekly scheduled CI run rebuilds both images and gates them on Trivy (fixable HIGH/CRITICAL), so a stale pin
+shows up there. A fix that cannot wait for the upstream image is handled by bumping the digest by hand, not by
+adding `apt-get upgrade` back.
 
 ## 4. Run time (`docker-compose.yml`)
 

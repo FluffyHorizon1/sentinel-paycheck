@@ -71,3 +71,33 @@ def test_every_registry_compose_image_keeps_its_tag_and_digest(compose_file: Pat
         assert registry, "the base compose file should pull postgres and nginx"
     for name, image in registry:
         assert PINNED.match(image), f"{compose_file.name}: {name} image {image} is not tag@sha256:<digest>"
+
+
+def test_dockerfiles_take_os_packages_from_the_pinned_base_only() -> None:
+    """#119: no apt-get upgrade, so an image is reproducible from its digest pins."""
+    for dockerfile in sorted((ROOT / "deploy").glob("Dockerfile*")):
+        text = "\n".join(
+            line for line in dockerfile.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")
+        )
+        assert not re.search(r"apt(?:-get)?\s+(?:-\S+\s+)*(?:dist-|full-)?upgrade", text), dockerfile.name
+        assert "DL3005" not in dockerfile.read_text(encoding="utf-8"), dockerfile.name
+
+
+def test_dependabot_covers_every_directory_with_a_pinned_image() -> None:
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    covered = {(u["package-ecosystem"], u.get("directory", "/").rstrip("/") or "/") for u in config["updates"]}
+    for path in sorted(ROOT.rglob("Dockerfile*")):
+        if "node_modules" in path.parts or ".git" in path.parts:
+            continue
+        if "@sha256:" in path.read_text(encoding="utf-8"):
+            assert ("docker", "/" + str(path.parent.relative_to(ROOT))) in covered, path
+    for path in sorted(ROOT.rglob("docker-compose*.y*ml")):
+        if "node_modules" in path.parts or ".git" in path.parts:
+            continue
+        if "@sha256:" in path.read_text(encoding="utf-8"):
+            assert ("docker-compose", "/" + str(path.parent.relative_to(ROOT))) in covered, path
+
+
+def test_the_update_policy_is_written_down() -> None:
+    readme = (ROOT / "deploy" / "README.md").read_text(encoding="utf-8")
+    assert "Base-image update policy (#119)" in readme
